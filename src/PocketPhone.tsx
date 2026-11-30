@@ -19,7 +19,7 @@ import { normalizeRedState, redStorageKey, type RedActor } from "./pocketXiaohon
 import { redContextConversation } from "./pocketXiaohongshuContext";
 import { addRedWechatFriend, syncRedWechatNicknames } from "./pocketXiaohongshuFriend";
 import { applyPocketInnerTurns, PocketWechatFormatError, type PocketInnerEntry, type PocketInnerState } from "./pocketPhoneInner";
-import { finalizePocketEmotionTurn, normalizePocketEmotionProfile, type PocketEmotionProfile } from "./pocketEmotionEngine";
+import { computePocketEmotionSnapshot, finalizePocketEmotionTurn, normalizePocketEmotionProfile, triggerPocketEmotionStimulus, type PocketEmotionProfile } from "./pocketEmotionEngine";
 import { PocketPhoneInner } from "./PocketInnerDialog";
 import { PocketWechatWallet, type PocketWalletPage } from "./PocketWechatWallet";
 import { PocketWechatAttachDialog, PocketWechatMessage } from "./PocketWechatAttachments";
@@ -121,6 +121,16 @@ export function PocketPhone(props: PocketPhoneProps) {
   const momentCircle = pocketMomentActors(rootState, ownerId, props.userProfile);
   const activeContact = conversations.find(contact => contact.id === contactId);
   const innerPerson = state.contacts.find(person => person.id === innerPersonId) || (activeContact && isPocketGroup(activeContact) ? activeContact.members.find(person => person.id === innerPersonId) : undefined);
+  const activeContactMood = activeContact && !isPocketGroup(activeContact) && !activeContact.syncedOwnerId && activeContact.innerState?.hormones
+    ? computePocketEmotionSnapshot(
+      activeContact.innerState.hormones,
+      activeContact.innerState.emotion,
+      activeContact.emotionProfile,
+      wechatNow.toISOString(),
+      activeContact.personality,
+      activeContact.innerState.updatedAt,
+    )
+    : undefined;
   const nickname = owner ? pocketDisplayName(owner) : state.settings.nickname.trim() || props.userProfile.nickname.trim() || "小小的我";
   const selection = resolvePocketModel(props.providers, props.activeProviderId, state.settings.providerId, state.settings.modelId);
   const currentTheme = POCKET_THEMES.find(theme => theme.id === state.settings.theme)!;
@@ -158,7 +168,7 @@ export function PocketPhone(props: PocketPhoneProps) {
     setPromptSettings(saved);
     return saved.storageWarning;
   }
-  const buildConversation: PocketConversationBuilder = (sessionId, contact, user, mode, speaker, excludedIds) => props.onBuildConversation(sessionId, contact, user, mode, speaker, excludedIds, promptsRef.current);
+  const buildConversation: PocketConversationBuilder = (sessionId, contact, user, mode, speaker, excludedIds) => props.onBuildConversation(sessionId, contact, user, mode, speaker, excludedIds, promptsRef.current, pocketWechatNow(rootRef.current.wechatClock!));
   function updateContact(id: string, change: (contact: PocketContact) => PocketContact) {
     updateState(previous => ({ ...previous, contacts: previous.contacts.map(contact => contact.id === id ? change(contact) : contact) }));
   }
@@ -559,13 +569,18 @@ export function PocketPhone(props: PocketPhoneProps) {
               onCover={url => updateState(previous => ({ ...previous, momentCovers: { ...previous.momentCovers, [momentCircle.viewer.id]: url } }))} onExit={() => { setApp("wechat"); setContactId(""); }}
             /> : app === "notes" && owner ? <PocketNotes notes={state.notes || []} pending={pendingContactId === `notes:${owner.id}`} busy={!!pendingContactId} error={errors.notes || ""} onGenerate={() => void generateCharacterNotes()} onCancel={() => controllerRef.current?.abort()} onSave={saveNote} onDelete={id => setConfirmation({ title: "删除这条便签？", description: "便签及当前会话中的对应记录将删除。", action: () => { updateState(previous => ({ ...previous, notes: (previous.notes || []).filter(note => note.id !== id) })); } })} onExit={() => setApp("home")} /> : app === "calendar" ? <PocketCalendar now={wechatNow.toISOString()} onJump={jumpCalendar} onExit={() => setApp("home")} /> : app === "character" ? <div className="pocket-list-body pocket-scroll">
               <div className="pocket-app-heading"><button type="button" onClick={() => setApp("home")} aria-label="返回手机桌面"><ArrowLeft size={19} /></button><h2>ta 的手机</h2></div>
-              {rootState.contacts.map(contact => <button className="pocket-contact-row" type="button" key={contact.id} onClick={() => switchOwner(contact.id)} aria-label={`查看${pocketDisplayName(contact)}的手机`}><Avatar avatar={contact.avatar} name={pocketDisplayName(contact)} /><span><strong>{pocketDisplayName(contact)}</strong></span><ChevronRight size={16} /></button>)}
+              {rootState.contacts.map(contact => {
+                const mood = contact.innerState?.hormones
+                  ? computePocketEmotionSnapshot(contact.innerState.hormones, contact.innerState.emotion, contact.emotionProfile, wechatNow.toISOString(), contact.personality, contact.innerState.updatedAt)
+                  : undefined;
+                return <button className="pocket-contact-row" type="button" key={contact.id} onClick={() => switchOwner(contact.id)} aria-label={`查看${pocketDisplayName(contact)}的手机`}><Avatar avatar={contact.avatar} name={pocketDisplayName(contact)} /><span><strong>{pocketDisplayName(contact)}</strong>{mood && <small className="pocket-owner-mood">{mood.outer}</small>}</span><ChevronRight size={16} /></button>;
+              })}
               {!rootState.contacts.length && <div className="pocket-empty"><p>先在你的微信通讯录添加一位角色。</p><button className="pocket-primary" type="button" onClick={() => { openWechat("contacts"); addContact(); }}>添加手机主人</button></div>}
             </div> : app === "xiaohongshu" ? <PocketXiaohongshu sessionId={props.sessionId} nickname={nickname} bio={props.userProfile.bio} avatar={userProfile.avatarImage} roles={getRedRoles(state.contacts, props.personas)} provider={selection.provider} modelId={selection.modelId} promptOverrides={promptSettings.prompts} onBuildConversation={buildConversation} onSyncContext={props.onSyncContext} onMessage={openRedFriend} onSettings={() => setApp("settings")} onExit={() => setApp("home")} /> : app === "settings" ? <PocketPhoneSettings key={props.sessionId} settings={state.settings} promptOverrides={promptSettings.prompts} nickname={nickname} owner={!!owner} providers={props.providers} provider={selection.provider} modelId={selection.modelId} canChat={canChat} onChange={updateSettings} onPromptChange={updatePrompts} onExit={() => setApp("home")} /> : <div className="pocket-wechat">
               {(activeContact || tab !== "me") && <header className={`pocket-wechat-header${owner && !activeContact && tab !== "discover" ? " has-character-actions" : ""}`}>
                 <button type="button" onClick={() => activeContact ? setContactId("") : setApp("home")} aria-label={activeContact ? "返回微信列表" : "返回手机桌面"}><ArrowLeft size={19} /></button>
                 {activeContact && !isPocketGroup(activeContact) && <Avatar avatar={activeContact.avatar} name={pocketDisplayName(activeContact)} onClick={() => setInnerPersonId(activeContact.id)} />}
-                <span><strong>{(activeContact ? pocketDisplayName(activeContact) : "") || (tab === "discover" ? "发现" : tab === "contacts" ? "通讯录" : owner ? `${pocketDisplayName(owner)}的微信` : "微信")}{activeContact && isPocketGroup(activeContact) && <em> ({activeContact.members.length + 1})</em>}</strong>{activeContact && pendingContactId === activeContact.id && <small>{pendingSpeaker ? `${pocketDisplayName(pendingSpeaker)}正在输入…` : "对方正在输入…"}</small>}</span>
+                <span><strong>{(activeContact ? pocketDisplayName(activeContact) : "") || (tab === "discover" ? "发现" : tab === "contacts" ? "通讯录" : owner ? `${pocketDisplayName(owner)}的微信` : "微信")}{activeContact && isPocketGroup(activeContact) && <em> ({activeContact.members.length + 1})</em>}</strong>{activeContact && pendingContactId === activeContact.id ? <small>{pendingSpeaker ? `${pocketDisplayName(pendingSpeaker)}正在输入…` : "对方正在输入…"}</small> : activeContactMood ? <small className={`pocket-header-mood is-${activeContactMood.tone}`} onClick={() => setInnerPersonId(activeContact!.id)}><i />{activeContactMood.outer}</small> : null}</span>
                 {owner && !activeContact && tab !== "discover" && <>
                   <button type="button" disabled={!!pendingContactId} aria-label="生成联系人" title="生成联系人和群聊" aria-busy={pendingContactId === `generate:${owner.id}`} onClick={() => void generateCharacterWechat(true)}><UserRoundPlus size={20} /></button>
                   <button type="button" disabled={!!pendingContactId} aria-label="生成聊天记录" title={pendingContactId === `generate:${owner.id}` ? "正在生成…" : "生成私聊和群聊记录"} aria-busy={pendingContactId === `generate:${owner.id}`} onClick={() => void generateCharacterWechat()}><Sparkles size={20} /></button>
@@ -630,7 +645,39 @@ export function PocketPhone(props: PocketPhoneProps) {
             person={innerPerson}
             dialogRef={innerRef}
             nowIso={state.wechatClock ? pocketWechatNow(state.wechatClock) : undefined}
-            onUpdateProfile={profile => {
+            onStimulus={!("syncedOwnerId" in innerPerson && innerPerson.syncedOwnerId) ? (kind, intensity) => {
+              const nowIso = stateRef.current.wechatClock ? pocketWechatNow(stateRef.current.wechatClock) : new Date().toISOString();
+              updateState(previous => {
+                const applyTo = <T extends PocketGroupMember>(target: T): T => target.id !== innerPerson.id ? target : {
+                  ...target,
+                  innerState: triggerPocketEmotionStimulus(target.innerState, kind, {
+                    intensity,
+                    nowIso,
+                    profile: target.emotionProfile,
+                    personalityText: target.personality,
+                  }),
+                };
+                return {
+                  ...previous,
+                  contacts: previous.contacts.map(applyTo),
+                  groups: previous.groups.map(group => ({ ...group, members: group.members.map(applyTo) })),
+                };
+              });
+            } : undefined}
+            onResetEmotion={innerPerson.innerState?.emotion ? () => {
+              updateState(previous => {
+                const clearOn = <T extends PocketGroupMember>(target: T): T => target.id !== innerPerson.id || !target.innerState ? target : {
+                  ...target,
+                  innerState: (({ emotion: _emotion, ...rest }) => rest)(target.innerState),
+                };
+                return {
+                  ...previous,
+                  contacts: previous.contacts.map(clearOn),
+                  groups: previous.groups.map(group => ({ ...group, members: group.members.map(clearOn) })),
+                };
+              });
+            } : undefined}
+            onUpdateProfile={!("syncedOwnerId" in innerPerson && innerPerson.syncedOwnerId) ? profile => {
               const normalized = normalizePocketEmotionProfile(profile);
               updateState(previous => ({
                 ...previous,
@@ -640,7 +687,7 @@ export function PocketPhone(props: PocketPhoneProps) {
                   members: group.members.map(member => member.id === innerPerson.id ? { ...member, ...(normalized ? { emotionProfile: normalized } : { emotionProfile: undefined }) } : member),
                 })),
               }));
-            }}
+            } : undefined}
             onClose={() => setInnerPersonId("")}
           />}
           {confirmation && <div className="pocket-confirm-backdrop"><div ref={confirmationRef} className="pocket-confirm" role="alertdialog" aria-modal="true" aria-labelledby="pocket-confirm-title"><Heart size={25} /><h3 id="pocket-confirm-title">{confirmation.title}</h3><p>{confirmation.description}</p><div><button type="button" onClick={() => setConfirmation(null)}>再想想</button><button type="button" onClick={() => { confirmation.action(); setConfirmation(null); }}>确认</button></div></div></div>}

@@ -3,6 +3,7 @@ import { DEFAULT_POCKET_AVATAR, buildPocketConversation, getPocketPendingMessage
 import { buildWorldBookPromptPlacements, insertWorldBookPromptAtDepth, type WorldBook } from "./worldbookUtils";
 import { buildSharedRedConversation } from "./pocketXiaohongshuContext";
 import { getPocketContextRecords, normalizePocketHormones, pocketInnerGenerationPrompt, type PocketInnerState, type PocketContextRecord } from "./pocketPhoneInner";
+import { computePocketEmotionSnapshot } from "./pocketEmotionEngine";
 import { pocketMediaPrompt } from "./pocketWechatMedia";
 import { formatPocketWechatTime } from "./pocketWechatClock";
 import type { PocketCalendarJump } from "./pocketCalendarState";
@@ -28,7 +29,7 @@ export type PocketMessageIdentity = {
   phoneOwnerId?: string;
 };
 export type PocketContextSync = (sessionId: string, previous: PocketConversation[] | null, contacts: PocketConversation[], nickname: string, deletedMessages?: PocketContextDeletion[], calendarJump?: PocketCalendarJump) => void | Promise<void>;
-export type PocketConversationBuilder = (sessionId: string, contact: PocketConversation, user: { nickname: string; bio: string }, mode: PocketGenerationMode, speaker?: PocketGroupMember, excludedMessageIds?: string[], prompts?: PocketPromptOverrides) => PocketRequestMessage[];
+export type PocketConversationBuilder = (sessionId: string, contact: PocketConversation, user: { nickname: string; bio: string }, mode: PocketGenerationMode, speaker?: PocketGroupMember, excludedMessageIds?: string[], prompts?: PocketPromptOverrides, nowIso?: string) => PocketRequestMessage[];
 
 export function getPocketMessageIdentity(message: Pick<PocketContextMessage, "source" | "extra">): PocketMessageIdentity | null {
   const value = message.extra?.pocketPhone;
@@ -172,7 +173,7 @@ export function pocketContextRevision(history: PocketContextMessage[]) {
   return `${(first >>> 0).toString(36)}-${(second >>> 0).toString(36)}`;
 }
 
-export function buildSharedPocketConversation(contact: PocketConversation, user: { nickname: string; bio: string }, history: PocketRequestMessage[], books: WorldBook[], activeBookIds: string[], mode: PocketGenerationMode = "reply", speaker?: PocketGroupMember, prompts?: PocketPromptOverrides): PocketRequestMessage[] {
+export function buildSharedPocketConversation(contact: PocketConversation, user: { nickname: string; bio: string }, history: PocketRequestMessage[], books: WorldBook[], activeBookIds: string[], mode: PocketGenerationMode = "reply", speaker?: PocketGroupMember, prompts?: PocketPromptOverrides, nowIso?: string): PocketRequestMessage[] {
   if (!isPocketGroup(contact) && contact.app === "xiaohongshu") return buildSharedRedConversation(contact, user, history, books, activeBookIds, prompts);
   const group = isPocketGroup(contact);
   if (group && !speaker) throw new Error("请选择发言的群成员。");
@@ -189,9 +190,16 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
   }
   if (!group && contact.app === "notes") {
     const owner = contact.phoneOwner || contact;
+    const ownerSnap = owner.innerState?.hormones
+      ? computePocketEmotionSnapshot(owner.innerState.hormones, owner.innerState.emotion, owner.emotionProfile, nowIso || owner.innerState.updatedAt, owner.personality, owner.innerState.updatedAt)
+      : undefined;
+    const ownerMoodNote = ownerSnap
+      ? `手机主人当前私密心绪：内心真实情绪「${ownerSnap.inner}」${ownerSnap.masked ? `（外显「${ownerSnap.outer}」）` : ""}，愉悦度 ${ownerSnap.valence}、唤醒度 ${ownerSnap.arousal}、困倦 ${ownerSnap.body.sleepiness}。私密便签是写给自己看的，更贴近内心真实感受，不在便签中写状态数值或标签。`
+      : "";
     const systemPrompt = [placements.beforeCharacter,
       renderPocketPrompt("notes.role", prompts, { char: owner.name, personality: expand(owner.personality, owner.name) }),
       owner.nickname ? `手机主人的昵称是「${pocketDisplayName(owner)}」，与「${owner.name}」指同一人物。` : "",
+      ownerMoodNote,
       user.bio.trim() ? `真实用户「${user.nickname}」的个人简介：\n${user.bio.trim()}` : "",
       placements.afterCharacter, placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,
       renderPocketPrompt("notes.context", prompts),
@@ -220,6 +228,7 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
       profile: group ? speaker!.emotionProfile : contact.emotionProfile,
       personalityText: group ? speaker!.personality : contact.personality,
       pendingTexts: pending.map(message => message.content),
+      nowIso,
     }),
   ].filter(Boolean).join("\n\n");
   const messages = insertWorldBookPromptAtDepth<PocketRequestMessage>([{ role: "system", content: systemPrompt }, ...history], placements.atDepth);

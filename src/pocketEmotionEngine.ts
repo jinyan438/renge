@@ -48,11 +48,16 @@ export const POCKET_ZODIAC_MOOD: Record<PocketZodiac, { bias: number; note: stri
   双鱼座: { bias: 6, note: "容易被故事带走" },
 };
 
+export type PocketProactiveLevel = 0 | 1 | 2;
+
 export type PocketEmotionProfile = {
   personality?: Partial<PocketEmotionPersonality>;
   zodiac?: PocketZodiac;
   cycleStart?: string; // YYYY-MM-DD
   courage?: number; // 0~100
+  sleepTime?: string; // HH:MM
+  wakeTime?: string; // HH:MM
+  proactiveLevel?: PocketProactiveLevel;
 };
 
 export type PocketEmotionBody = {
@@ -78,25 +83,31 @@ export type PocketEmotionFear = {
 
 export const POCKET_EMOTION_EVENT_LABELS = {
   praise: "夸奖",
+  hug: "亲近",
   miss: "想念",
   tease: "逗乐",
-  ignore: "冷落",
-  cold: "冷淡",
   worry: "关心",
   comfort: "安抚",
-  goodnight: "晚安",
-  scare: "惊吓",
   proud: "自豪",
-  hug: "亲近",
-  late_night: "熬夜",
   eat: "进食",
   rest: "休息",
-  horror: "恐怖",
+  goodnight: "晚安",
+  late_night: "熬夜",
+  ignore: "冷落",
+  cold: "冷淡",
   thunder: "打雷",
+  horror: "恐怖",
   night_walk: "夜路",
+  scare: "惊吓",
 } as const;
 
 export type PocketEmotionEventKind = keyof typeof POCKET_EMOTION_EVENT_LABELS;
+
+export const POCKET_EMOTION_EVENT_GROUPS: ReadonlyArray<{ title: string; kinds: readonly PocketEmotionEventKind[] }> = [
+  { title: "升温亲昵", kinds: ["praise", "hug", "miss", "tease", "worry", "comfort", "proud"] },
+  { title: "日常作息", kinds: ["eat", "rest", "goodnight", "late_night"] },
+  { title: "波动试探", kinds: ["ignore", "cold", "thunder", "horror", "night_walk", "scare"] },
+];
 
 export type PocketEmotionEvent = {
   at: string;
@@ -134,6 +145,7 @@ export type PocketEmotionCycle = {
 
 export type PocketEmotionOutbound = {
   delay: number;
+  speed: number;
   verbosity: number;
   urge: number;
   cling: number;
@@ -141,6 +153,8 @@ export type PocketEmotionOutbound = {
 
 export type PocketEmotionProactive = {
   cap: number;
+  gapMin: number;
+  level: PocketProactiveLevel;
   night: boolean;
   note: string;
 };
@@ -153,6 +167,10 @@ export type PocketEmotionSnapshot = {
   inner: string;
   outer: string;
   masked: boolean;
+  tone: "warm" | "calm" | "tense" | "low";
+  hormones: PocketHormones;
+  effectiveHormones: PocketHormones;
+  elapsedMinutes: number;
   body: PocketEmotionBody;
   relation: PocketEmotionRelation;
   fear?: PocketEmotionFear;
@@ -163,6 +181,8 @@ export type PocketEmotionSnapshot = {
   events: PocketEmotionEvent[];
   curve: PocketEmotionCurvePoint[];
   personality: PocketEmotionPersonality;
+  courage: number;
+  routine: { sleepTime: string; wakeTime: string };
   zodiac?: PocketZodiac;
   zodiacNote?: string;
 };
@@ -191,6 +211,47 @@ export const POCKET_HORMONE_HALF_LIFE: PocketHormones = {
   thyroid: 480,
 };
 
+// 17-kind stimulus matrix mapped directly onto the 9 Pocket Phone hormones.
+export const POCKET_EVENT_HORMONE_DELTAS: Record<PocketEmotionEventKind, Partial<PocketHormones>> = {
+  praise: { dopamine: 24, oxytocin: 14, serotonin: 8, cortisol: -8, sexHormones: 4 },
+  hug: { oxytocin: 24, endorphins: 14, gaba: 12, sexHormones: 8, cortisol: -14 },
+  miss: { oxytocin: 22, dopamine: 12, norepinephrine: 6 },
+  tease: { dopamine: 14, norepinephrine: 16, endorphins: 8, serotonin: 4 },
+  worry: { oxytocin: 16, serotonin: 10, gaba: 8, cortisol: -10 },
+  comfort: { oxytocin: 24, endorphins: 14, serotonin: 12, gaba: 16, cortisol: -20, norepinephrine: -12 },
+  proud: { dopamine: 28, serotonin: 12, sexHormones: 12, oxytocin: 8, thyroid: 8 },
+  eat: { endorphins: 14, serotonin: 10, gaba: 8, cortisol: -6, thyroid: 6 },
+  rest: { gaba: 18, serotonin: 8, cortisol: -16, norepinephrine: -12, thyroid: 4 },
+  goodnight: { oxytocin: 16, gaba: 20, serotonin: 8, cortisol: -12, norepinephrine: -16, thyroid: -10 },
+  late_night: { cortisol: 14, gaba: -12, thyroid: -14, serotonin: -6, endorphins: -8 },
+  ignore: { cortisol: 22, oxytocin: -10, serotonin: -10, gaba: -10 },
+  cold: { cortisol: 30, norepinephrine: 12, oxytocin: -14, serotonin: -12, gaba: -14 },
+  thunder: { norepinephrine: 24, cortisol: 12, gaba: -14 },
+  horror: { norepinephrine: 28, cortisol: 16, gaba: -16 },
+  night_walk: { norepinephrine: 18, cortisol: 10, gaba: -10 },
+  scare: { norepinephrine: 42, cortisol: 20, gaba: -22, serotonin: -8, endorphins: -6 },
+};
+
+const STIMULUS_MONOLOGUES: Record<PocketEmotionEventKind, string> = {
+  praise: "突然被这么夸一句，嘴角有点压不住了。",
+  hug: "靠得这么近，心一下子就软下来了。",
+  miss: "听到这句想念，心里忽然有点发烫。",
+  tease: "又故意逗我，真是拿他没办法。",
+  worry: "被人惦记着的感觉，其实挺让人安心的。",
+  comfort: "紧绷的那口气总算慢慢松下来了。",
+  proud: "被肯定的这一刻，整个人都亮起来了。",
+  eat: "吃饱喝足，连带着心情也跟着踏实了不少。",
+  rest: "稍微歇了一会儿，精神缓过来了。",
+  goodnight: "道过晚安了，眼皮也开始有点沉。",
+  late_night: "这么晚还没睡，脑袋有点发木。",
+  ignore: "半天没动静……心里难免有点空落落的。",
+  cold: "这副冷冰冰的态度，真让人心里发堵。",
+  thunder: "外面雷声那么响，手心都跟着攥紧了。",
+  horror: "明明知道是假的，后背还是有点发凉。",
+  night_walk: "周围静悄悄的，总忍不住往身后看。",
+  scare: "吓我一跳！心跳到现在还没平复下来。",
+};
+
 export const POCKET_BODY_REST: PocketEmotionBody = {
   stamina: 68,
   sleepiness: 32,
@@ -215,12 +276,30 @@ const FEAR_KINDS: Partial<Record<PocketEmotionEventKind, string>> = {
 const FEAR_HALF_MIN = 90;
 const FEAR_SHOW = 20;
 const HABIT_WIN_MIN = 30;
+const EVENT_SCALE = 0.62;
 const MAX_EVENTS = 40;
 const MAX_CURVE = 48;
 const CYCLE_LEN = 28;
 const PERIOD_LEN = 5;
+const DEFAULT_SLEEP = "23:30";
+const DEFAULT_WAKE = "07:30";
 
-// Circadian melatonin curve (0~23h) used to modulate sleepiness & arousal.
+const ZODIAC_SPANS: ReadonlyArray<[[number, number], [number, number], PocketZodiac]> = [
+  [[3, 21], [4, 19], "白羊座"],
+  [[4, 20], [5, 20], "金牛座"],
+  [[5, 21], [6, 21], "双子座"],
+  [[6, 22], [7, 22], "巨蟹座"],
+  [[7, 23], [8, 22], "狮子座"],
+  [[8, 23], [9, 22], "处女座"],
+  [[9, 23], [10, 23], "天秤座"],
+  [[10, 24], [11, 22], "天蝎座"],
+  [[11, 23], [12, 21], "射手座"],
+  [[12, 22], [1, 19], "摩羯座"],
+  [[1, 20], [2, 18], "水瓶座"],
+  [[2, 19], [3, 20], "双鱼座"],
+];
+
+// Standard circadian melatonin curve (based on 23:30 sleep, 07:30 wake).
 const MEL_CURVE: readonly number[] = [
   88, 92, 94, 90, 80, 58, 28, 12,
   10, 10, 10, 10, 10, 12, 12, 12,
@@ -228,6 +307,8 @@ const MEL_CURVE: readonly number[] = [
 ];
 
 const CLASSIFY_RULES: ReadonlyArray<[RegExp, PocketEmotionEventKind, number]> = [
+  [/\[转账[:：][^\]]+\]/i, "hug", 1.0],
+  [/\[位置[:：][^\]]+\]/i, "miss", 0.7],
   [/鬼片|恐怖片|鬼故事|灵异/i, "horror", 1.0],
   [/打雷|闪电|雷阵雨/i, "thunder", 0.9],
   [/一个人走|走夜路|黑漆漆/i, "night_walk", 0.8],
@@ -240,11 +321,12 @@ const CLASSIFY_RULES: ReadonlyArray<[RegExp, PocketEmotionEventKind, number]> = 
   [/担心|没事吧|还好吗|别熬|早点睡|吃了吗|吃过没|多喝热水/i, "worry", 0.9],
   [/笨|闭嘴|烦死|讨厌|滚|随便你|无语/i, "cold", 0.9],
   [/哈哈|笑死|嘿嘿|hhh/i, "tease", 0.5],
-  [/吃|饭|面|外卖|饿/i, "eat", 0.7],
+  [/吃|饭|面|外卖|饿|奶茶/i, "eat", 0.7],
   [/躺|休息|眯一会|午睡/i, "rest", 0.7],
   [/还没睡|半夜|一点多|两点/i, "late_night", 0.8],
   [/厉害吧|我做的|我弄好了|成功/i, "proud", 0.9],
   [/逗|调戏|欺负/i, "tease", 0.7],
+  [/吓死|吓你|背后有人/i, "scare", 0.95],
   [/horror|scary movie|ghost story|haunted/i, "horror", 1.0],
   [/thunder|lightning/i, "thunder", 0.9],
   [/walking alone|walk alone|dark street|midnight walk/i, "night_walk", 0.8],
@@ -266,34 +348,131 @@ const CLASSIFY_RULES: ReadonlyArray<[RegExp, PocketEmotionEventKind, number]> = 
 
 const WEAK_PRAISE_WORDS = new Set(["不错", "厉害", "好听", "真棒", "乖", "成功"]);
 const SUBJECT_PATTERN = /你|您|宝贝|老婆|老公|她|他|ta/i;
+const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const round1 = (value: number) => Math.round(value * 10) / 10;
 const round2 = (value: number) => Math.round(value * 100) / 100;
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
+function parseClockMinutes(hhmm: string | undefined, fallback: string): number {
+  const match = TIME_RE.exec(hhmm || "") || TIME_RE.exec(fallback)!;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+function biologicalHour(date: Date, sleepTime = DEFAULT_SLEEP): number {
+  // Shift real/story clock so the character's configured sleepTime maps to 23.5h.
+  const sleepMins = parseClockMinutes(sleepTime, DEFAULT_SLEEP);
+  const shiftHours = (23 * 60 + 30 - sleepMins) / 60;
+  const rawHour = date.getHours() + date.getMinutes() / 60 + shiftHours;
+  return Math.floor(((rawHour % 24) + 24) % 24);
+}
+
+export function isRoutineNight(date: Date, sleepTime = DEFAULT_SLEEP, wakeTime = DEFAULT_WAKE): boolean {
+  const cur = date.getHours() * 60 + date.getMinutes();
+  const sleep = parseClockMinutes(sleepTime, DEFAULT_SLEEP);
+  const wake = parseClockMinutes(wakeTime, DEFAULT_WAKE);
+  return sleep > wake ? (cur >= sleep || cur < wake) : (cur >= sleep && cur < wake);
+}
+
+export function zodiacFromMonthDay(month: number, day: number): PocketZodiac | undefined {
+  if (!Number.isInteger(month) || !Number.isInteger(day) || month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  for (const [[m1, d1], [m2, d2], sign] of ZODIAC_SPANS) {
+    if (m1 <= m2) {
+      if ((month > m1 || (month === m1 && day >= d1)) && (month < m2 || (month === m2 && day <= d2))) return sign;
+    } else if (month > m1 || (month === m1 && day >= d1) || month < m2 || (month === m2 && day <= d2)) {
+      return sign;
+    }
+  }
+  return undefined;
+}
+
 export function classifyPocketEmotionEvent(text: string): { kind: PocketEmotionEventKind; intensity: number; why: string; label: string } | null {
-  const input = String(text || "").trim();
-  if (!input) return null;
+  const raw = String(text || "").trim();
+  if (!raw) return null;
+  // Unwrap voice card transcript so spoken content is also classified.
+  const voiceMatch = /^\[语音:\d+:([\s\S]+)\]$/.exec(raw);
+  const input = voiceMatch ? voiceMatch[1].trim() : raw;
   const hasSubject = SUBJECT_PATTERN.test(input);
   let best: { kind: PocketEmotionEventKind; intensity: number; why: string } | null = null;
   for (const [pattern, kind, weight] of CLASSIFY_RULES) {
     const match = pattern.exec(input);
     if (!match) continue;
-    const word = match[0];
-    if (WEAK_PRAISE_WORDS.has(word) && !hasSubject) continue;
-    if (!best || weight > best.intensity) best = { kind, intensity: weight, why: word };
+    const rawWord = match[0];
+    if (WEAK_PRAISE_WORDS.has(rawWord) && !hasSubject) continue;
+    const why = rawWord.startsWith("[转账") ? "转账" : rawWord.startsWith("[位置") ? "位置" : rawWord;
+    if (!best || weight > best.intensity) best = { kind, intensity: weight, why };
   }
   return best ? { ...best, label: POCKET_EMOTION_EVENT_LABELS[best.kind] } : null;
 }
 
 export function inferZodiacFromPersonality(personalityText?: string): PocketZodiac | undefined {
   if (!personalityText) return undefined;
-  return POCKET_ZODIACS.find(sign => personalityText.includes(sign));
+  const direct = POCKET_ZODIACS.find(sign => personalityText.includes(sign));
+  if (direct) return direct;
+  const bday = /(?:生日|出生|诞辰)[^\d\n]{0,6}(?:\d{4}\s*[-/.年]\s*)?(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*[日号]?/.exec(personalityText);
+  if (bday) return zodiacFromMonthDay(Number(bday[1]), Number(bday[2]));
+  return undefined;
 }
 
-export function effectivePocketPersonality(profile?: PocketEmotionProfile, personalityText?: string): { personality: PocketEmotionPersonality; zodiac?: PocketZodiac } {
-  const zodiac = profile?.zodiac || inferZodiacFromPersonality(personalityText);
+export function inferTraitsFromPersonalityText(personalityText?: string): {
+  zodiac?: PocketZodiac;
+  deltas: Partial<PocketEmotionPersonality>;
+  courage?: number;
+  sleepTime?: string;
+  wakeTime?: string;
+  proactiveLevel?: PocketProactiveLevel;
+} {
+  const text = personalityText || "";
+  const zodiac = inferZodiacFromPersonality(text);
+  const deltas: Partial<PocketEmotionPersonality> = {};
+  if (/傲娇|嘴硬|口是心非|别扭|死鸭子嘴硬|刀子嘴/.test(text)) deltas.stubbornness = 0.22;
+  else if (/坦率|直球|直率|藏不住话/.test(text)) deltas.stubbornness = -0.15;
+
+  if (/热情|温柔|体贴|黏人|粘人|小太阳|热心|自来熟/.test(text)) deltas.warmth = 0.14;
+  else if (/高冷|冷淡|冷漠|疏离|寡言|慢热/.test(text)) deltas.warmth = -0.14;
+
+  if (/敏感|多疑|缺乏安全感|患得患失|爱吃醋|脆弱|玻璃心|细腻/.test(text)) deltas.sensitivity = 0.16;
+  else if (/迟钝|神经大条|粗线条/.test(text)) deltas.sensitivity = -0.12;
+
+  if (/坚强|沉稳|冷静|淡定|抗压|理智|从容/.test(text)) deltas.resilience = 0.15;
+  if (/乐观|开朗|阳光|元气|豁达|爱笑/.test(text)) deltas.optimism = 0.14;
+  else if (/悲观|阴郁|消极|多愁善感/.test(text)) deltas.optimism = -0.12;
+
+  if (/好奇|古灵精怪|跳脱|脑洞|爱冒险|外向/.test(text)) deltas.openness = 0.14;
+  else if (/保守|内向|社恐|怕生|认生/.test(text)) deltas.openness = -0.10;
+
+  let courage: number | undefined;
+  if (/胆小|怕黑|怕鬼|怕打雷|容易受惊/.test(text)) courage = 24;
+  else if (/胆大|无畏|天不怕地不怕|勇敢/.test(text)) courage = 78;
+
+  const nightOwl = /夜猫子|经常熬夜|昼伏夜出|通宵/.test(text);
+  const earlyBird = /早睡早起|作息规律|晨跑/.test(text);
+  const proactiveLevel: PocketProactiveLevel | undefined = /黏人|粘人|话痨|爱分享/.test(text)
+    ? 2
+    : /高冷|寡言|被动|不主动/.test(text)
+      ? 0
+      : undefined;
+
+  return {
+    ...(zodiac ? { zodiac } : {}),
+    deltas,
+    ...(courage !== undefined ? { courage } : {}),
+    ...(nightOwl ? { sleepTime: "02:00", wakeTime: "10:00" } : earlyBird ? { sleepTime: "22:30", wakeTime: "06:30" } : {}),
+    ...(proactiveLevel !== undefined ? { proactiveLevel } : {}),
+  };
+}
+
+export function effectivePocketPersonality(profile?: PocketEmotionProfile, personalityText?: string): {
+  personality: PocketEmotionPersonality;
+  zodiac?: PocketZodiac;
+  courage: number;
+  sleepTime: string;
+  wakeTime: string;
+  proactiveLevel: PocketProactiveLevel;
+} {
+  const inferred = inferTraitsFromPersonalityText(personalityText);
+  const zodiac = profile?.zodiac || inferred.zodiac;
   const base: PocketEmotionPersonality = {
     warmth: 0.5,
     sensitivity: 0.5,
@@ -307,17 +486,27 @@ export function effectivePocketPersonality(profile?: PocketEmotionProfile, perso
       base[axis as PocketEmotionAxis] = clamp(base[axis as PocketEmotionAxis] + (delta || 0), 0, 1);
     }
   }
+  for (const [axis, delta] of Object.entries(inferred.deltas)) {
+    base[axis as PocketEmotionAxis] = round2(clamp(base[axis as PocketEmotionAxis] + (delta || 0), 0, 1));
+  }
   if (profile?.personality) {
     for (const { key } of POCKET_EMOTION_AXES) {
       const value = profile.personality[key];
       if (typeof value === "number" && Number.isFinite(value)) base[key] = round2(clamp(value, 0, 1));
     }
   }
-  return { personality: base, ...(zodiac ? { zodiac } : {}) };
+  return {
+    personality: base,
+    ...(zodiac ? { zodiac } : {}),
+    courage: clamp(profile?.courage ?? inferred.courage ?? 45, 0, 100),
+    sleepTime: profile?.sleepTime && TIME_RE.test(profile.sleepTime) ? profile.sleepTime : (inferred.sleepTime || DEFAULT_SLEEP),
+    wakeTime: profile?.wakeTime && TIME_RE.test(profile.wakeTime) ? profile.wakeTime : (inferred.wakeTime || DEFAULT_WAKE),
+    proactiveLevel: profile?.proactiveLevel ?? inferred.proactiveLevel ?? 1,
+  };
 }
 
-export function circadianBodyOffset(hour: number): Partial<PocketEmotionBody> {
-  const h = ((hour % 24) + 24) % 24;
+export function circadianBodyOffset(bioHour: number): Partial<PocketEmotionBody> {
+  const h = ((bioHour % 24) + 24) % 24;
   if (h < 6) return { stamina: -22, sleepiness: 45, hunger: -5 };
   if (h < 9) return { stamina: -8, sleepiness: 12, hunger: 8 };
   if (h < 12) return { stamina: 6, sleepiness: -6, hunger: 4 };
@@ -327,8 +516,8 @@ export function circadianBodyOffset(hour: number): Partial<PocketEmotionBody> {
   return { stamina: -12, sleepiness: 22, hunger: -2 };
 }
 
-export function melatoninTarget(hour: number): number {
-  return MEL_CURVE[((hour % 24) + 24) % 24] ?? 12;
+export function melatoninTarget(bioHour: number): number {
+  return MEL_CURVE[((bioHour % 24) + 24) % 24] ?? 12;
 }
 
 export function computeCycleInfo(cycleStart: string | undefined, nowIso: string): PocketEmotionCycle {
@@ -358,9 +547,9 @@ export function computeCycleInfo(cycleStart: string | undefined, nowIso: string)
   return { day, stage, estrogen: round1(e * 100), progesterone: round1(pr * 100) };
 }
 
-export function createDefaultEmotionState(nowIso = new Date().toISOString()): PocketEmotionState {
-  const hour = new Date(Number.isFinite(Date.parse(nowIso)) ? nowIso : Date.now()).getHours();
-  const offset = circadianBodyOffset(hour);
+export function createDefaultEmotionState(nowIso = new Date().toISOString(), sleepTime = DEFAULT_SLEEP): PocketEmotionState {
+  const date = new Date(Number.isFinite(Date.parse(nowIso)) ? nowIso : Date.now());
+  const offset = circadianBodyOffset(biologicalHour(date, sleepTime));
   return {
     body: {
       stamina: round1(clamp(POCKET_BODY_REST.stamina + (offset.stamina || 0), 0, 100)),
@@ -375,20 +564,23 @@ export function createDefaultEmotionState(nowIso = new Date().toISOString()): Po
   };
 }
 
-export function decayEmotionState(state: PocketEmotionState, nowIso: string): PocketEmotionState {
+export function decayEmotionState(state: PocketEmotionState, nowIso: string, sleepTime = DEFAULT_SLEEP): PocketEmotionState {
   const prevMs = Date.parse(state.updatedAt);
   const nowMs = Date.parse(nowIso);
   const mins = Number.isFinite(prevMs) && Number.isFinite(nowMs) ? Math.max(0, (nowMs - prevMs) / 60000) : 0;
   if (mins <= 0.01) return state;
 
-  const hour = new Date(nowMs).getHours();
-  const offset = circadianBodyOffset(hour);
+  const bioHour = biologicalHour(new Date(nowMs), sleepTime);
+  const offset = circadianBodyOffset(bioHour);
   const kBody = 0.5 ** (mins / 180);
-  const mel = melatoninTarget(hour);
+  const mel = melatoninTarget(bioHour);
+  const restStamina = POCKET_BODY_REST.stamina + (offset.stamina || 0);
+  const restSleep = POCKET_BODY_REST.sleepiness + (offset.sleepiness || 0);
+  const restHunger = POCKET_BODY_REST.hunger + (offset.hunger || 0);
   const body: PocketEmotionBody = {
-    stamina: round1(clamp((POCKET_BODY_REST.stamina + (offset.stamina || 0)) + (state.body.stamina - (POCKET_BODY_REST.stamina + (offset.stamina || 0))) * kBody, 0, 100)),
-    sleepiness: round1(clamp((POCKET_BODY_REST.sleepiness + (offset.sleepiness || 0)) + (state.body.sleepiness - (POCKET_BODY_REST.sleepiness + (offset.sleepiness || 0))) * kBody + (mel > 60 ? mins * 0.12 : 0), 0, 100)),
-    hunger: round1(clamp((POCKET_BODY_REST.hunger + (offset.hunger || 0)) + (state.body.hunger - (POCKET_BODY_REST.hunger + (offset.hunger || 0))) * kBody, 0, 100)),
+    stamina: round1(clamp(restStamina + (state.body.stamina - restStamina) * kBody, 0, 100)),
+    sleepiness: round1(clamp(restSleep + (state.body.sleepiness - restSleep) * kBody + (mel > 60 ? Math.min(24, mins * 0.12) : 0), 0, 100)),
+    hunger: round1(clamp(restHunger + (state.body.hunger - restHunger) * kBody, 0, 100)),
     health: round1(clamp(POCKET_BODY_REST.health + (state.body.health - POCKET_BODY_REST.health) * kBody, 0, 100)),
   };
 
@@ -448,10 +640,12 @@ export function applyPocketEmotionEvent(
   why = "",
   nowIso = new Date().toISOString(),
   profile?: PocketEmotionProfile,
+  personalityText?: string,
 ): PocketEmotionState {
   const nowMs = Number.isFinite(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now();
   const habit = habituationFactor(state.events, kind, nowMs);
   const effectiveIntensity = clamp(intensity, 0.1, 2.0) * habit;
+  const { courage } = effectivePocketPersonality(profile, personalityText);
 
   const relation = { ...state.relation };
   if (kind === "praise" || kind === "hug" || kind === "comfort" || kind === "goodnight" || kind === "miss" || kind === "proud") {
@@ -480,12 +674,12 @@ export function applyPocketEmotionEvent(
   } else if (kind === "late_night") {
     body.stamina = round1(clamp(body.stamina - 8 * effectiveIntensity, 0, 100));
     body.sleepiness = round1(clamp(body.sleepiness + 12 * effectiveIntensity, 0, 100));
+    body.health = round1(clamp(body.health - 1.5 * effectiveIntensity, 0, 100));
   }
 
   let fear = state.fear;
   const fearLabel = FEAR_KINDS[kind];
   if (fearLabel) {
-    const courage = clamp(profile?.courage ?? 45, 0, 100);
     const power = (100 - courage) / 100;
     const value = round1(clamp((26 + 62 * power) * intensity, 0, 100));
     if (value >= FEAR_SHOW) fear = { value, why: fearLabel, at: nowIso };
@@ -504,6 +698,103 @@ export function applyPocketEmotionEvent(
     relation,
     ...(fear ? { fear } : {}),
     events: [...state.events, event].slice(-MAX_EVENTS),
+    updatedAt: nowIso,
+  };
+}
+
+export function applyHormoneEventDelta(
+  hormones: PocketHormones,
+  kind: PocketEmotionEventKind,
+  intensity: number,
+  personality: PocketEmotionPersonality,
+  habit = 1.0,
+): PocketHormones {
+  const next = { ...hormones };
+  const deltas = POCKET_EVENT_HORMONE_DELTAS[kind];
+  for (const [rawKey, dv] of Object.entries(deltas)) {
+    if (typeof dv !== "number" || dv === 0) continue;
+    const key = rawKey as keyof PocketHormones;
+    let gain = 1.0;
+    if (key === "cortisol" || key === "norepinephrine" || (key === "gaba" && dv < 0)) {
+      gain = 0.65 + personality.sensitivity * 0.85;
+    } else if (key === "oxytocin" || key === "dopamine" || key === "serotonin" || key === "endorphins") {
+      gain = 0.7 + personality.warmth * 0.7;
+    } else if (key === "sexHormones" || key === "thyroid") {
+      gain = 0.75 + personality.openness * 0.55;
+    }
+    const cur = next[key];
+    let d = dv * clamp(intensity, 0.1, 2.0) * gain * EVENT_SCALE * habit;
+    // Soft saturation: slows down near 0 or 100
+    d *= d > 0 ? (100 - cur) / ((100 - cur) + 22) : cur / (cur + 22);
+    next[key] = round1(clamp(cur + d, 0, 100));
+  }
+  return next;
+}
+
+export function triggerPocketEmotionStimulus(
+  current: { monologue?: string; hormones?: PocketHormones; emotion?: PocketEmotionState; updatedAt?: string } | undefined,
+  kind: PocketEmotionEventKind,
+  options: {
+    intensity?: number;
+    why?: string;
+    nowIso?: string;
+    profile?: PocketEmotionProfile;
+    personalityText?: string;
+  } = {},
+): { monologue: string; hormones: PocketHormones; previousHormones?: PocketHormones; emotion: PocketEmotionState; updatedAt: string } {
+  const nowIso = options.nowIso && Number.isFinite(Date.parse(options.nowIso)) ? options.nowIso : new Date().toISOString();
+  const intensity = clamp(options.intensity ?? 1.0, 0.1, 2.0);
+  const { personality, sleepTime } = effectivePocketPersonality(options.profile, options.personalityText);
+
+  const prevMs = current?.updatedAt ? Date.parse(current.updatedAt) : NaN;
+  const nowMs = Date.parse(nowIso);
+  const elapsedMins = Number.isFinite(prevMs) && Number.isFinite(nowMs) ? Math.max(0, (nowMs - prevMs) / 60000) : 0;
+
+  const baseHormones = current?.hormones
+    ? computeDecayedHormoneHint(current.hormones, elapsedMins, personality.resilience)
+    : { ...POCKET_HORMONE_REST };
+  const baseEmotion = current?.emotion
+    ? decayEmotionState(current.emotion, nowIso, sleepTime)
+    : createDefaultEmotionState(nowIso, sleepTime);
+
+  const habit = habituationFactor(baseEmotion.events, kind, Number.isFinite(nowMs) ? nowMs : Date.now());
+  const hormones = applyHormoneEventDelta(baseHormones, kind, intensity, personality, habit);
+  const afterEvent = applyPocketEmotionEvent(
+    baseEmotion,
+    kind,
+    intensity,
+    options.why || POCKET_EMOTION_EVENT_LABELS[kind],
+    nowIso,
+    options.profile,
+    options.personalityText,
+  );
+  const snapshot = computePocketEmotionSnapshot(hormones, afterEvent, options.profile, nowIso, options.personalityText, nowIso);
+  const point: PocketEmotionCurvePoint = {
+    at: nowIso,
+    valence: snapshot.valence,
+    arousal: snapshot.arousal,
+    inner: snapshot.inner,
+    outer: snapshot.outer,
+  };
+  const curve = [...afterEvent.curve];
+  if (curve.length && curve[curve.length - 1].at === nowIso) curve[curve.length - 1] = point;
+  else curve.push(point);
+
+  return {
+    monologue: current?.monologue?.trim() || STIMULUS_MONOLOGUES[kind],
+    hormones,
+    ...(current?.hormones ? { previousHormones: current.hormones } : {}),
+    emotion: {
+      body: snapshot.body,
+      relation: snapshot.relation,
+      ...(snapshot.fear ? { fear: snapshot.fear } : {}),
+      events: afterEvent.events.slice(-MAX_EVENTS),
+      curve: curve.slice(-MAX_CURVE),
+      lastInner: snapshot.inner,
+      lastValence: snapshot.valence,
+      lastAt: nowIso,
+      updatedAt: nowIso,
+    },
     updatedAt: nowIso,
   };
 }
@@ -560,6 +851,13 @@ function maskEmotion(inner: string, valence: number, personality: PocketEmotionP
   return inner;
 }
 
+function moodTone(valence: number, arousal: number, cortisol: number): "warm" | "calm" | "tense" | "low" {
+  if (cortisol >= 45 || (arousal >= 68 && valence < 52)) return "tense";
+  if (valence >= 56) return "warm";
+  if (valence < 38) return "low";
+  return "calm";
+}
+
 function computeInfluences(
   hormones: PocketHormones,
   body: PocketEmotionBody,
@@ -577,6 +875,7 @@ function computeInfluences(
   if (hormones.thyroid <= 32) out.push(`甲状腺素 ${Math.round(hormones.thyroid)}：精力偏低，反应偏慢、容易倦怠。`);
   if (body.sleepiness >= 62) out.push(`困倦 ${Math.round(body.sleepiness)}：有点犯困，回话可能变短或放慢。`);
   if (body.hunger >= 62) out.push(`饥饿 ${Math.round(body.hunger)}：有点饿，耐心下降。`);
+  if (body.health <= 78) out.push(`健康 ${Math.round(body.health)}：状态有点透支，精力偏弱。`);
   if (relation.security <= 52) out.push(`安全感 ${Math.round(relation.security)}：容易患得患失，在意对方是否认真回应。`);
   if (fear && fear.value >= FEAR_SHOW) out.push(`余悸未消（${fear.why} ${Math.round(fear.value)}）：心里发毛，嘴上未必承认。`);
   if (cycle.stage === "经期" || cycle.stage === "经前") out.push(`生理周期（${cycle.stage}）：情绪起伏更敏感，需要多一点体贴。`);
@@ -590,24 +889,33 @@ export function computePocketEmotionSnapshot(
   profile?: PocketEmotionProfile,
   nowIso = new Date().toISOString(),
   personalityText?: string,
+  hormonesUpdatedAt?: string,
 ): PocketEmotionSnapshot {
-  const baseState = emotionState ? decayEmotionState(emotionState, nowIso) : createDefaultEmotionState(nowIso);
-  const { personality, zodiac } = effectivePocketPersonality(profile, personalityText);
+  const resolved = effectivePocketPersonality(profile, personalityText);
+  const { personality, zodiac, courage, sleepTime, wakeTime, proactiveLevel } = resolved;
+  const baseState = emotionState ? decayEmotionState(emotionState, nowIso, sleepTime) : createDefaultEmotionState(nowIso, sleepTime);
   const zodiacMood = zodiac ? POCKET_ZODIAC_MOOD[zodiac] : undefined;
   const cycle = computeCycleInfo(profile?.cycleStart, nowIso);
-  const hour = new Date(Number.isFinite(Date.parse(nowIso)) ? nowIso : Date.now()).getHours();
-  const mel = melatoninTarget(hour);
+  const nowDate = new Date(Number.isFinite(Date.parse(nowIso)) ? nowIso : Date.now());
+  const bioHour = biologicalHour(nowDate, sleepTime);
+  const mel = melatoninTarget(bioHour);
+
+  const refTimestamp = hormonesUpdatedAt || emotionState?.updatedAt;
+  const refMs = refTimestamp ? Date.parse(refTimestamp) : NaN;
+  const nowMs = Date.parse(nowIso);
+  const elapsedMinutes = Number.isFinite(refMs) && Number.isFinite(nowMs) ? Math.max(0, Math.round((nowMs - refMs) / 60000)) : 0;
+  const h = elapsedMinutes > 1 ? computeDecayedHormoneHint(hormones, elapsedMinutes, personality.resilience) : { ...hormones };
 
   // Map 9 hormones + body + cycle + zodiac -> 3D emotion (Valence / Arousal / Control)
   let raw =
-    (hormones.dopamine - POCKET_HORMONE_REST.dopamine) * 0.75
-    + (hormones.oxytocin - POCKET_HORMONE_REST.oxytocin) * 0.45
-    + (hormones.serotonin - POCKET_HORMONE_REST.serotonin) * 0.80
-    + (hormones.endorphins - POCKET_HORMONE_REST.endorphins) * 0.45
-    + (hormones.gaba - POCKET_HORMONE_REST.gaba) * 0.25
-    + (hormones.sexHormones - POCKET_HORMONE_REST.sexHormones) * 0.15
-    + (hormones.thyroid - POCKET_HORMONE_REST.thyroid) * 0.12
-    - (hormones.cortisol - POCKET_HORMONE_REST.cortisol) * 0.65
+    (h.dopamine - POCKET_HORMONE_REST.dopamine) * 0.75
+    + (h.oxytocin - POCKET_HORMONE_REST.oxytocin) * 0.45
+    + (h.serotonin - POCKET_HORMONE_REST.serotonin) * 0.80
+    + (h.endorphins - POCKET_HORMONE_REST.endorphins) * 0.45
+    + (h.gaba - POCKET_HORMONE_REST.gaba) * 0.25
+    + (h.sexHormones - POCKET_HORMONE_REST.sexHormones) * 0.15
+    + (h.thyroid - POCKET_HORMONE_REST.thyroid) * 0.12
+    - (h.cortisol - POCKET_HORMONE_REST.cortisol) * 0.65
     - Math.max(0, baseState.body.sleepiness - 55) * 0.25;
 
   const est = cycle.estrogen / 100;
@@ -624,11 +932,11 @@ export function computePocketEmotionSnapshot(
 
   const arousal = round1(clamp(
     24
-    + (hormones.norepinephrine - POCKET_HORMONE_REST.norepinephrine) * 0.85
-    + (hormones.cortisol - POCKET_HORMONE_REST.cortisol) * 0.35
-    + (hormones.thyroid - POCKET_HORMONE_REST.thyroid) * 0.30
-    + (hormones.sexHormones - POCKET_HORMONE_REST.sexHormones) * 0.18
-    - (hormones.gaba - POCKET_HORMONE_REST.gaba) * 0.35
+    + (h.norepinephrine - POCKET_HORMONE_REST.norepinephrine) * 0.85
+    + (h.cortisol - POCKET_HORMONE_REST.cortisol) * 0.35
+    + (h.thyroid - POCKET_HORMONE_REST.thyroid) * 0.30
+    + (h.sexHormones - POCKET_HORMONE_REST.sexHormones) * 0.18
+    - (h.gaba - POCKET_HORMONE_REST.gaba) * 0.35
     - (mel - 25) * 0.22
     + fearVal * 0.35
     + (cycle.day > 0 ? (est - 0.5) * 6 + Math.max(0, pro - 0.6) * 5 : 0),
@@ -638,19 +946,19 @@ export function computePocketEmotionSnapshot(
 
   const control = round1(clamp(
     45
-    + (hormones.oxytocin - POCKET_HORMONE_REST.oxytocin) * 0.35
-    + (hormones.serotonin - POCKET_HORMONE_REST.serotonin) * 0.45
-    + (hormones.gaba - POCKET_HORMONE_REST.gaba) * 0.35
-    + (hormones.sexHormones - POCKET_HORMONE_REST.sexHormones) * 0.20
-    - (hormones.cortisol - POCKET_HORMONE_REST.cortisol) * 0.55
-    - Math.max(0, hormones.norepinephrine - 35) * 0.30
+    + (h.oxytocin - POCKET_HORMONE_REST.oxytocin) * 0.35
+    + (h.serotonin - POCKET_HORMONE_REST.serotonin) * 0.45
+    + (h.gaba - POCKET_HORMONE_REST.gaba) * 0.35
+    + (h.sexHormones - POCKET_HORMONE_REST.sexHormones) * 0.20
+    - (h.cortisol - POCKET_HORMONE_REST.cortisol) * 0.55
+    - Math.max(0, h.norepinephrine - 35) * 0.30
     - Math.max(0, baseState.body.sleepiness - 60) * 0.20
     + (personality.resilience - 0.5) * 28,
     0,
     100,
   ));
 
-  let candidate = nameOfEmotion(valence, arousal, hormones, baseState.body, baseState.relation);
+  let candidate = nameOfEmotion(valence, arousal, h, baseState.body, baseState.relation);
   if (cycle.stage === "经前" && valence < 56 && (candidate === "有点高兴" || candidate === "平常" || candidate === "安静" || candidate === "开心")) {
     candidate = valence > 42 ? "有点不高兴" : "委屈";
   } else if (cycle.stage === "经期" && valence < 50 && (candidate === "有点高兴" || candidate === "平常" || candidate === "安静")) {
@@ -663,7 +971,6 @@ export function computePocketEmotionSnapshot(
 
   // Hysteresis: avoid jittering label on tiny oscillations within 20s
   const lastAtMs = baseState.lastAt ? Date.parse(baseState.lastAt) : 0;
-  const nowMs = Date.parse(nowIso);
   const withinWindow = Number.isFinite(lastAtMs) && Number.isFinite(nowMs) && nowMs >= lastAtMs && (nowMs - lastAtMs) < 20000;
   const inner = baseState.lastInner && candidate !== baseState.lastInner
     && baseState.lastValence !== undefined && Math.abs(valence - baseState.lastValence) < 8
@@ -674,19 +981,38 @@ export function computePocketEmotionSnapshot(
   const outer = maskEmotion(inner, valence, personality, baseState.relation);
   const intensity = round2(clamp(Math.abs(valence - 50) / 50 * 0.65 + arousal / 100 * 0.35, 0, 1));
 
-  const signedValence = (valence - 50) * 2; // -100 ~ +100
+  const signedValence = (valence - 50) * 2;
   const delay = round2(clamp(1.0 - (signedValence / 100) * 0.30 + (Math.max(0, -signedValence) / 100) * 0.60 + Math.max(0, baseState.body.sleepiness - 60) / 100 * 0.7, 0.5, 2.5));
+  const speed = round2(clamp(1 / delay, 0.45, 1.6));
   const verbosity = round2(clamp(0.7 + (arousal / 100) * 0.45 + (signedValence / 100) * 0.30 - Math.max(0, baseState.body.sleepiness - 60) / 100 * 0.45, 0.3, 1.8));
   const urge = round2(clamp(0.45 + Math.abs(signedValence) / 100 * 0.45 + (arousal / 100) * 0.30 + (baseState.relation.dependence - 50) / 100 * 0.45 + (fearVal > 0 ? fearVal / 100 * 0.30 : 0), 0.2, 1.6));
-  const cling = round2(clamp(0.35 + (hormones.oxytocin / 100) * 0.75 + (baseState.relation.affection - 50) / 100 * 0.30 + (fearVal > 0 ? fearVal / 100 * 0.25 : 0), 0.2, 1.5));
+  const cling = round2(clamp(0.35 + (h.oxytocin / 100) * 0.75 + (baseState.relation.affection - 50) / 100 * 0.30 + (fearVal > 0 ? fearVal / 100 * 0.25 : 0), 0.2, 1.5));
 
-  const night = hour >= 23 || hour < 7;
-  let cap = valence >= 65 ? 5 : valence < 35 ? 1 : 3;
-  if (baseState.body.sleepiness > 70) cap = Math.max(1, cap - 1);
+  const night = isRoutineNight(nowDate, sleepTime, wakeTime);
+  let cap = proactiveLevel === 0 ? 0 : (valence >= 65 ? 5 : valence < 35 ? 1 : 3);
+  if (proactiveLevel === 2 && cap > 0) cap += 2;
+  if (cap > 0 && (inner === "想黏你" || inner === "心软" || h.oxytocin > 85)) cap += 1;
+  if (cap > 0 && (inner === "冷淡" || inner === "炸毛" || inner === "难受")) cap = Math.max(0, cap - 1);
+  if (cap > 0 && (cycle.stage === "经期" || cycle.stage === "经前")) cap = Math.max(1, cap - 1);
+  if (cap > 0 && baseState.body.sleepiness > 70) cap = Math.max(1, cap - 1);
+  let gapMin = proactiveLevel === 0 ? 0 : Math.round(clamp(150 / Math.max(0.35, urge * cling), 20, 240));
+  if (inner === "想黏你" || inner === "心软") gapMin = Math.max(20, Math.round(gapMin * 0.6));
+  if (inner === "冷淡" || inner === "炸毛" || inner === "难受") gapMin = Math.max(120, Math.round(gapMin * 1.4));
+
   const proactive: PocketEmotionProactive = {
     cap: night ? 0 : cap,
+    gapMin,
+    level: proactiveLevel,
     night,
-    note: night ? "夜里偏静，不太主动打扰" : valence >= 65 ? "心情明朗，更想主动分享" : valence < 35 ? "情绪偏低，倾向沉默回避" : "节奏平稳",
+    note: proactiveLevel === 0
+      ? "被动守候，等你先开口"
+      : night
+        ? "作息入夜，不主动打扰"
+        : valence >= 65
+          ? "心情明朗，更想主动分享"
+          : valence < 35
+            ? "情绪偏低，倾向沉默回避"
+            : "节奏平稳",
   };
 
   return {
@@ -697,16 +1023,22 @@ export function computePocketEmotionSnapshot(
     inner,
     outer,
     masked: outer !== inner,
+    tone: moodTone(valence, arousal, h.cortisol),
+    hormones: { ...hormones },
+    effectiveHormones: h,
+    elapsedMinutes,
     body: baseState.body,
     relation: baseState.relation,
     ...(baseState.fear ? { fear: baseState.fear } : {}),
     cycle,
-    outbound: { delay, verbosity, urge, cling },
+    outbound: { delay, speed, verbosity, urge, cling },
     proactive,
-    influences: computeInfluences(hormones, baseState.body, baseState.relation, baseState.fear, cycle),
+    influences: computeInfluences(h, baseState.body, baseState.relation, baseState.fear, cycle),
     events: baseState.events.slice(-8),
     curve: baseState.curve,
     personality,
+    courage,
+    routine: { sleepTime, wakeTime },
     ...(zodiac ? { zodiac, zodiacNote: zodiacMood?.note } : {}),
   };
 }
@@ -722,14 +1054,24 @@ export function finalizePocketEmotionTurn(
   } = {},
 ): PocketEmotionState {
   const nowIso = options.nowIso && Number.isFinite(Date.parse(options.nowIso)) ? options.nowIso : new Date().toISOString();
-  let next = previousState ? decayEmotionState(previousState, nowIso) : createDefaultEmotionState(nowIso);
+  const { sleepTime, personality } = effectivePocketPersonality(options.profile, options.personalityText);
+  const prevMs = previousState?.updatedAt ? Date.parse(previousState.updatedAt) : NaN;
+  const nowMs = Date.parse(nowIso);
+  const gapHours = Number.isFinite(prevMs) && Number.isFinite(nowMs) ? (nowMs - prevMs) / 3600000 : 0;
+
+  let next = previousState ? decayEmotionState(previousState, nowIso, sleepTime) : createDefaultEmotionState(nowIso, sleepTime);
+
+  // Long silence > 18h naturally nudges sensitive characters slightly before new messages apply
+  if (gapHours >= 18 && personality.sensitivity >= 0.5) {
+    next = applyPocketEmotionEvent(next, "ignore", round2(clamp(gapHours / 36, 0.35, 0.85)), "久未联系", nowIso, options.profile, options.personalityText);
+  }
 
   for (const text of options.incomingTexts || []) {
     const hit = classifyPocketEmotionEvent(text);
-    if (hit) next = applyPocketEmotionEvent(next, hit.kind, hit.intensity, hit.why, nowIso, options.profile);
+    if (hit) next = applyPocketEmotionEvent(next, hit.kind, hit.intensity, hit.why, nowIso, options.profile, options.personalityText);
   }
 
-  const snapshot = computePocketEmotionSnapshot(hormones, next, options.profile, nowIso, options.personalityText);
+  const snapshot = computePocketEmotionSnapshot(hormones, next, options.profile, nowIso, options.personalityText, nowIso);
   const point: PocketEmotionCurvePoint = {
     at: nowIso,
     valence: snapshot.valence,
@@ -758,23 +1100,31 @@ export function formatPocketEmotionPromptContext(snapshot: PocketEmotionSnapshot
   const moodLine = snapshot.masked
     ? `外显表情「${snapshot.outer}」，内心真实情绪「${snapshot.inner}」（存在嘴硬/掩饰倾向）`
     : `当前情绪「${snapshot.outer}」`;
-  const dims = `愉悦度 ${snapshot.valence}/100，唤醒度 ${snapshot.arousal}/100，掌控感 ${snapshot.control}/100`;
-  const bodyLine = `身体节律：体力 ${snapshot.body.stamina}、困倦 ${snapshot.body.sleepiness}、饥饿 ${snapshot.body.hunger}`;
+  const dims = `愉悦度 ${snapshot.valence}/100，唤醒度 ${snapshot.arousal}/100，掌控感 ${snapshot.control}/100，强度 ${Math.round(snapshot.intensity * 100)}%`;
+  const bodyLine = `身体节律：体力 ${snapshot.body.stamina}、困倦 ${snapshot.body.sleepiness}、饥饿 ${snapshot.body.hunger}、健康 ${snapshot.body.health}（作息 ${snapshot.routine.sleepTime}~${snapshot.routine.wakeTime}）`;
   const relLine = `关系底色：好感 ${snapshot.relation.affection}、信任 ${snapshot.relation.trust}、安全感 ${snapshot.relation.security}、依赖 ${snapshot.relation.dependence}、默契 ${snapshot.relation.rapport}`;
-  const styleHints: string[] = [];
-  if (snapshot.outbound.verbosity >= 1.15) styleHints.push("表达欲较强，话可稍多");
-  else if (snapshot.outbound.verbosity <= 0.65) styleHints.push("话偏简短");
-  if (snapshot.outbound.cling >= 0.95) styleHints.push("有亲近/黏人倾向");
-  if (snapshot.cycle.stage) styleHints.push(`生理周期：${snapshot.cycle.stage}`);
+  const styleHints: string[] = [
+    `回速 ×${snapshot.outbound.speed}`,
+    `话量 ×${snapshot.outbound.verbosity}`,
+    `黏人 ×${snapshot.outbound.cling}`,
+  ];
+  if (snapshot.valence < 35) styleHints.push("情绪偏低，句子宜短、少用感叹号");
+  else if (snapshot.arousal > 75) styleHints.push("唤醒较高，语气更急促真切");
+  if (snapshot.cycle.stage) styleHints.push(`生理周期第 ${snapshot.cycle.day} 天（${snapshot.cycle.stage}）`);
   if (snapshot.fear) styleHints.push(`临时惊惧：${snapshot.fear.why}(${Math.round(snapshot.fear.value)})`);
   const recentEvents = snapshot.events.slice(-3).map(e => `${POCKET_EMOTION_EVENT_LABELS[e.kind]}${e.why ? `(${e.why})` : ""}`).join("、");
+  const decayLine = snapshot.elapsedMinutes >= 10
+    ? `生理代谢参考（距上次记录已过 ${snapshot.elapsedMinutes} 分钟，激素按半衰期自然回落参考值）：${JSON.stringify(snapshot.effectiveHormones)}`
+    : "";
+
   return [
     moodLine,
     dims,
     bodyLine,
     relLine,
-    ...(styleHints.length ? [`表达倾向：${styleHints.join("；")}`] : []),
+    `表达节奏：${styleHints.join("；")}；主动意愿：${snapshot.proactive.note}`,
     ...(recentEvents ? [`近期情绪触因：${recentEvents}`] : []),
+    ...(decayLine ? [decayLine] : []),
     `主导驱动：${snapshot.influences.join(" ")}`,
   ].join("\n");
 }
@@ -797,13 +1147,27 @@ export function normalizePocketEmotionProfile(value: unknown): PocketEmotionProf
   const courage = typeof value.courage === "number" && Number.isFinite(value.courage) && value.courage >= 0 && value.courage <= 100
     ? Math.round(value.courage)
     : undefined;
+  const sleepTime = typeof value.sleepTime === "string" && TIME_RE.test(value.sleepTime.trim())
+    ? value.sleepTime.trim()
+    : undefined;
+  const wakeTime = typeof value.wakeTime === "string" && TIME_RE.test(value.wakeTime.trim())
+    ? value.wakeTime.trim()
+    : undefined;
+  const proactiveLevel = value.proactiveLevel === 0 || value.proactiveLevel === 1 || value.proactiveLevel === 2
+    ? value.proactiveLevel
+    : undefined;
 
-  if (!Object.keys(personality).length && !zodiac && !cycleStart && courage === undefined) return undefined;
+  if (!Object.keys(personality).length && !zodiac && !cycleStart && courage === undefined && !sleepTime && !wakeTime && proactiveLevel === undefined) {
+    return undefined;
+  }
   return {
     ...(Object.keys(personality).length ? { personality } : {}),
     ...(zodiac ? { zodiac } : {}),
     ...(cycleStart ? { cycleStart } : {}),
     ...(courage !== undefined ? { courage } : {}),
+    ...(sleepTime ? { sleepTime } : {}),
+    ...(wakeTime ? { wakeTime } : {}),
+    ...(proactiveLevel !== undefined ? { proactiveLevel } : {}),
   };
 }
 

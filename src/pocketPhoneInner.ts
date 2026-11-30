@@ -6,6 +6,7 @@ import {
   computePocketEmotionSnapshot,
   createDefaultEmotionState,
   decayEmotionState,
+  effectivePocketPersonality,
   formatPocketEmotionPromptContext,
   normalizePocketEmotionState,
   POCKET_HORMONE_REST,
@@ -125,14 +126,16 @@ export function pocketEmotionPrompt(
   prompts?: PocketPromptOverrides,
   context?: { profile?: PocketEmotionProfile; personalityText?: string; pendingTexts?: string[]; nowIso?: string },
 ) {
-  const nowIso = context?.nowIso && Number.isFinite(Date.parse(context.nowIso)) ? context.nowIso : new Date().toISOString();
+  const candidateIso = context?.nowIso || state?.updatedAt;
+  const nowIso = candidateIso && Number.isFinite(Date.parse(candidateIso)) ? candidateIso : new Date().toISOString();
+  const { sleepTime } = effectivePocketPersonality(context?.profile, context?.personalityText);
   const hormones = state?.hormones || POCKET_HORMONE_REST;
-  let emotionState = state?.emotion ? decayEmotionState(state.emotion, nowIso) : createDefaultEmotionState(nowIso);
+  let emotionState = state?.emotion ? decayEmotionState(state.emotion, nowIso, sleepTime) : createDefaultEmotionState(nowIso, sleepTime);
   for (const text of context?.pendingTexts || []) {
     const hit = classifyPocketEmotionEvent(text);
-    if (hit) emotionState = applyPocketEmotionEvent(emotionState, hit.kind, hit.intensity, hit.why, nowIso, context?.profile);
+    if (hit) emotionState = applyPocketEmotionEvent(emotionState, hit.kind, hit.intensity, hit.why, nowIso, context?.profile, context?.personalityText);
   }
-  const snapshot = computePocketEmotionSnapshot(hormones, emotionState, context?.profile, nowIso, context?.personalityText);
+  const snapshot = computePocketEmotionSnapshot(hormones, emotionState, context?.profile, nowIso, context?.personalityText, state?.updatedAt);
   return renderPocketPrompt("wechat.emotion", prompts, { emotion: formatPocketEmotionPromptContext(snapshot) });
 }
 

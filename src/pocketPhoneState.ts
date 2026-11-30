@@ -41,7 +41,7 @@ export type PocketContact = {
   syncedOwnerId?: string;
 };
 
-export type PocketPhoneOwner = Pick<PocketContact, "id" | "name" | "nickname" | "avatar" | "personality" | "sourceCharacterCardId"> & { userName?: string };
+export type PocketPhoneOwner = Pick<PocketContact, "id" | "name" | "nickname" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile"> & { userName?: string };
 export type PocketCharacterPhone = { contacts: PocketContact[]; groups: PocketGroup[]; wallet: PocketWallet; notes?: PocketNote[]; userInnerState?: PocketInnerState; userInnerHistory?: PocketInnerEntry[] };
 
 export type PocketGroupMember = Pick<PocketContact, "id" | "name" | "nickname" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile">;

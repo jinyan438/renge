@@ -1,11 +1,13 @@
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import type { PocketContact, PocketGroupMember, PocketState } from "./pocketPhoneState.ts";
 import { safePocketImageUrl } from "./pocketWechatMedia.ts";
+import { computePocketEmotionSnapshot } from "./pocketEmotionEngine.ts";
+import { pocketWechatNow } from "./pocketWechatClock.ts";
 
 export const POCKET_MOMENTS_ID = "pocket:wechat-moments";
 export const POCKET_MOMENTS_USER_ID = "pocket:real-user";
 export type MomentPerson = { id: string; name: string; avatar: string };
-export type MomentActor = MomentPerson & { personality: string; sourceCharacterCardId?: string };
+export type MomentActor = MomentPerson & { personality: string; sourceCharacterCardId?: string; currentMood?: string };
 export type MomentVisibility = "public" | "private" | "part";
 export type MomentLike = { person: MomentPerson; createdAt: string; wechatTime: string; contextText?: string };
 export type MomentComment = { id: string; person: MomentPerson; text: string; replyTo?: MomentPerson; createdAt: string; wechatTime: string };
@@ -66,7 +68,14 @@ export function visiblePocketMoments(posts: PocketMoment[], viewer: MomentActor,
 }
 export function pocketMomentActors(root: PocketState, ownerId: string, user: { nickname: string; bio: string; avatarImage: string }) {
   const realUser: MomentActor = { id: POCKET_MOMENTS_USER_ID, name: root.settings.nickname.trim() || user.nickname.trim() || "小小的我", personality: user.bio, avatar: user.avatarImage || "/touxiang/20.png" };
-  const actor = (contact: PocketContact): MomentActor => ({ id: contact.id, name: contact.nickname?.trim() || contact.name, avatar: contact.avatar, personality: contact.personality.replace(/\{\{char\}\}/gi, contact.name).replace(/\{\{user\}\}/gi, realUser.name), sourceCharacterCardId: contact.sourceCharacterCardId });
+  const clockIso = root.wechatClock ? pocketWechatNow(root.wechatClock) : undefined;
+  const actor = (contact: PocketContact): MomentActor => {
+    const snap = contact.innerState?.hormones
+      ? computePocketEmotionSnapshot(contact.innerState.hormones, contact.innerState.emotion, contact.emotionProfile, clockIso || contact.innerState.updatedAt, contact.personality, contact.innerState.updatedAt)
+      : undefined;
+    const currentMood = snap ? (snap.masked ? `外显「${snap.outer}」/内心「${snap.inner}」` : `「${snap.outer}」`) : undefined;
+    return { id: contact.id, name: contact.nickname?.trim() || contact.name, avatar: contact.avatar, personality: contact.personality.replace(/\{\{char\}\}/gi, contact.name).replace(/\{\{user\}\}/gi, realUser.name), sourceCharacterCardId: contact.sourceCharacterCardId, ...(currentMood ? { currentMood } : {}) };
+  };
   const owner = root.contacts.find(contact => contact.id === ownerId);
   return owner ? { viewer: actor(owner), friends: [realUser, ...(root.characterPhones?.[ownerId]?.contacts || []).map(actor)] }
     : { viewer: realUser, friends: root.contacts.map(actor) };
