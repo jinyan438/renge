@@ -521,12 +521,16 @@ import {
 } from "./terminalSidebarRuntime";
 import {
   buildComputerUseToolsSystemPrompt,
+  COMPUTER_USE_CANCELLATION_STEERING,
   computerUseToolDefinitions,
   executeComputerUseTool,
   formatComputerUseToolSummary,
   getComputerUseToolTitle,
+  getComputerUseCancellation,
   isComputerUseAvailable,
   isComputerUseToolName,
+  subscribeComputerUseCancellation,
+  type ComputerUseCancellation,
 } from "./computerUseRuntime";
 import { buildPiNativeToolsSystemPromptText } from "./piNativeToolsPrompt";
 import {
@@ -1510,6 +1514,7 @@ type RengeDesktopApi = {
     listener: (request: { sourceWebContentsId: number; url: string }) => void,
   ): () => void;
   computerUseExecute?(options: Record<string, unknown>): Promise<unknown>;
+  onComputerUseCancelled?(listener: (event: ComputerUseCancellation) => void): () => void;
 };
 
 type RengeAndroidApi = {
@@ -15966,12 +15971,16 @@ export function App() {
     }
   };
 
-  const appendRunningInput = async (sessionId: string, content: string, attachments: ChatAttachment[], mode?: ChatInputMode) => {
+  const appendRunningInput = async (
+    sessionId: string, content: string, attachments: ChatAttachment[], mode?: ChatInputMode,
+    options: { preserveComposer?: boolean; inputId?: string } = {},
+  ) => {
     const runtime = chatRuntimesRef.current.get(sessionId);
     const input: PendingChatInput = {
-      id: crypto.randomUUID(), content, attachments, mode: mode ?? runtime.inputMode,
+      id: options.inputId ?? crypto.randomUUID(), content, attachments, mode: mode ?? runtime.inputMode,
       sender: currentChatSender, createdAt: new Date().toISOString(),
     };
+    let submission: Promise<void> | undefined;
     if (input.mode === "queue") runtime.queued.push(input);
     else if (!runtime.supportsSteering || attachments.length > 0) {
       // Platforms without native steering resume from the preserved transcript.
@@ -15979,12 +15988,34 @@ export function App() {
       runtime.controller?.abort(createChatAbortError());
     } else {
       runtime.steering.set(input.id, input);
-      void flushSteeringInputs(sessionId);
+      submission = flushSteeringInputs(sessionId);
     }
     savePendingInputs(sessionId);
-    if (activeChatSessionIdRef.current === sessionId) { setChatInput(""); setChatAttachments([]); }
+    if (!options.preserveComposer && activeChatSessionIdRef.current === sessionId) { setChatInput(""); setChatAttachments([]); }
     chatRuntimesRef.current.onChange();
+    await submission;
   };
+
+  const computerUseCancellationDeliveriesRef = useRef(new Map<string, Promise<void>>());
+  const steerCancelledComputerUse = (event: ComputerUseCancellation): Promise<void> => {
+    const runtime = chatRuntimesRef.current.get(event.sessionId);
+    if (!runtime.controller || runtime.controller.signal.aborted || runtime.piRunId !== event.runId) return Promise.resolve();
+    const key = JSON.stringify([event.id, event.sessionId, event.runId]);
+    const deliveries = computerUseCancellationDeliveriesRef.current;
+    const pending = deliveries.get(key);
+    if (pending) return pending;
+    const delivery = appendRunningInput(event.sessionId, COMPUTER_USE_CANCELLATION_STEERING, [], "steer", {
+      preserveComposer: true, inputId: `computer-escape-${event.id}`,
+    });
+    deliveries.set(key, delivery);
+    if (deliveries.size > 128) deliveries.delete(deliveries.keys().next().value!);
+    return delivery;
+  };
+  const computerUseCancellationHandlerRef = useRef(steerCancelledComputerUse);
+  computerUseCancellationHandlerRef.current = steerCancelledComputerUse;
+  useEffect(() => subscribeComputerUseCancellation(event => {
+    void computerUseCancellationHandlerRef.current(event).catch(error => console.warn("电脑操控取消纠偏失败", error));
+  }), []);
 
   useEffect(() => () => {
     chatRuntimesRef.current.onChange = () => {};
@@ -25542,7 +25573,13 @@ export function App() {
         workspaceKey: session?.workspaceKey ?? "default", ...(session?.workspacePath ? { cwd: session.workspacePath } : {}),
       }, activeChatSessionIdRef.current === requestSessionId);
     } else if (isComputerUseToolName(toolName)) {
-      result = await executeComputerUseTool(toolName, rawArguments, signal);
+      const runtime = chatRuntimesRef.current.get(requestSessionId);
+      result = await executeComputerUseTool(toolName, rawArguments, signal, {
+        sessionId: requestSessionId, runId: runtime.piRunId,
+      });
+      const cancellation = isObjectRecord(result) ? getComputerUseCancellation(result.cancellation) : null;
+      // Queue the correction before Pi receives the cancelled result and can start another tool.
+      if (cancellation) await computerUseCancellationHandlerRef.current(cancellation);
     } else if (toolName === "chat_update_heartbeat") {
       result = await executeHeartbeatTool(rawArguments, requestSessionId);
     } else if (toolName === PRESENT_FILES_TOOL) {

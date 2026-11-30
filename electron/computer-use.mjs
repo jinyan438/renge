@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +23,7 @@ const MAX_HOLD_MS = 5_000;
 const MAX_TYPE_LENGTH = 10_000;
 const WORKER_RESPONSE_PREFIX = "RENGE_CU:";
 const WORKER_EVENT_PREFIX = "RENGE_CU_EVENT:";
-export const COMPUTER_USE_REVOKED_MESSAGE = "用户按下实体键盘 Esc，已撤销授予 AI 的本次电脑操控权，本次操作已取消。电脑操控开关保持不变，后续新的操控调用仍可正常执行。";
+export const COMPUTER_USE_REVOKED_MESSAGE = "用户按下实体键盘 Esc，已撤销授予 AI 的本次电脑操控权。立即停止本次操控，不要重试或继续原来的操控计划，等待用户的新指示。电脑操控开关保持不变，后续新任务仍可使用。";
 
 function permissionRevokedError() {
   return Object.assign(new Error(COMPUTER_USE_REVOKED_MESSAGE), { code: "USER_PHYSICAL_ESC_CANCELLED" });
@@ -33,12 +34,13 @@ function isPermissionRevoked(value) {
     || value?.code === "USER_PHYSICAL_ESC_CANCELLED";
 }
 
-function permissionRevokedResult(action) {
+function permissionRevokedResult(action, cancellation) {
   return {
     ok: false,
     action,
     cancelledByUserEsc: true,
     permissionRevoked: true,
+    ...(cancellation ? { cancellation } : {}),
     summary: COMPUTER_USE_REVOKED_MESSAGE,
     content: [{ type: "text", text: COMPUTER_USE_REVOKED_MESSAGE }],
   };
@@ -697,8 +699,22 @@ export function createComputerUseManager({
   let lastDisplayId = null;
   let cancellationController = new AbortController();
   let rearmPromise = null;
+  const cancellationListeners = new Set();
+  const activeOwners = new Map();
+  let lastOwner = { sessionId: "", runId: "" };
   const revokePermission = () => {
-    cancellationController.abort(permissionRevokedError());
+    if (cancellationController.signal.aborted) return;
+    const id = randomUUID();
+    cancellationController.abort(Object.assign(permissionRevokedError(), { cancellationId: id }));
+    const owners = activeOwners.size ? [...activeOwners.values()] : [lastOwner];
+    const notified = new Set();
+    for (const owner of owners) {
+      const key = JSON.stringify(owner);
+      if (notified.has(key)) continue;
+      notified.add(key);
+      const event = { id, reason: "physical_escape", ...owner };
+      for (const listener of cancellationListeners) listener(event);
+    }
   };
   const unsubscribeCancellation = backend.onPermissionRevoked?.(revokePermission);
   const checkPermission = (rawState) => {
@@ -941,6 +957,13 @@ export function createComputerUseManager({
   const withEscapeCancellation = (execute) => async (rawRequest = {}, signal) => {
     if (signal?.aborted) throw new Error("电脑操控操作已中止");
     const action = String(rawRequest?.action ?? "").trim();
+    const owner = {
+      sessionId: String(rawRequest.controlContext?.sessionId ?? ""),
+      runId: String(rawRequest.controlContext?.runId ?? ""),
+    };
+    const ownerToken = Symbol();
+    activeOwners.set(ownerToken, owner);
+    lastOwner = owner;
     // Reset only for a new call; operations already in flight retain their aborted signal.
     if (cancellationController.signal.aborted && !rearmPromise) {
       cancellationController = new AbortController();
@@ -957,13 +980,23 @@ export function createComputerUseManager({
     } catch (error) {
       if (isPermissionRevoked(error) || permissionSignal.aborted) {
         if (isPermissionRevoked(error) && permissionSignal === cancellationController.signal) revokePermission();
-        return permissionRevokedResult(action);
+        return permissionRevokedResult(action, {
+          id: permissionSignal.reason?.cancellationId,
+          reason: "physical_escape",
+          ...owner,
+        });
       }
       throw error;
+    } finally {
+      activeOwners.delete(ownerToken);
     }
   };
 
   return {
+    onControlCancelled(listener) {
+      cancellationListeners.add(listener);
+      return () => cancellationListeners.delete(listener);
+    },
     execute: withEscapeCancellation(async (rawRequest, signal) => {
       const action = String(rawRequest?.action ?? "").trim();
       switch (action) {
@@ -1257,6 +1290,7 @@ export function createComputerUseManager({
     }),
     dispose() {
       unsubscribeCancellation?.();
+      cancellationListeners.clear();
       backend.dispose?.();
     },
   };

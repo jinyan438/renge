@@ -55,6 +55,26 @@ const MAX_APP_DATA_REQUEST_BYTES = 512 * 1024 * 1024;
 const MAX_PC_READ_FILE_BYTES = 32 * 1024 * 1024;
 const tavernModuleProxyCache = new Map();
 let serverComputerUseManager = null;
+const computerUseEventResponses = new Set();
+
+function isComputerUseRequestAllowed(request) {
+  const remoteAddr = String(request.socket?.remoteAddress ?? "").trim();
+  return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(remoteAddr)
+    || process.env.RENGE_COMPUTER_USE_REMOTE === "1";
+}
+
+function getServerComputerUseManager() {
+  if (!serverComputerUseManager) {
+    serverComputerUseManager = createComputerUseManager();
+    serverComputerUseManager.onControlCancelled((event) => {
+      const message = `data: ${JSON.stringify(event)}\n\n`;
+      for (const response of computerUseEventResponses) {
+        if (!response.destroyed && !response.writableEnded) response.write(message);
+      }
+    });
+  }
+  return serverComputerUseManager;
+}
 
 function readWindowsInternetSetting(valueName) {
   if (process.platform !== "win32") return "";
@@ -2729,6 +2749,20 @@ async function proxyStream({ url, apiKey, body, response, headers = {} }) {
 
 async function handleApi(request, response, pathname, dataFilePath, piHost, temporaryFilesRoot) {
   try {
+    if (pathname === "/api/computer-use/events" && request.method === "GET") {
+      if (!isComputerUseRequestAllowed(request)) {
+        sendJson(response, 403, { error: "电脑操控接口仅允许本机回环地址调用" });
+        return;
+      }
+      getServerComputerUseManager();
+      response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive" });
+      response.write(": connected\n\n");
+      computerUseEventResponses.add(response);
+      const heartbeat = setInterval(() => response.write(": heartbeat\n\n"), 15_000);
+      heartbeat.unref();
+      response.once("close", () => { clearInterval(heartbeat); computerUseEventResponses.delete(response); });
+      return;
+    }
     if (pathname === "/api/pi/file-tool" && request.method !== "OPTIONS") {
       if (request.method !== "POST") { sendJson(response, 405, { error: "Method not allowed" }); return; }
       const controller = new AbortController();
@@ -3307,17 +3341,11 @@ async function handleApi(request, response, pathname, dataFilePath, piHost, temp
     }
 
     if (pathname === "/api/computer-use") {
-      const remoteAddr = String(request.socket?.remoteAddress ?? "").trim();
-      const isLoopback =
-        remoteAddr === "127.0.0.1" ||
-        remoteAddr === "::1" ||
-        remoteAddr === "::ffff:127.0.0.1";
-      if (!isLoopback && process.env.RENGE_COMPUTER_USE_REMOTE !== "1") {
+      if (!isComputerUseRequestAllowed(request)) {
         sendJson(response, 403, { error: "电脑操控接口仅允许本机回环地址调用" });
         return;
       }
-      serverComputerUseManager ??= createComputerUseManager();
-      const result = await serverComputerUseManager.execute(body);
+      const result = await getServerComputerUseManager().execute(body);
       sendJson(response, 200, result);
       return;
     }

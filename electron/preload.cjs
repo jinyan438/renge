@@ -125,4 +125,10 @@ contextBridge.exposeInMainWorld("rengeDesktop", {
     return () => ipcRenderer.removeListener("sidebar-browser:open-tab", wrappedListener);
   },
   computerUseExecute: (options) => ipcRenderer.invoke("computer-use:execute", options),
+  onComputerUseCancelled: (listener) => {
+    if (typeof listener !== "function") return () => undefined;
+    const wrappedListener = (_event, payload) => listener(payload);
+    ipcRenderer.on("computer-use:cancelled", wrappedListener);
+    return () => ipcRenderer.removeListener("computer-use:cancelled", wrappedListener);
+  },
 });

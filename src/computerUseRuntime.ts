@@ -1,7 +1,17 @@
 type ComputerUseToolArguments = Record<string, unknown>;
 
+export type ComputerUseCancellation = {
+  id: string;
+  reason: "physical_escape";
+  sessionId: string;
+  runId: string;
+};
+
+export const COMPUTER_USE_CANCELLATION_STEERING = "用户按下实体键盘 Esc，已撤销授予 AI 的本次电脑操控权。请立即停止本次电脑操控，不要重试已取消的动作，也不要继续原来的操控计划。简短告知用户已停止，并等待用户的新指示。";
+
 export type ComputerUseDesktopApi = {
   computerUseExecute(options: Record<string, unknown>): Promise<unknown>;
+  onComputerUseCancelled?(listener: (event: ComputerUseCancellation) => void): () => void;
 };
 
 const COMPUTER_USE_TOOL_MAP: Readonly<Record<string, { action: string; title: string }>> = {
@@ -61,6 +71,29 @@ export function getComputerUseApi(): ComputerUseDesktopApi | null {
 
 export function isComputerUseAvailable() {
   return getComputerUseApi() !== null;
+}
+
+export function getComputerUseCancellation(value: unknown): ComputerUseCancellation | null {
+  if (!value || typeof value !== "object") return null;
+  const event = value as Partial<ComputerUseCancellation>;
+  return typeof event.id === "string" && Boolean(event.id) && event.reason === "physical_escape"
+    && typeof event.sessionId === "string" && Boolean(event.sessionId) && typeof event.runId === "string"
+    ? event as ComputerUseCancellation : null;
+}
+
+export function subscribeComputerUseCancellation(listener: (event: ComputerUseCancellation) => void) {
+  const receive = (value: unknown) => {
+    const event = getComputerUseCancellation(value);
+    if (event) listener(event);
+  };
+  const api = getComputerUseApi();
+  if (api?.onComputerUseCancelled) return api.onComputerUseCancelled(receive);
+  if (api !== localHttpComputerUseApi || typeof EventSource === "undefined") return () => {};
+  const events = new EventSource("/api/computer-use/events");
+  events.onmessage = message => {
+    try { receive(JSON.parse(message.data)); } catch { /* Ignore malformed events. */ }
+  };
+  return () => events.close();
 }
 
 export function isComputerUseToolName(toolName: string) {
@@ -407,7 +440,7 @@ export function buildComputerUseToolsSystemPrompt(visionEnabled = true) {
   return [
     "电脑操控（computer-use）工具用于像人类一样通过视觉截图、真实鼠标和键盘操作当前桌面系统与原生应用，属于严格按需工具。",
     "路由原则：仅当用户明确要求操控电脑桌面/鼠标/软件界面、查看当前屏幕画面，或任务必须操作没有文件/CLI/侧栏浏览器接口的 GUI 程序时，才调用 computer_* 工具。普通问答、写作、绘图、代码编辑、命令行构建测试及侧栏网页操作不得调用 computer_*。",
-    "用户可随时按实体键盘 Esc 取消当时正在进行的操控；AI 通过 computer_keypress 发送的 Escape 不会触发取消。工具返回 permissionRevoked 或 cancelledByUserEsc 时，表示用户已撤销本次电脑操控权，请告知用户本次操作已取消。取消不会改变「电脑操控」开关，也不限制后续新的工具调用。",
+    "用户可随时按实体键盘 Esc 取消当时正在进行的操控；AI 通过 computer_keypress 发送的 Escape 不会触发取消。工具返回 permissionRevoked 或 cancelledByUserEsc，或收到用户按 Esc 的立即纠偏消息时，立即停止本次操控，不得重试或继续原来的操控计划，告知用户已停止并等待新指示。取消不会改变「电脑操控」开关，后续新任务仍可正常调用工具。",
     "标准闭环（Observe -> Orient -> Act -> Verify）：",
     "1. 先调用 computer_screenshot 观察当前屏幕与前台窗口，绝不盲猜坐标。",
     "2. 所有鼠标坐标 (x, y) 必须直接使用 computer_screenshot 返回的截图坐标空间（0..width-1, 0..height-1），禁止自行乘除系统 DPI 缩放系数；遇到密集小按钮可先用 computer_screenshot 的 region 参数局部放大确认。",
@@ -442,6 +475,7 @@ export async function executeComputerUseTool(
   toolName: string,
   rawArguments: string,
   signal?: AbortSignal,
+  controlContext?: { sessionId: string; runId: string },
 ) {
   if (signal?.aborted) throw new Error("电脑操控操作已中止");
   const entry = COMPUTER_USE_TOOL_MAP[toolName];
@@ -456,6 +490,7 @@ export async function executeComputerUseTool(
   const result = await api.computerUseExecute({
     ...args,
     action: entry.action,
+    ...(controlContext ? { controlContext } : {}),
   });
   if (signal?.aborted) throw new Error("电脑操控操作已中止");
   return result;

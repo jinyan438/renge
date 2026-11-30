@@ -516,6 +516,14 @@ export function createRengePiHost({
       executionMode: "sequential",
       execute: async (toolCallId, params, signal) => {
         if (run.cancelled || signal?.aborted) throw new Error("工具调用已中止");
+        // Steering is consumed at the next model turn. Skip computer actions
+        // already planned for this batch while that newer user input is pending.
+        if (name.startsWith("computer_") && [...run.inputs.values()].some(input => input.mode === "steer" && !input.delivered)) {
+          return {
+            content: [{ type: "text", text: "用户已发出立即纠偏，当前计划中的电脑操控未执行。请先处理用户的新指示。" }],
+            details: { skipped: true, cancelledBySteering: true },
+          };
+        }
         const result = await new Promise((resolveResult, rejectResult) => {
           const timeout = setTimeout(() => {
             run.pendingTools.delete(toolCallId);

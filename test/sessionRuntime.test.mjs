@@ -131,7 +131,7 @@ test("live native Pi inputs are scoped, idempotent, steer before queued follow-u
   await bText;
 });
 
-test("steering during a tool preserves its result and corrects the next model request", async (t) => {
+test("steering preserves the current result, skips old computer actions and corrects the next model request", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "renge-runtime-boundary-"));
   const modelRequests = [];
   const fixture = createServer(async (request, response) => {
@@ -139,7 +139,7 @@ test("steering during a tool preserves its result and corrects the next model re
     const body = JSON.parse(raw); modelRequests.push(body);
     const corrected = body.messages.some((message) => message.role === "user" && JSON.stringify(message.content).includes("correct direction"));
     const delta = corrected ? { role: "assistant", content: "corrected result" } : {
-      role: "assistant", tool_calls: ["fixture_gate"].map((name, index) => ({
+      role: "assistant", tool_calls: ["fixture_gate", "computer_click"].map((name, index) => ({
         index, id: `gate-${index}`, type: "function", function: { name, arguments: "{}" },
       })),
     };
@@ -161,7 +161,7 @@ test("steering during a tool preserves its result and corrects the next model re
     sessionId: "boundary", runId: "boundary-run", enableTools: true, piCompaction: { enabled: false },
     apiBaseUrl: `http://127.0.0.1:${fixture.address().port}/v1`, request: {
       model: "fake", stream: true, messages: [{ role: "user", content: "original direction" }],
-      tools: ["fixture_gate"].map((name) => ({ type: "function", function: { name, description: "Fixture boundary", parameters: { type: "object", properties: {} } } })),
+      tools: ["fixture_gate", "computer_click"].map((name) => ({ type: "function", function: { name, description: "Fixture boundary", parameters: { type: "object", properties: {} } } })),
     },
   });
   const events = [];
@@ -184,5 +184,6 @@ test("steering during a tool preserves its result and corrects the next model re
   await reading;
   assert.deepEqual(events.filter((event) => event.pi?.type === "tool_request").map((event) => event.pi.toolName), ["fixture_gate"]);
   assert.match(JSON.stringify(modelRequests.at(-1).messages), /original tool completed/);
+  assert.match(JSON.stringify(modelRequests.at(-1).messages), /当前计划中的电脑操控未执行/);
   assert.match(JSON.stringify(events), /corrected result/);
 });

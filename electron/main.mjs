@@ -120,6 +120,11 @@ const computerUseManager = createComputerUseManager({
   screen,
   desktopCapturer,
 });
+computerUseManager.onControlCancelled((event) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("computer-use:cancelled", event);
+  }
+});
 
 function formatConversationNotificationContent(content) {
   const normalized = String(content ?? "").replace(/\s+/g, " ").trim();

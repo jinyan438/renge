@@ -30,6 +30,7 @@ import {
   formatComputerUseToolSummary,
   isComputerUseAvailable,
   isComputerUseToolName,
+  subscribeComputerUseCancellation,
 } from "../src/computerUseRuntime.ts";
 
 test("exposes complete Codex-style computer-use tool definitions and prompt", () => {
@@ -54,7 +55,7 @@ test("exposes complete Codex-style computer-use tool definitions and prompt", ()
   assert.match(visionPrompt, /computer_screenshot/);
   assert.doesNotMatch(visionPrompt, /未开启图像视觉输入/);
   assert.match(visionPrompt, /实体键盘 Esc/);
-  assert.match(visionPrompt, /不限制后续新的工具调用/);
+  assert.match(visionPrompt, /后续新任务仍可正常调用工具/);
 
   const nonVisionPrompt = buildComputerUseToolsSystemPrompt(false);
   assert.match(nonVisionPrompt, /未开启图像视觉输入/);
@@ -368,6 +369,80 @@ function cancellationFixture(overrides = {}) {
   return { manager, driver, cancel: () => cancel(), rearmed: () => rearmed, state };
 }
 
+test("publishes one scoped cancellation event, including between tool calls", async () => {
+  const fixture = cancellationFixture();
+  const events = [];
+  const unsubscribe = fixture.manager.onControlCancelled(event => events.push(event));
+  const controlContext = { sessionId: "owning-session", runId: "owning-run" };
+  try {
+    await fixture.manager.execute({ action: "screen_info", controlContext });
+    fixture.cancel();
+    fixture.cancel();
+    assert.equal(events.length, 1, "one physical cancellation produces one steering input");
+    assert.equal(events[0].sessionId, controlContext.sessionId);
+    assert.equal(events[0].runId, controlContext.runId);
+    assert.equal(events[0].reason, "physical_escape");
+    assert.ok(events[0].id);
+    await fixture.manager.execute({ action: "screen_info", controlContext: { sessionId: "next", runId: "new-run" } });
+    fixture.cancel();
+    assert.equal(events.length, 2);
+    assert.equal(events[1].sessionId, "next");
+    assert.notEqual(events[1].id, events[0].id);
+    unsubscribe();
+  } finally {
+    fixture.manager.dispose();
+  }
+});
+
+test("forwards trusted control ownership and receives native cancellation events", async () => {
+  const previousWindow = globalThis.window;
+  let receive;
+  let unsubscribed = false;
+  let payload;
+  try {
+    globalThis.window = { rengeDesktop: {
+      isElectron: true,
+      computerUseExecute: async options => { payload = options; return { ok: true }; },
+      onComputerUseCancelled: listener => { receive = listener; return () => { unsubscribed = true; }; },
+    } };
+    const context = { sessionId: "session", runId: "run" };
+    await executeComputerUseTool("computer_screenshot", JSON.stringify({ controlContext: { sessionId: "spoofed" } }), undefined, context);
+    assert.deepEqual(payload.controlContext, context);
+    const events = [];
+    const unsubscribe = subscribeComputerUseCancellation(event => events.push(event));
+    receive({ id: "wrong", reason: "injected_escape", ...context });
+    receive({ id: "right", reason: "physical_escape", ...context });
+    assert.equal(events.length, 1);
+    assert.equal(events[0].id, "right");
+    unsubscribe();
+    assert.equal(unsubscribed, true);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test("serves the local cancellation event stream without starting desktop control", async () => {
+  const root = await mkdtemp(join(tmpdir(), "renge-computer-events-"));
+  const server = await startRengeServer({ host: "127.0.0.1", port: 0, dataDir: root });
+  const controller = new AbortController();
+  try {
+    const response = await fetch(`${server.url}/api/computer-use/events`, { signal: controller.signal });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type"), /text\/event-stream/);
+    const reader = response.body.getReader();
+    const first = await reader.read();
+    assert.match(new TextDecoder().decode(first.value), /connected/);
+    await reader.cancel();
+  } finally {
+    controller.abort();
+    server.server.closeAllConnections();
+    await server.disposePiHost?.();
+    await new Promise(resolve => server.server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("reports user cancellation instead of success and allows the next control call", async () => {
   const fixture = cancellationFixture();
   let captures = 0;
@@ -377,10 +452,13 @@ test("reports user cancellation instead of success and allows the next control c
     return fixture.state;
   };
   try {
+    const events = [];
+    fixture.manager.onControlCancelled(event => events.push(event));
     const cancelled = await fixture.manager.execute({ action: "type", text: "hello", delayMs: 0, screenshot: true });
     assert.equal(cancelled.ok, false);
     assert.equal(cancelled.permissionRevoked, true);
     assert.equal(cancelled.cancelledByUserEsc, true);
+    assert.equal(cancelled.cancellation.id, events[0].id, "push event and tool result share the same deduplication id");
     assert.match(cancelled.content[0].text, /用户.*实体键盘 Esc.*撤销.*本次电脑操控权/);
     assert.match(cancelled.summary, /开关保持不变/);
     assert.equal(captures, 0, "an interrupted action must skip its follow-up screenshot");
