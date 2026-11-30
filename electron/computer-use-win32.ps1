@@ -194,6 +194,37 @@ public static class RengeComputerUse {
     [DllImport("winmm.dll")]
     private static extern uint timeEndPeriod(uint uPeriod);
 
+    private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KBDLLHOOKSTRUCT {
+        public uint vkCode;
+        public uint scanCode;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto)]
+    private static extern IntPtr GetModuleHandle(string lpModuleName);
+
+    private const int WH_KEYBOARD_LL = 13;
+    private const int WM_KEYDOWN = 0x0100;
+    private const int WM_SYSKEYDOWN = 0x0104;
+    private const uint VK_ESCAPE = 0x1B;
+    private const uint LLKHF_LOWER_IL_INJECTED = 0x00000002;
+    private const uint LLKHF_INJECTED = 0x00000010;
+    public static readonly IntPtr AI_INPUT_EXTRA_INFO = new IntPtr(0x52454E47);
+
     private const uint INPUT_MOUSE = 0;
     private const uint INPUT_KEYBOARD = 1;
 
@@ -242,7 +273,113 @@ public static class RengeComputerUse {
     private static int currentCursorX;
     private static int currentCursorY;
     private static readonly ConcurrentQueue<string> stdinQueue = new ConcurrentQueue<string>();
+    private static readonly ConcurrentQueue<string> eventQueue = new ConcurrentQueue<string>();
     private static volatile bool stdinClosed = false;
+    private static volatile bool controlSessionArmed = false;
+    private static volatile bool activeControlOperation = false;
+    private static volatile bool escapeCancelledLatched = false;
+    private static int aiSyntheticKeyDepth = 0;
+    private static LowLevelKeyboardProc keyboardHookDelegate;
+    private static IntPtr keyboardHookHandle = IntPtr.Zero;
+
+    public static bool EvaluateEscapeKeyEvent(uint vkCode, uint flags, IntPtr extraInfo) {
+        if (vkCode != VK_ESCAPE) return false;
+        // Ignore synthetic/injected key events (Windows kernel sets LLKHF_INJECTED on all SendInput/keybd_event calls)
+        if ((flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0) return false;
+        if (extraInfo == AI_INPUT_EXTRA_INFO) return false;
+        if (Interlocked.CompareExchange(ref aiSyntheticKeyDepth, 0, 0) > 0) return false;
+        if (!controlSessionArmed && !overlayVisible && !activeControlOperation) return false;
+
+        if (!escapeCancelledLatched) {
+            escapeCancelledLatched = true;
+            controlSessionArmed = false;
+            if (overlayForm != null && overlayVisible) {
+                ShowWindow(overlayForm.Handle, SW_HIDE);
+                overlayVisible = false;
+                overlayPressed = false;
+            }
+            eventQueue.Enqueue("{\"type\":\"esc_cancelled\",\"reason\":\"physical_escape\"}");
+        }
+        return true;
+    }
+
+    private static IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam) {
+        if (nCode >= 0 && (controlSessionArmed || overlayVisible || activeControlOperation)) {
+            int msg = wParam.ToInt32();
+            if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+                try {
+                    KBDLLHOOKSTRUCT kbd = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+                    EvaluateEscapeKeyEvent(kbd.vkCode, kbd.flags, kbd.dwExtraInfo);
+                } catch {}
+            }
+        }
+        return CallNextHookEx(keyboardHookHandle, nCode, wParam, lParam);
+    }
+
+    public static void InstallKeyboardHook() {
+        if (keyboardHookHandle != IntPtr.Zero) return;
+        try {
+            keyboardHookDelegate = new LowLevelKeyboardProc(KeyboardHookCallback);
+            keyboardHookHandle = SetWindowsHookEx(
+                WH_KEYBOARD_LL,
+                keyboardHookDelegate,
+                GetModuleHandle(null),
+                0
+            );
+        } catch {
+            keyboardHookHandle = IntPtr.Zero;
+        }
+    }
+
+    public static bool IsKeyboardHookInstalled() {
+        return keyboardHookHandle != IntPtr.Zero;
+    }
+
+    public static void UninstallKeyboardHook() {
+        if (keyboardHookHandle != IntPtr.Zero) {
+            try { UnhookWindowsHookEx(keyboardHookHandle); } catch {}
+            keyboardHookHandle = IntPtr.Zero;
+        }
+    }
+
+    public static void ArmControlSession() {
+        ThrowIfEscapeCancelled();
+        controlSessionArmed = true;
+    }
+
+    public static bool IsControlSessionArmed() {
+        return controlSessionArmed;
+    }
+
+    public static void BeginControlOperation() {
+        activeControlOperation = true;
+        Application.DoEvents();
+        ThrowIfEscapeCancelled();
+        controlSessionArmed = true;
+    }
+
+    public static void EndControlOperation() {
+        activeControlOperation = false;
+    }
+
+    public static void ResetEscapeCancellation() {
+        escapeCancelledLatched = false;
+    }
+
+    public static bool IsEscapeCancelled() {
+        return escapeCancelledLatched;
+    }
+
+    public static void ThrowIfEscapeCancelled() {
+        Application.DoEvents();
+        if (escapeCancelledLatched) {
+            throw new OperationCanceledException("USER_PHYSICAL_ESC_CANCELLED");
+        }
+    }
+
+    public static bool TryDequeueEvent(out string eventJson) {
+        return eventQueue.TryDequeue(out eventJson);
+    }
 
     public static void StartStdinReader() {
         Thread readerThread = new Thread(() => {
@@ -413,6 +550,8 @@ public static class RengeComputerUse {
     }
 
     public static void ShowCursorOverlay(int x, int y, bool pressed) {
+        if (escapeCancelledLatched) return;
+        controlSessionArmed = true;
         currentCursorX = x;
         currentCursorY = y;
         EnsureOverlayCreated();
@@ -459,6 +598,7 @@ public static class RengeComputerUse {
     }
 
     public static void HideCursorOverlay() {
+        controlSessionArmed = false;
         if (overlayForm != null && overlayVisible) {
             ShowWindow(overlayForm.Handle, SW_HIDE);
             overlayVisible = false;
@@ -553,6 +693,7 @@ public static class RengeComputerUse {
             int lastIdx = -1;
             int total = xs.Length;
             while (true) {
+                ThrowIfEscapeCancelled();
                 double elapsed = sw.Elapsed.TotalMilliseconds;
                 if (elapsed >= durationMs) break;
                 double ratio = elapsed / (double)durationMs;
@@ -565,6 +706,7 @@ public static class RengeComputerUse {
                 }
                 Thread.Sleep(4);
             }
+            ThrowIfEscapeCancelled();
             MoveCursorInstant(xs[total - 1], ys[total - 1], pressed);
         } finally {
             timeEndPeriod(1);
@@ -572,48 +714,65 @@ public static class RengeComputerUse {
     }
 
     public static void MouseButton(string button, bool down) {
+        if (down) ThrowIfEscapeCancelled();
         uint flag;
         string normalized = (button ?? "left").ToLowerInvariant();
         if (normalized == "right") flag = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
         else if (normalized == "middle") flag = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
         else flag = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
 
-        ShowCursorOverlay(currentCursorX, currentCursorY, down);
+        if (!escapeCancelledLatched) {
+            ShowCursorOverlay(currentCursorX, currentCursorY, down);
+        }
         INPUT input = new INPUT { type = INPUT_MOUSE };
         input.U.mi.dwFlags = flag;
+        input.U.mi.dwExtraInfo = AI_INPUT_EXTRA_INFO;
         DispatchInputs(new INPUT[] { input });
     }
 
     public static void MouseWheel(int verticalDelta, int horizontalDelta) {
+        ThrowIfEscapeCancelled();
         ShowCursorOverlay(currentCursorX, currentCursorY, false);
         List<INPUT> list = new List<INPUT>();
         if (verticalDelta != 0) {
             INPUT v = new INPUT { type = INPUT_MOUSE };
             v.U.mi.dwFlags = MOUSEEVENTF_WHEEL;
             v.U.mi.mouseData = unchecked((uint)verticalDelta);
+            v.U.mi.dwExtraInfo = AI_INPUT_EXTRA_INFO;
             list.Add(v);
         }
         if (horizontalDelta != 0) {
             INPUT h = new INPUT { type = INPUT_MOUSE };
             h.U.mi.dwFlags = MOUSEEVENTF_HWHEEL;
             h.U.mi.mouseData = unchecked((uint)horizontalDelta);
+            h.U.mi.dwExtraInfo = AI_INPUT_EXTRA_INFO;
             list.Add(h);
         }
         if (list.Count > 0) DispatchInputs(list.ToArray());
     }
 
     public static void VirtualKey(ushort vk, bool extended, bool down) {
-        INPUT input = new INPUT { type = INPUT_KEYBOARD };
-        input.U.ki.wVk = vk;
-        input.U.ki.dwFlags = (extended ? KEYEVENTF_EXTENDEDKEY : 0u) | (down ? 0u : KEYEVENTF_KEYUP);
-        DispatchInputs(new INPUT[] { input });
+        if (down) ThrowIfEscapeCancelled();
+        Interlocked.Increment(ref aiSyntheticKeyDepth);
+        try {
+            INPUT input = new INPUT { type = INPUT_KEYBOARD };
+            input.U.ki.wVk = vk;
+            input.U.ki.dwFlags = (extended ? KEYEVENTF_EXTENDEDKEY : 0u) | (down ? 0u : KEYEVENTF_KEYUP);
+            input.U.ki.dwExtraInfo = AI_INPUT_EXTRA_INFO;
+            DispatchInputs(new INPUT[] { input });
+            Application.DoEvents();
+        } finally {
+            Interlocked.Decrement(ref aiSyntheticKeyDepth);
+        }
     }
 
     public static void TypeUnicodeText(string text, int charDelayMs) {
         if (string.IsNullOrEmpty(text)) return;
+        ThrowIfEscapeCancelled();
         POINT pt = GetEffectiveCursorPos();
         ShowCursorOverlay(pt.X, pt.Y, false);
         for (int i = 0; i < text.Length; i++) {
+            ThrowIfEscapeCancelled();
             char ch = text[i];
             if (ch == '\r') continue;
             if (ch == '\n') {
@@ -623,13 +782,20 @@ public static class RengeComputerUse {
                 VirtualKey(0x09, false, true);
                 VirtualKey(0x09, false, false);
             } else {
-                INPUT down = new INPUT { type = INPUT_KEYBOARD };
-                down.U.ki.wScan = (ushort)ch;
-                down.U.ki.dwFlags = KEYEVENTF_UNICODE;
-                INPUT up = new INPUT { type = INPUT_KEYBOARD };
-                up.U.ki.wScan = (ushort)ch;
-                up.U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-                DispatchInputs(new INPUT[] { down, up });
+                Interlocked.Increment(ref aiSyntheticKeyDepth);
+                try {
+                    INPUT down = new INPUT { type = INPUT_KEYBOARD };
+                    down.U.ki.wScan = (ushort)ch;
+                    down.U.ki.dwFlags = KEYEVENTF_UNICODE;
+                    down.U.ki.dwExtraInfo = AI_INPUT_EXTRA_INFO;
+                    INPUT up = new INPUT { type = INPUT_KEYBOARD };
+                    up.U.ki.wScan = (ushort)ch;
+                    up.U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+                    up.U.ki.dwExtraInfo = AI_INPUT_EXTRA_INFO;
+                    DispatchInputs(new INPUT[] { down, up });
+                } finally {
+                    Interlocked.Decrement(ref aiSyntheticKeyDepth);
+                }
             }
             Application.DoEvents();
             if (charDelayMs > 0 && i + 1 < text.Length) Thread.Sleep(charDelayMs);
@@ -719,7 +885,19 @@ public static class RengeComputerUse {
 '@
 
 [RengeComputerUse]::InitDpi()
+[RengeComputerUse]::InstallKeyboardHook()
 [RengeComputerUse]::StartStdinReader()
+
+function Flush-QueuedEvents {
+    $evJson = $null
+    while ([RengeComputerUse]::TryDequeueEvent([ref]$evJson)) {
+        if ($evJson) {
+            $encodedEv = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($evJson))
+            [Console]::Out.WriteLine("RENGE_CU_EVENT:$encodedEv")
+            [Console]::Out.Flush()
+        }
+    }
+}
 
 function Get-StateSnapshot {
     $pt = [RengeComputerUse]::GetEffectiveCursorPos()
@@ -759,6 +937,7 @@ function Get-StateSnapshot {
     return @{
         cursor = @{ x = [int]$pt.X; y = [int]$pt.Y }
         overlayVisible = [bool][RengeComputerUse]::IsOverlayVisible()
+        cancelledByUserEsc = [bool][RengeComputerUse]::IsEscapeCancelled()
         displays = $displays
         activeWindow = $activeWindow
     }
@@ -779,6 +958,7 @@ $idleStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 $idleHideMs = 12000
 
 while ($true) {
+    Flush-QueuedEvents
     $rawLine = $null
     if (-not [RengeComputerUse]::TryDequeueLine([ref]$rawLine)) {
         if ([RengeComputerUse]::IsStdinClosed()) { break }
@@ -790,6 +970,7 @@ while ($true) {
             }
         }
         [System.Windows.Forms.Application]::DoEvents()
+        Flush-QueuedEvents
         [System.Threading.Thread]::Sleep(12)
         continue
     }
@@ -797,6 +978,7 @@ while ($true) {
     $trimmed = $rawLine.Trim()
     if (-not $trimmed) { continue }
     $reqId = ""
+    $controlOpStarted = $false
     try {
         $jsonText = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($trimmed))
         $req = $jsonText | ConvertFrom-Json
@@ -804,17 +986,44 @@ while ($true) {
         $op = [string]$req.op
         $result = $null
 
-        if ($op -ne "state" -and $op -ne "hide_cursor") {
+        $isControlOp = ($op -ne "state" -and $op -ne "hide_cursor" -and $op -ne "rearm" -and $op -ne "test_escape_hook")
+        if ($isControlOp) {
             $idleStopwatch.Restart()
+            [RengeComputerUse]::BeginControlOperation()
+            $controlOpStarted = $true
         }
 
         switch ($op) {
             "state" {
                 $result = Get-StateSnapshot
             }
+            "rearm" {
+                [RengeComputerUse]::ResetEscapeCancellation()
+                $result = Get-StateSnapshot
+            }
             "hide_cursor" {
                 [RengeComputerUse]::HideCursorOverlay()
                 $result = Get-StateSnapshot
+            }
+            "test_escape_hook" {
+                if ([bool]$req.armControl) {
+                    $pt = [RengeComputerUse]::GetEffectiveCursorPos()
+                    [RengeComputerUse]::ShowCursorOverlay($pt.X, $pt.Y, $false)
+                    [RengeComputerUse]::BeginControlOperation()
+                    $controlOpStarted = $true
+                }
+                $triggered = [RengeComputerUse]::EvaluateEscapeKeyEvent(
+                    [uint32]$req.vkCode,
+                    [uint32]$req.flags,
+                    [IntPtr]([long]$req.extraInfo)
+                )
+                $snap = Get-StateSnapshot
+                $result = @{
+                    triggered = [bool]$triggered
+                    cancelledByUserEsc = [bool]$snap.cancelledByUserEsc
+                    overlayVisible = [bool]$snap.overlayVisible
+                    cursor = $snap.cursor
+                }
             }
             "capture" {
                 $pt = [RengeComputerUse]::GetEffectiveCursorPos()
@@ -979,8 +1188,25 @@ while ($true) {
         }
 
         $resp = @{ id = $reqId; ok = $true; result = $result } | ConvertTo-Json -Depth 8 -Compress
+    } catch [System.OperationCanceledException] {
+        $snap = Get-StateSnapshot
+        $cancelRes = @{
+            ok = $false
+            cancelledByUserEsc = $true
+            permissionRevoked = $true
+            overlayVisible = [bool]$snap.overlayVisible
+            cursor = $snap.cursor
+            displays = $snap.displays
+            activeWindow = $snap.activeWindow
+        }
+        $resp = @{ id = $reqId; ok = $true; result = $cancelRes } | ConvertTo-Json -Depth 8 -Compress
     } catch {
         $resp = @{ id = $reqId; ok = $false; error = [string]$_.Exception.Message } | ConvertTo-Json -Depth 4 -Compress
+    } finally {
+        if ($controlOpStarted) {
+            [RengeComputerUse]::EndControlOperation()
+        }
+        Flush-QueuedEvents
     }
     $encoded = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($resp))
     [Console]::Out.WriteLine("RENGE_CU:$encoded")
@@ -988,3 +1214,4 @@ while ($true) {
 }
 
 [RengeComputerUse]::HideCursorOverlay()
+[RengeComputerUse]::UninstallKeyboardHook()
