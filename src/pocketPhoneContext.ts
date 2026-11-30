@@ -216,7 +216,11 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
     }),
     group ? renderPocketPrompt("wechat.groupRules", prompts) : "",
     pocketMediaPrompt(contact, speaker?.id, prompts),
-    pocketInnerGenerationPrompt(group ? speaker!.innerState : contact.innerState, group, prompts),
+    pocketInnerGenerationPrompt(group ? speaker!.innerState : contact.innerState, group, prompts, {
+      profile: group ? speaker!.emotionProfile : contact.emotionProfile,
+      personalityText: group ? speaker!.personality : contact.personality,
+      pendingTexts: pending.map(message => message.content),
+    }),
   ].filter(Boolean).join("\n\n");
   const messages = insertWorldBookPromptAtDepth<PocketRequestMessage>([{ role: "system", content: systemPrompt }, ...history], placements.atDepth);
   // A request-only invocation keeps proactive generation valid even for an empty

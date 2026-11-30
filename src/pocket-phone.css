@@ -393,12 +393,54 @@
 .pocket-inner-dialog > header > div { flex: 1; min-width: 0; }
 .pocket-inner-dialog h3 { margin: 0 0 3px; font-size: 15px; overflow-wrap: anywhere; }
 .pocket-inner-dialog header span { font-size: 10px; color: #b39698; }
-.pocket-inner-dialog header button { display: grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; border-radius: 50%; background: #f3e7e5; }
+.pocket-inner-dialog header button { display: grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; border-radius: 50%; background: #f3e7e5; color: #7a5c65; }
+.pocket-inner-dialog header button.is-active { background: #e9c9d3; color: #6a3d4d; }
+.pocket-mood-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.pocket-mood-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 10px; line-height: 1.5; font-weight: 600; }
+.pocket-mood-pill.is-outer { background: #f7dfe6; color: #9c4f67; }
+.pocket-mood-pill.is-inner { background: #ece6f7; color: #6c5794; }
+.pocket-mood-pill.is-cycle { background: #fbead8; color: #9a6638; }
+.pocket-mood-pill.is-fear { background: #f3e3dd; color: #9a5747; }
 .pocket-inner-scroll { padding: 14px 16px 17px; overflow-y: auto; min-height: 0; scrollbar-width: thin; }
 .pocket-inner-dialog h4 { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; font-size: 11px; font-weight: 700; }
 .pocket-inner-monologue { padding: 13px; border: 1px solid #efdce1; border-radius: 15px; background: linear-gradient(135deg, #fff0f1, #fbf2e9); }
 .pocket-inner-monologue h4 { color: #ad7386; }
 .pocket-inner-monologue p { margin: 0; font-size: 12px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pocket-inner-emotion { margin-top: 13px; padding: 12px; border: 1px solid #eadfe6; border-radius: 15px; background: #fffdfd; }
+.pocket-inner-emotion h4 { color: #8c6b86; }
+.pocket-emotion-dims { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.pocket-emotion-dim { padding: 7px 7px; border-radius: 11px; background: #f9f3f5; min-width: 0; }
+.pocket-emotion-dim > div { display: flex; justify-content: space-between; align-items: baseline; gap: 3px; font-size: 10px; color: #7e666e; margin-bottom: 5px; white-space: nowrap; }
+.pocket-emotion-dim b { font-size: 11.5px; color: #4f3a41; font-variant-numeric: tabular-nums; }
+.pocket-emotion-bar { display: block; height: 4px; border-radius: 999px; background: #eadfe3; overflow: hidden; }
+.pocket-emotion-bar i { display: block; height: 100%; border-radius: inherit; background: var(--dim-color); transition: width .3s ease; }
+.pocket-emotion-curve { margin-top: 10px; padding: 8px 9px 6px; border-radius: 11px; background: #faf5f7; }
+.pocket-emotion-curve-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 10px; color: #8d737c; margin-bottom: 5px; white-space: nowrap; }
+.pocket-emotion-curve-head > span:first-child { display: inline-flex; align-items: center; gap: 4px; }
+.pocket-emotion-curve-legend { display: inline-flex; gap: 8px; }
+.pocket-emotion-curve-legend i { font-style: normal; color: #c76f89; }
+.pocket-emotion-curve-legend b { font-weight: 600; color: #8a73b8; }
+.pocket-emotion-curve > svg { display: block; width: 100%; height: 52px; }
+.pocket-emotion-curve > svg line.is-mid { stroke: #e8dce0; stroke-dasharray: 3 3; stroke-width: 1; }
+.pocket-emotion-curve > svg path { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pocket-emotion-curve > svg path.is-valence { stroke: #d98ca3; }
+.pocket-emotion-curve > svg path.is-arousal { stroke: #a693cc; opacity: .8; }
+.pocket-emotion-chips { display: grid; grid-template-columns: repeat(auto-fit, minmax(74px, 1fr)); gap: 5px; margin-top: 9px; }
+.pocket-emotion-chips span { display: flex; justify-content: space-between; align-items: center; gap: 4px; padding: 4px 7px; border-radius: 8px; background: #f7f1f0; font-size: 10px; color: #856d74; min-width: 0; white-space: nowrap; }
+.pocket-emotion-chips b { font-size: 10px; color: #543e45; font-variant-numeric: tabular-nums; }
+.pocket-emotion-influences { margin: 9px 0 0; padding: 0 0 0 14px; font-size: 10.5px; line-height: 1.65; color: #755d64; }
+.pocket-emotion-influences li { margin-top: 2px; overflow-wrap: anywhere; }
+.pocket-emotion-events { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.pocket-emotion-events span { padding: 2px 7px; border-radius: 999px; background: #f4eaee; color: #876371; font-size: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pocket-emotion-profile { display: flex; flex-direction: column; gap: 11px; }
+.pocket-emotion-profile h4 { color: #8c6b86; margin-bottom: 2px; }
+.pocket-emotion-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: #6e555d; }
+.pocket-emotion-row select, .pocket-emotion-row input { flex: 1; max-width: 62%; min-width: 0; padding: 5px 8px; border: 1px solid #e6d7db; border-radius: 9px; background: #fff; font-size: 11px; color: #4e3940; }
+.pocket-emotion-sliders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 12px; }
+.pocket-emotion-slider { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #6e555d; min-width: 0; }
+.pocket-emotion-slider span { display: flex; justify-content: space-between; align-items: center; }
+.pocket-emotion-slider b { font-variant-numeric: tabular-nums; color: #4e3940; }
+.pocket-emotion-slider input[type="range"] { width: 100%; accent-color: #c9869b; margin: 0; }
 .pocket-inner-hormones { padding-top: 17px; }
 .pocket-hormone { margin-top: 11px; }
 .pocket-hormone > div:first-child { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 5px; font-size: 11px; }

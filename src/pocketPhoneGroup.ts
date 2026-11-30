@@ -4,6 +4,7 @@ export function pocketGroupMember(contact: PocketGroupMember): PocketGroupMember
   return { id: contact.id, name: contact.name, avatar: contact.avatar, personality: contact.personality,
     ...(contact.nickname ? { nickname: contact.nickname } : {}),
     ...(contact.innerState ? { innerState: contact.innerState } : {}),
+    ...(contact.emotionProfile ? { emotionProfile: contact.emotionProfile } : {}),
     ...(contact.sourceCharacterCardId ? { sourceCharacterCardId: contact.sourceCharacterCardId } : {}),
   };
 }

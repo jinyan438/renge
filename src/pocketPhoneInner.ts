@@ -1,5 +1,17 @@
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import type { PocketConversation, PocketGroupMember, PocketMessage, PocketState } from "./pocketPhoneState";
+import {
+  applyPocketEmotionEvent,
+  classifyPocketEmotionEvent,
+  computePocketEmotionSnapshot,
+  createDefaultEmotionState,
+  decayEmotionState,
+  formatPocketEmotionPromptContext,
+  normalizePocketEmotionState,
+  POCKET_HORMONE_REST,
+  type PocketEmotionProfile,
+  type PocketEmotionState,
+} from "./pocketEmotionEngine.ts";
 
 export const POCKET_HORMONES = [
   { key: "dopamine", name: "多巴胺", color: "#e2a15c", effect: "对奖励的期待、渴望、追求与行动动力；不是已经得到后的快乐", update: "新的期待、强烈想靠近对方、目标变得可实现或追求动力增强时上升；期待破灭、失去兴趣、放弃追求或渴望被满足后减弱时下降。得到奖励后若又期待下一步，也可以继续升高。先看‘想要’如何变化，不把开心或已经拥有直接当成持续增加。" },
@@ -13,7 +25,7 @@ export const POCKET_HORMONES = [
   { key: "thyroid", name: "甲状腺素", color: "#acb381", effect: "活力与反应节奏；偏高时亢奋烦躁，偏低时倦怠迟缓", update: "角色整体活力、精神亢奋或反应节奏明显增强时上升；明显疲惫、倦怠、迟钝或活力减弱时下降。看整体状态的变化，单独脸红或一次心跳快不自动触发；方向和幅度由本轮情境决定，可大可小。" },
 ] as const;
 export type PocketHormones = Record<typeof POCKET_HORMONES[number]["key"], number>;
-export type PocketInnerState = { monologue: string; hormones: PocketHormones; previousHormones?: PocketHormones; updatedAt: string };
+export type PocketInnerState = { monologue: string; hormones: PocketHormones; previousHormones?: PocketHormones; emotion?: PocketEmotionState; updatedAt: string };
 export type PocketInnerEntry = { id: string; content: string; createdAt: string; speaker: Pick<PocketGroupMember, "id" | "name" | "avatar"> };
 export type PocketInnerTurn = { texts: string[]; speak: boolean; innerState: PocketInnerState };
 export type PocketContextRecord = PocketMessage & { innerMonologue?: true };
@@ -28,7 +40,8 @@ export function normalizePocketInnerState(value: unknown): PocketInnerState | un
   const hormones = normalizePocketHormones(value.hormones);
   if (!hormones) return;
   const previousHormones = normalizePocketHormones(value.previousHormones);
-  return { monologue: value.monologue.trim().slice(0, 1600), hormones, updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : "", ...(previousHormones ? { previousHormones } : {}) };
+  const emotion = normalizePocketEmotionState(value.emotion);
+  return { monologue: value.monologue.trim().slice(0, 1600), hormones, updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : "", ...(previousHormones ? { previousHormones } : {}), ...(emotion ? { emotion } : {}) };
 }
 export function normalizePocketInnerHistory(value: unknown, avatar: (value: unknown) => string): PocketInnerEntry[] {
   const seen = new Set<string>();
@@ -107,10 +120,32 @@ export function pocketHormoneUpdatePrompt(state?: PocketInnerState, prompts?: Po
   return renderPocketPrompt("wechat.hormones", prompts, { baseline: state ? `本人的最新激素状态（本轮唯一更新基线，不使用更早值）：${JSON.stringify(state.hormones)}` : "本人尚无激素状态：依据人设、当前背景和本次交流生成 9 项初始绝对值，不预设所有角色相同，不将格式示例当作初始值。" });
 }
 
-export function pocketInnerGenerationPrompt(state?: PocketInnerState, group = false, prompts?: PocketPromptOverrides) {
+export function pocketEmotionPrompt(
+  state?: PocketInnerState,
+  prompts?: PocketPromptOverrides,
+  context?: { profile?: PocketEmotionProfile; personalityText?: string; pendingTexts?: string[]; nowIso?: string },
+) {
+  const nowIso = context?.nowIso && Number.isFinite(Date.parse(context.nowIso)) ? context.nowIso : new Date().toISOString();
+  const hormones = state?.hormones || POCKET_HORMONE_REST;
+  let emotionState = state?.emotion ? decayEmotionState(state.emotion, nowIso) : createDefaultEmotionState(nowIso);
+  for (const text of context?.pendingTexts || []) {
+    const hit = classifyPocketEmotionEvent(text);
+    if (hit) emotionState = applyPocketEmotionEvent(emotionState, hit.kind, hit.intensity, hit.why, nowIso, context?.profile);
+  }
+  const snapshot = computePocketEmotionSnapshot(hormones, emotionState, context?.profile, nowIso, context?.personalityText);
+  return renderPocketPrompt("wechat.emotion", prompts, { emotion: formatPocketEmotionPromptContext(snapshot) });
+}
+
+export function pocketInnerGenerationPrompt(
+  state?: PocketInnerState,
+  group = false,
+  prompts?: PocketPromptOverrides,
+  emotionContext?: { profile?: PocketEmotionProfile; personalityText?: string; pendingTexts?: string[]; nowIso?: string },
+) {
   return [
     renderPocketPrompt("wechat.inner", prompts),
     renderPocketPrompt("wechat.innerPrivacy", prompts),
+    pocketEmotionPrompt(state, prompts, emotionContext),
     pocketHormoneUpdatePrompt(state, prompts),
     pocketWechatOutputInstruction(group, prompts),
   ].join("\n");

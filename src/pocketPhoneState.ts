@@ -1,5 +1,6 @@
 import { normalizePocketPromptOverrides, renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import { normalizePocketInnerHistory, normalizePocketInnerState, type PocketInnerEntry, type PocketInnerState } from "./pocketPhoneInner.ts";
+import { normalizePocketEmotionProfile, type PocketEmotionProfile } from "./pocketEmotionEngine.ts";
 import { normalizePocketAttachment, normalizePocketWallet, type PocketAttachment, type PocketWallet } from "./pocketWechatMedia.ts";
 import { normalizePocketWechatClock, type PocketWechatClock } from "./pocketWechatClock.ts";
 import { normalizePocketNotes, pocketNotesConversation, type PocketNote } from "./pocketNotesState.ts";
@@ -35,6 +36,7 @@ export type PocketContact = {
   contextCharacterCardIds?: string[];
   innerState?: PocketInnerState;
   innerHistory?: PocketInnerEntry[];
+  emotionProfile?: PocketEmotionProfile;
   phoneOwner?: PocketPhoneOwner;
   syncedOwnerId?: string;
 };
@@ -42,7 +44,7 @@ export type PocketContact = {
 export type PocketPhoneOwner = Pick<PocketContact, "id" | "name" | "nickname" | "avatar" | "personality" | "sourceCharacterCardId"> & { userName?: string };
 export type PocketCharacterPhone = { contacts: PocketContact[]; groups: PocketGroup[]; wallet: PocketWallet; notes?: PocketNote[]; userInnerState?: PocketInnerState; userInnerHistory?: PocketInnerEntry[] };
 
-export type PocketGroupMember = Pick<PocketContact, "id" | "name" | "nickname" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState">;
+export type PocketGroupMember = Pick<PocketContact, "id" | "name" | "nickname" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile">;
 export function pocketDisplayName(person: { name: string; nickname?: string }) { return person.nickname?.trim() || person.name; }
 export type PocketGroup = {
   id: string;
@@ -168,6 +170,7 @@ export function normalizePocketState(value: unknown): PocketState {
     const messages = normalizeMessages(contact.messages);
     const innerState = normalizePocketInnerState(contact.innerState);
     const innerHistory = normalizePocketInnerHistory(contact.innerHistory, safePocketAvatar);
+    const emotionProfile = normalizePocketEmotionProfile(contact.emotionProfile);
     state.contacts.push({
       id: text(contact.id), name: text(contact.name).trim().slice(0, 30), avatar: safePocketAvatar(contact.avatar),
       personality: text(contact.personality), greeting: text(contact.greeting), sourceLabel: text(contact.sourceLabel),
@@ -176,7 +179,7 @@ export function normalizePocketState(value: unknown): PocketState {
       ...(text(contact.sourceXiaohongshuActorId) ? { sourceXiaohongshuActorId: text(contact.sourceXiaohongshuActorId) } : {}),
       ...(Array.isArray(contact.contextCharacterCardIds) ? { contextCharacterCardIds: contact.contextCharacterCardIds.filter((id): id is string => typeof id === "string" && !!id) } : {}),
       messages, createdAt: text(contact.createdAt),
-      ...(innerState ? { innerState } : {}), ...(innerHistory.length ? { innerHistory } : {}),
+      ...(innerState ? { innerState } : {}), ...(innerHistory.length ? { innerHistory } : {}), ...(emotionProfile ? { emotionProfile } : {}),
     });
   }
   for (const group of Array.isArray(value.groups) ? value.groups : []) {
@@ -186,9 +189,11 @@ export function normalizePocketState(value: unknown): PocketState {
       if (!record(member) || !text(member.id) || !text(member.name).trim() || memberIds.has(text(member.id))) return [];
       memberIds.add(text(member.id));
       const innerState = normalizePocketInnerState(member.innerState);
+      const emotionProfile = normalizePocketEmotionProfile(member.emotionProfile);
       return [{ id: text(member.id), name: text(member.name).trim().slice(0, 30), avatar: safePocketAvatar(member.avatar), personality: text(member.personality),
         ...(text(member.nickname).trim() ? { nickname: text(member.nickname).trim().slice(0, 30) } : {}),
         ...(innerState ? { innerState } : {}),
+        ...(emotionProfile ? { emotionProfile } : {}),
         ...(text(member.sourceCharacterCardId) ? { sourceCharacterCardId: text(member.sourceCharacterCardId) } : {}),
       }];
     });

@@ -57,7 +57,7 @@
     "electron:install-local": "node scripts/install-electron-local.mjs",
     "electron": "electron electron/main.mjs",
     "desktop": "npm run electron",
-    "test:pocket-phone": "tsx --test test/pocketPhoneChat.test.mjs test/pocketPhoneContext.test.mjs test/pocketPhoneGroup.test.mjs test/pocketPhoneSync.test.mjs test/pocketPhoneInner.test.mjs && node test/pocketPhoneBrowser.test.mjs",
+    "test:pocket-phone": "tsx --test test/pocketPhoneChat.test.mjs test/pocketPhoneContext.test.mjs test/pocketPhoneGroup.test.mjs test/pocketPhoneSync.test.mjs test/pocketPhoneInner.test.mjs test/pocketEmotionEngine.test.mjs && node test/pocketPhoneBrowser.test.mjs",
     "test:pocket-friends": "tsx --test test/pocketFriends.test.mjs && node --experimental-strip-types test/pocketFriendsBrowser.test.mjs",
     "test:pocket-settings": "tsx --test test/pocketPhonePrompts.test.mjs && node --experimental-strip-types test/pocketPhoneSettingsBrowser.test.mjs",
     "test:pocket-red": "tsx --test test/pocketXiaohongshuState.test.mjs test/pocketXiaohongshuGeneration.test.mjs test/pocketXiaohongshuContext.test.mjs test/pocketXiaohongshuCommunity.test.mjs && node test/pocketXiaohongshuBrowser.test.mjs",
