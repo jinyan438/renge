@@ -21,6 +21,28 @@ const MAX_WAIT_MS = 15_000;
 const MAX_HOLD_MS = 5_000;
 const MAX_TYPE_LENGTH = 10_000;
 const WORKER_RESPONSE_PREFIX = "RENGE_CU:";
+const WORKER_EVENT_PREFIX = "RENGE_CU_EVENT:";
+export const COMPUTER_USE_REVOKED_MESSAGE = "用户按下实体键盘 Esc，已撤销授予 AI 的本次电脑操控权，本次操作已取消。电脑操控开关保持不变，后续新的操控调用仍可正常执行。";
+
+function permissionRevokedError() {
+  return Object.assign(new Error(COMPUTER_USE_REVOKED_MESSAGE), { code: "USER_PHYSICAL_ESC_CANCELLED" });
+}
+
+function isPermissionRevoked(value) {
+  return value?.cancelledByUserEsc === true || value?.permissionRevoked === true
+    || value?.code === "USER_PHYSICAL_ESC_CANCELLED";
+}
+
+function permissionRevokedResult(action) {
+  return {
+    ok: false,
+    action,
+    cancelledByUserEsc: true,
+    permissionRevoked: true,
+    summary: COMPUTER_USE_REVOKED_MESSAGE,
+    content: [{ type: "text", text: COMPUTER_USE_REVOKED_MESSAGE }],
+  };
+}
 
 const WIN_MODIFIER_KEYS = new Map([
   ["ctrl", { vk: 0x11, extended: false, name: "Ctrl" }],
@@ -341,8 +363,8 @@ export function interpolateDragPoints(waypoints, totalSteps = 28) {
 
 function abortableDelay(ms, signal) {
   const duration = Math.max(0, Math.round(Number(ms) || 0));
-  if (duration <= 0) return Promise.resolve();
   if (signal?.aborted) return Promise.reject(new Error("电脑操控操作已中止"));
+  if (duration <= 0) return Promise.resolve();
   return new Promise((resolvePromise, rejectPromise) => {
     const onAbort = () => {
       clearTimeout(timer);
@@ -356,11 +378,13 @@ function abortableDelay(ms, signal) {
   });
 }
 
-export function createWindowsComputerUseDriver() {
+export function createWindowsComputerUseDriver({ spawnWorker = spawn } = {}) {
   let child = null;
   let requestCounter = 0;
   let startupError = null;
   const pending = new Map();
+  const cancellationListeners = new Set();
+  let permissionRevoked = false;
 
   const rejectAllPending = (error) => {
     for (const entry of pending.values()) {
@@ -370,10 +394,16 @@ export function createWindowsComputerUseDriver() {
     pending.clear();
   };
 
+  const revokePermission = () => {
+    permissionRevoked = true;
+    rejectAllPending(permissionRevokedError());
+    for (const listener of cancellationListeners) listener();
+  };
+
   const ensureWorker = () => {
     if (child && !child.killed && child.exitCode === null) return child;
     startupError = null;
-    const proc = spawn(
+    const proc = spawnWorker(
       "powershell.exe",
       [
         "-NoLogo",
@@ -398,19 +428,32 @@ export function createWindowsComputerUseDriver() {
     const rl = createInterface({ input: proc.stdout, crlfDelay: Infinity });
     rl.on("line", (line) => {
       const trimmed = line.trim();
-      if (!trimmed.startsWith(WORKER_RESPONSE_PREFIX)) return;
+      const isEvent = trimmed.startsWith(WORKER_EVENT_PREFIX);
+      if (!isEvent && !trimmed.startsWith(WORKER_RESPONSE_PREFIX)) return;
       let payload;
       try {
-        const json = Buffer.from(trimmed.slice(WORKER_RESPONSE_PREFIX.length), "base64").toString("utf8");
+        const prefix = isEvent ? WORKER_EVENT_PREFIX : WORKER_RESPONSE_PREFIX;
+        const json = Buffer.from(trimmed.slice(prefix.length), "base64").toString("utf8");
         payload = JSON.parse(json);
       } catch {
         return;
       }
+      if (isEvent) {
+        if (payload.type === "esc_cancelled" && payload.reason === "physical_escape") revokePermission();
+        return;
+      }
       const req = pending.get(String(payload?.id ?? ""));
       if (!req) return;
+      if (isPermissionRevoked(payload.result)) {
+        revokePermission();
+        return;
+      }
       pending.delete(String(payload.id));
       clearTimeout(req.timer);
-      if (payload.ok) req.resolve(payload.result);
+      if (payload.ok) {
+        if (req.op === "rearm") permissionRevoked = false;
+        req.resolve(payload.result);
+      }
       else req.reject(new Error(String(payload.error || "电脑操控原生执行失败")));
     });
     proc.on("error", (error) => {
@@ -431,13 +474,17 @@ export function createWindowsComputerUseDriver() {
 
   const callWorker = (op, params = {}, timeoutMs = 20_000) =>
     new Promise((resolvePromise, rejectPromise) => {
+      if (permissionRevoked && !["state", "hide_cursor", "rearm"].includes(op)) {
+        rejectPromise(permissionRevokedError());
+        return;
+      }
       const proc = ensureWorker();
       const id = `cu-${++requestCounter}`;
       const timer = setTimeout(() => {
         pending.delete(id);
         rejectPromise(new Error(`电脑操控操作 ${op} 超时`));
       }, timeoutMs);
-      pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer });
+      pending.set(id, { op, resolve: resolvePromise, reject: rejectPromise, timer });
       const encoded = Buffer.from(JSON.stringify({ id, op, ...params }), "utf8").toString("base64");
       proc.stdin.write(`${encoded}\n`, (error) => {
         if (!error) return;
@@ -449,6 +496,11 @@ export function createWindowsComputerUseDriver() {
 
   return {
     platform: "win32",
+    onPermissionRevoked(listener) {
+      cancellationListeners.add(listener);
+      return () => cancellationListeners.delete(listener);
+    },
+    rearm: () => callWorker("rearm"),
     getState: () => callWorker("state"),
     hideCursor: () => callWorker("hide_cursor"),
     capture: (params) => callWorker("capture", params, 25_000),
@@ -643,8 +695,18 @@ export function createComputerUseManager({
       ? createWindowsComputerUseDriver()
       : createUnixFallbackDriver({ screen, desktopCapturer }));
   let lastDisplayId = null;
+  let cancellationController = new AbortController();
+  let rearmPromise = null;
+  const revokePermission = () => {
+    cancellationController.abort(permissionRevokedError());
+  };
+  const unsubscribeCancellation = backend.onPermissionRevoked?.(revokePermission);
+  const checkPermission = (rawState) => {
+    if (isPermissionRevoked(rawState)) throw permissionRevokedError();
+  };
 
   const decorateState = (rawState, currentMaxWidth = maxScreenshotWidth) => {
+    checkPermission(rawState);
     const displays = (Array.isArray(rawState?.displays) ? rawState.displays : []).map((display, index) => {
       const id = String(display.id ?? index);
       const coordinateSpace = computeDisplayCoordinateSpace(display.bounds, currentMaxWidth);
@@ -706,7 +768,8 @@ export function createComputerUseManager({
     return displays.find((d) => d.primary) ?? displays[0];
   };
 
-  const captureScreenshot = async (options = {}) => {
+  const captureScreenshot = async (options = {}, signal) => {
+    signal?.throwIfAborted();
     const requestedMaxWidth = clampInteger(
       options.maxWidth,
       MIN_SCREENSHOT_WIDTH,
@@ -714,6 +777,7 @@ export function createComputerUseManager({
       maxScreenshotWidth,
     );
     const rawState = await backend.getState();
+    signal?.throwIfAborted();
     const state = decorateState(rawState, requestedMaxWidth);
     const display = resolveDisplay(state.displays, options.displayId);
     lastDisplayId = display.id;
@@ -779,6 +843,8 @@ export function createComputerUseManager({
         quality,
       });
     } catch (captureError) {
+      signal?.throwIfAborted();
+      if (isPermissionRevoked(captureError)) throw captureError;
       if (!desktopCapturer?.getSources) throw captureError;
       const thumbW = region ? display.bounds.width : outW;
       const thumbH = region ? display.bounds.height : outH;
@@ -808,6 +874,7 @@ export function createComputerUseManager({
         data: buf.toString("base64"),
       };
     }
+    signal?.throwIfAborted();
     const postState = decorateState(captured, requestedMaxWidth);
     const mimeType = format === "png" ? "image/png" : "image/jpeg";
     const summaryLines = [
@@ -841,13 +908,14 @@ export function createComputerUseManager({
   };
 
   const finalizeActionResult = async (action, summary, postRawState, options = {}, signal) => {
+    checkPermission(postRawState);
     const delayMs = clampInteger(options.delayMs, 0, 5_000, DEFAULT_ACTION_DELAY_MS);
-    if (delayMs > 0) await abortableDelay(delayMs, signal);
+    await abortableDelay(delayMs, signal);
     if (options.screenshot === true) {
       const shot = await captureScreenshot({
         displayId: options.displayId ?? lastDisplayId ?? undefined,
         showCursor: options.showCursor,
-      });
+      }, signal);
       const mergedText = [summary, ...(shot.content?.[0]?.text ? [shot.content[0].text] : [])].join("\n");
       return {
         ...shot,
@@ -870,9 +938,33 @@ export function createComputerUseManager({
     };
   };
 
+  const withEscapeCancellation = (execute) => async (rawRequest = {}, signal) => {
+    if (signal?.aborted) throw new Error("电脑操控操作已中止");
+    const action = String(rawRequest?.action ?? "").trim();
+    // Reset only for a new call; operations already in flight retain their aborted signal.
+    if (cancellationController.signal.aborted && !rearmPromise) {
+      cancellationController = new AbortController();
+      rearmPromise = Promise.resolve().then(() => backend.rearm?.()).finally(() => { rearmPromise = null; });
+    }
+    const permissionSignal = cancellationController.signal;
+    const combinedSignal = signal ? AbortSignal.any([signal, permissionSignal]) : permissionSignal;
+    try {
+      if (rearmPromise) await rearmPromise;
+      if (permissionSignal.aborted) throw permissionRevokedError();
+      const result = await execute(rawRequest, combinedSignal);
+      if (permissionSignal.aborted) throw permissionRevokedError();
+      return result;
+    } catch (error) {
+      if (isPermissionRevoked(error) || permissionSignal.aborted) {
+        if (isPermissionRevoked(error) && permissionSignal === cancellationController.signal) revokePermission();
+        return permissionRevokedResult(action);
+      }
+      throw error;
+    }
+  };
+
   return {
-    async execute(rawRequest = {}, signal) {
-      if (signal?.aborted) throw new Error("电脑操控操作已中止");
+    execute: withEscapeCancellation(async (rawRequest, signal) => {
       const action = String(rawRequest?.action ?? "").trim();
       switch (action) {
         case "screen_info": {
@@ -889,7 +981,7 @@ export function createComputerUseManager({
           };
         }
         case "screenshot":
-          return captureScreenshot(rawRequest);
+          return captureScreenshot(rawRequest, signal);
         case "hide_cursor": {
           const rawPost = backend.hideCursor ? await backend.hideCursor() : await backend.getState();
           const postState = decorateState(rawPost);
@@ -1134,7 +1226,7 @@ export function createComputerUseManager({
             const shot = await captureScreenshot({
               displayId: rawRequest.displayId ?? lastDisplayId ?? undefined,
               showCursor: rawRequest.showCursor,
-            });
+            }, signal);
             return {
               ...shot,
               action: "wait",
@@ -1162,8 +1254,9 @@ export function createComputerUseManager({
         default:
           throw new Error(`未知电脑操控动作：${action}`);
       }
-    },
+    }),
     dispose() {
+      unsubscribeCancellation?.();
       backend.dispose?.();
     },
   };

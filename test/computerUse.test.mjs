@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
+import { createInterface } from "node:readline";
+import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
 
 import {
   computeDisplayCoordinateSpace,
   createComputerUseManager,
+  createWindowsComputerUseDriver,
   generateHumanMousePath,
   interpolateDragPoints,
   mapLogicalToPhysicalPoint,
@@ -48,6 +53,8 @@ test("exposes complete Codex-style computer-use tool definitions and prompt", ()
   assert.match(visionPrompt, /Observe -> Orient -> Act -> Verify/);
   assert.match(visionPrompt, /computer_screenshot/);
   assert.doesNotMatch(visionPrompt, /未开启图像视觉输入/);
+  assert.match(visionPrompt, /实体键盘 Esc/);
+  assert.match(visionPrompt, /不限制后续新的工具调用/);
 
   const nonVisionPrompt = buildComputerUseToolsSystemPrompt(false);
   assert.match(nonVisionPrompt, /未开启图像视觉输入/);
@@ -290,6 +297,211 @@ test("executes full computer-use loop with mock driver", async () => {
 
   await manager.execute({ action: "keypress", key: "Ctrl+S", delayMs: 0 });
   assert.deepEqual(log.find((item) => item.op === "keypress").keys, ["Ctrl", "S"]);
+});
+
+test("forwards physical Escape events and ignores stale responses after cancellation", async () => {
+  const requests = [];
+  const worker = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    killed: false,
+    exitCode: null,
+    kill() { this.killed = true; },
+    stdin: new Writable({ write(chunk, _encoding, callback) {
+      requests.push(JSON.parse(Buffer.from(chunk.toString().trim(), "base64").toString("utf8")));
+      callback();
+    } }),
+  });
+  const driver = createWindowsComputerUseDriver({ spawnWorker: () => worker });
+  const write = (prefix, payload) => worker.stdout.write(`${prefix}${Buffer.from(JSON.stringify(payload)).toString("base64")}\n`);
+  const respond = (request, result = {}) => write("RENGE_CU:", { id: request.id, ok: true, result });
+  let cancellations = 0;
+  const unsubscribe = driver.onPermissionRevoked(() => { cancellations += 1; });
+  try {
+    const escape = driver.keypress({ chord: [{ vk: 0x1B, extended: false }] });
+    respond(requests.at(-1));
+    await escape;
+    assert.equal(cancellations, 0);
+
+    const current = driver.getState();
+    const oldRequest = requests.at(-1);
+    write("RENGE_CU_EVENT:", { type: "esc_cancelled", reason: "physical_escape" });
+    await assert.rejects(current, { code: "USER_PHYSICAL_ESC_CANCELLED" });
+    assert.equal(cancellations, 1);
+
+    const rearmed = driver.rearm();
+    // The old command can finish after its cancellation event; it must not cancel the new call.
+    respond(oldRequest, { cancelledByUserEsc: true });
+    respond(requests.at(-1), { cancelledByUserEsc: false });
+    await rearmed;
+    const next = driver.keypress({ chord: [{ vk: 0x1B, extended: false }] });
+    respond(requests.at(-1));
+    await next;
+    assert.equal(cancellations, 1);
+
+    const fallback = driver.getState();
+    respond(requests.at(-1), { cancelledByUserEsc: true, permissionRevoked: true });
+    await assert.rejects(fallback, { code: "USER_PHYSICAL_ESC_CANCELLED" });
+    assert.equal(cancellations, 2);
+  } finally {
+    unsubscribe();
+    driver.dispose();
+  }
+});
+
+function cancellationFixture(overrides = {}) {
+  const state = { cursor: { x: 100, y: 100 }, displays: [{
+    id: "0", primary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+  }] };
+  let cancel;
+  let rearmed = 0;
+  const driver = {
+    onPermissionRevoked(listener) { cancel = listener; return () => { cancel = undefined; }; },
+    async rearm() { rearmed += 1; },
+    async getState() { return state; },
+    async type() { return state; },
+    async keypress() { return state; },
+    async capture() { return { ...state, data: "aW1hZ2U=" }; },
+    ...overrides,
+  };
+  const manager = createComputerUseManager({ driver });
+  return { manager, driver, cancel: () => cancel(), rearmed: () => rearmed, state };
+}
+
+test("reports user cancellation instead of success and allows the next control call", async () => {
+  const fixture = cancellationFixture();
+  let captures = 0;
+  fixture.driver.capture = async () => { captures += 1; return { ...fixture.state, data: "aW1hZ2U=" }; };
+  fixture.driver.type = async () => {
+    fixture.cancel();
+    return fixture.state;
+  };
+  try {
+    const cancelled = await fixture.manager.execute({ action: "type", text: "hello", delayMs: 0, screenshot: true });
+    assert.equal(cancelled.ok, false);
+    assert.equal(cancelled.permissionRevoked, true);
+    assert.equal(cancelled.cancelledByUserEsc, true);
+    assert.match(cancelled.content[0].text, /用户.*实体键盘 Esc.*撤销.*本次电脑操控权/);
+    assert.match(cancelled.summary, /开关保持不变/);
+    assert.equal(captures, 0, "an interrupted action must skip its follow-up screenshot");
+
+    const next = await fixture.manager.execute({ action: "keypress", key: "Escape", delayMs: 0 });
+    assert.equal(next.ok, true);
+    assert.equal(fixture.rearmed(), 1);
+  } finally {
+    fixture.manager.dispose();
+  }
+});
+
+test("interrupts waits immediately and preserves cancellation of concurrent old calls", async () => {
+  const fixture = cancellationFixture();
+  try {
+    const waiting = fixture.manager.execute({ action: "wait", ms: 15_000, screenshot: false });
+    const secondWaiting = fixture.manager.execute({ action: "wait", ms: 15_000, screenshot: false });
+    fixture.cancel();
+    // A new invocation is allowed before older operations have finished unwinding.
+    const next = fixture.manager.execute({ action: "screen_info" });
+    assert.equal((await waiting).cancelledByUserEsc, true);
+    assert.equal((await secondWaiting).cancelledByUserEsc, true);
+    assert.equal((await next).ok, true);
+    assert.equal(fixture.rearmed(), 1);
+  } finally {
+    fixture.manager.dispose();
+  }
+});
+
+test("cancellation never falls back to another screenshot backend", async () => {
+  let usedFallback = false;
+  let cancel;
+  const manager = createComputerUseManager({
+    driver: {
+      onPermissionRevoked(listener) { cancel = listener; },
+      async getState() { return { cursor: { x: 0, y: 0 }, displays: [{
+        id: "0", bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      }] }; },
+      async capture() {
+        cancel();
+        throw Object.assign(new Error("cancelled"), { code: "USER_PHYSICAL_ESC_CANCELLED" });
+      },
+    },
+    desktopCapturer: { async getSources() { usedFallback = true; throw new Error("unexpected fallback"); } },
+  });
+  try {
+    const result = await manager.execute({ action: "screenshot" });
+    assert.equal(result.permissionRevoked, true);
+    assert.equal(usedFallback, false);
+    assert.equal(result.content.some(item => item.type === "image"), false);
+  } finally {
+    manager.dispose();
+  }
+});
+
+test("rejects cancelled native result snapshots without claiming an action succeeded", async () => {
+  const fixture = cancellationFixture({
+    async type() { return { ok: false, cancelledByUserEsc: true, permissionRevoked: true }; },
+  });
+  try {
+    const result = await fixture.manager.execute({ action: "type", text: "hello", delayMs: 0, screenshot: true });
+    assert.equal(result.ok, false);
+    assert.equal(result.permissionRevoked, true);
+    assert.equal(result.content.length, 1);
+    assert.equal((await fixture.manager.execute({ action: "screen_info" })).ok, true);
+  } finally {
+    fixture.manager.dispose();
+  }
+});
+
+test("native hook distinguishes injected Escape from physical Escape and survives idle cancellation", {
+  skip: process.platform !== "win32", timeout: 20_000,
+}, async () => {
+  let worker;
+  const driver = createWindowsComputerUseDriver({ spawnWorker: (command, args, options) => {
+    worker = spawn(command, args, { ...options, env: { ...process.env, RENGE_COMPUTER_USE_TEST: "1" } });
+    return worker;
+  } });
+  const manager = createComputerUseManager({ driver });
+  let readline;
+  let counter = 0;
+  const pending = new Map();
+  const rawCall = (op, params = {}) => new Promise((resolve, reject) => {
+    const id = `native-test-${++counter}`;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${op} timed out`)); }, 5000);
+    pending.set(id, response => { clearTimeout(timer); resolve(response); });
+    worker.stdin.write(`${Buffer.from(JSON.stringify({ id, op, ...params })).toString("base64")}\n`);
+  });
+  try {
+    assert.equal((await manager.execute({ action: "screen_info" })).ok, true);
+    readline = createInterface({ input: worker.stdout });
+    readline.on("line", line => {
+      if (!line.startsWith("RENGE_CU:")) return;
+      const response = JSON.parse(Buffer.from(line.slice("RENGE_CU:".length), "base64").toString("utf8"));
+      pending.get(response.id)?.(response);
+      pending.delete(response.id);
+    });
+    for (const params of [
+      { vkCode: 0x1B, flags: 0x10, extraInfo: 0 },
+      { vkCode: 0x1B, flags: 0x02, extraInfo: 0 },
+      { vkCode: 0x1B, flags: 0, extraInfo: 0x52454E47 },
+      { vkCode: 0x41, flags: 0, extraInfo: 0 },
+    ]) {
+      const response = await rawCall("test_escape_hook", params);
+      assert.equal(response.result.triggered, false);
+      assert.equal(response.result.cancelledByUserEsc, false);
+    }
+    await rawCall("hide_cursor");
+    const physical = await rawCall("test_escape_hook", { vkCode: 0x1B, flags: 0, extraInfo: 0 });
+    assert.equal(physical.result.triggered, true, "physical Escape still cancels after the overlay is hidden");
+    const cancelled = await rawCall("type", { text: "must never be typed", charDelayMs: 0 });
+    assert.equal(cancelled.result.cancelledByUserEsc, true);
+    assert.equal(cancelled.result.permissionRevoked, true);
+    // The native process stays alive; the next manager invocation resets only the previous cancellation.
+    assert.equal((await manager.execute({ action: "screen_info" })).ok, true);
+    const state = await rawCall("state");
+    assert.equal(state.result.cancelledByUserEsc, false);
+  } finally {
+    readline?.close();
+    manager.dispose();
+  }
 });
 
 test("validates and resolves built-in computer-use SKILL.md via Renge server and Pi host", async () => {

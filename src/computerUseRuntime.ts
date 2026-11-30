@@ -407,6 +407,7 @@ export function buildComputerUseToolsSystemPrompt(visionEnabled = true) {
   return [
     "电脑操控（computer-use）工具用于像人类一样通过视觉截图、真实鼠标和键盘操作当前桌面系统与原生应用，属于严格按需工具。",
     "路由原则：仅当用户明确要求操控电脑桌面/鼠标/软件界面、查看当前屏幕画面，或任务必须操作没有文件/CLI/侧栏浏览器接口的 GUI 程序时，才调用 computer_* 工具。普通问答、写作、绘图、代码编辑、命令行构建测试及侧栏网页操作不得调用 computer_*。",
+    "用户可随时按实体键盘 Esc 取消当时正在进行的操控；AI 通过 computer_keypress 发送的 Escape 不会触发取消。工具返回 permissionRevoked 或 cancelledByUserEsc 时，表示用户已撤销本次电脑操控权，请告知用户本次操作已取消。取消不会改变「电脑操控」开关，也不限制后续新的工具调用。",
     "标准闭环（Observe -> Orient -> Act -> Verify）：",
     "1. 先调用 computer_screenshot 观察当前屏幕与前台窗口，绝不盲猜坐标。",
     "2. 所有鼠标坐标 (x, y) 必须直接使用 computer_screenshot 返回的截图坐标空间（0..width-1, 0..height-1），禁止自行乘除系统 DPI 缩放系数；遇到密集小按钮可先用 computer_screenshot 的 region 参数局部放大确认。",

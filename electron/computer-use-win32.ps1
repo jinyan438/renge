@@ -278,7 +278,8 @@ public static class RengeComputerUse {
     private static volatile bool controlSessionArmed = false;
     private static volatile bool activeControlOperation = false;
     private static volatile bool escapeCancelledLatched = false;
-    private static int aiSyntheticKeyDepth = 0;
+    private static readonly Dictionary<ushort, bool> pressedKeys = new Dictionary<ushort, bool>();
+    private static readonly HashSet<string> pressedButtons = new HashSet<string>();
     private static LowLevelKeyboardProc keyboardHookDelegate;
     private static IntPtr keyboardHookHandle = IntPtr.Zero;
 
@@ -287,7 +288,6 @@ public static class RengeComputerUse {
         // Ignore synthetic/injected key events (Windows kernel sets LLKHF_INJECTED on all SendInput/keybd_event calls)
         if ((flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0) return false;
         if (extraInfo == AI_INPUT_EXTRA_INFO) return false;
-        if (Interlocked.CompareExchange(ref aiSyntheticKeyDepth, 0, 0) > 0) return false;
         if (!controlSessionArmed && !overlayVisible && !activeControlOperation) return false;
 
         if (!escapeCancelledLatched) {
@@ -344,6 +344,9 @@ public static class RengeComputerUse {
 
     public static void ArmControlSession() {
         ThrowIfEscapeCancelled();
+        if (!IsKeyboardHookInstalled()) {
+            throw new InvalidOperationException("Cannot monitor physical Escape: keyboard hook unavailable");
+        }
         controlSessionArmed = true;
     }
 
@@ -352,14 +355,21 @@ public static class RengeComputerUse {
     }
 
     public static void BeginControlOperation() {
+        ArmControlSession();
         activeControlOperation = true;
-        Application.DoEvents();
-        ThrowIfEscapeCancelled();
-        controlSessionArmed = true;
     }
 
     public static void EndControlOperation() {
-        activeControlOperation = false;
+        try {
+            foreach (ushort vk in new List<ushort>(pressedKeys.Keys)) {
+                VirtualKey(vk, pressedKeys[vk], false);
+            }
+            foreach (string button in new List<string>(pressedButtons)) {
+                MouseButton(button, false);
+            }
+        } finally {
+            activeControlOperation = false;
+        }
     }
 
     public static void ResetEscapeCancellation() {
@@ -375,6 +385,15 @@ public static class RengeComputerUse {
         if (escapeCancelledLatched) {
             throw new OperationCanceledException("USER_PHYSICAL_ESC_CANCELLED");
         }
+    }
+
+    public static void CancellableSleep(int milliseconds) {
+        Stopwatch stopwatch = Stopwatch.StartNew();
+        while (stopwatch.ElapsedMilliseconds < milliseconds) {
+            ThrowIfEscapeCancelled();
+            Thread.Sleep((int)Math.Max(0, Math.Min(12, milliseconds - stopwatch.ElapsedMilliseconds)));
+        }
+        ThrowIfEscapeCancelled();
     }
 
     public static bool TryDequeueEvent(out string eventJson) {
@@ -598,7 +617,6 @@ public static class RengeComputerUse {
     }
 
     public static void HideCursorOverlay() {
-        controlSessionArmed = false;
         if (overlayForm != null && overlayVisible) {
             ShowWindow(overlayForm.Handle, SW_HIDE);
             overlayVisible = false;
@@ -662,6 +680,7 @@ public static class RengeComputerUse {
     }
 
     public static void MoveCursorInstant(int x, int y, bool pressed) {
+        ThrowIfEscapeCancelled();
         currentCursorX = x;
         currentCursorY = y;
         int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -675,6 +694,7 @@ public static class RengeComputerUse {
         move.U.mi.dx = absX;
         move.U.mi.dy = absY;
         move.U.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        move.U.mi.dwExtraInfo = AI_INPUT_EXTRA_INFO;
         TryDispatchInputs(new INPUT[] { move });
         ShowCursorOverlay(x, y, pressed);
     }
@@ -728,6 +748,8 @@ public static class RengeComputerUse {
         input.U.mi.dwFlags = flag;
         input.U.mi.dwExtraInfo = AI_INPUT_EXTRA_INFO;
         DispatchInputs(new INPUT[] { input });
+        if (down) pressedButtons.Add(normalized);
+        else pressedButtons.Remove(normalized);
     }
 
     public static void MouseWheel(int verticalDelta, int horizontalDelta) {
@@ -753,17 +775,14 @@ public static class RengeComputerUse {
 
     public static void VirtualKey(ushort vk, bool extended, bool down) {
         if (down) ThrowIfEscapeCancelled();
-        Interlocked.Increment(ref aiSyntheticKeyDepth);
-        try {
-            INPUT input = new INPUT { type = INPUT_KEYBOARD };
-            input.U.ki.wVk = vk;
-            input.U.ki.dwFlags = (extended ? KEYEVENTF_EXTENDEDKEY : 0u) | (down ? 0u : KEYEVENTF_KEYUP);
-            input.U.ki.dwExtraInfo = AI_INPUT_EXTRA_INFO;
-            DispatchInputs(new INPUT[] { input });
-            Application.DoEvents();
-        } finally {
-            Interlocked.Decrement(ref aiSyntheticKeyDepth);
-        }
+        INPUT input = new INPUT { type = INPUT_KEYBOARD };
+        input.U.ki.wVk = vk;
+        input.U.ki.dwFlags = (extended ? KEYEVENTF_EXTENDEDKEY : 0u) | (down ? 0u : KEYEVENTF_KEYUP);
+        input.U.ki.dwExtraInfo = AI_INPUT_EXTRA_INFO;
+        DispatchInputs(new INPUT[] { input });
+        if (down) pressedKeys[vk] = extended;
+        else pressedKeys.Remove(vk);
+        Application.DoEvents();
     }
 
     public static void TypeUnicodeText(string text, int charDelayMs) {
@@ -782,23 +801,18 @@ public static class RengeComputerUse {
                 VirtualKey(0x09, false, true);
                 VirtualKey(0x09, false, false);
             } else {
-                Interlocked.Increment(ref aiSyntheticKeyDepth);
-                try {
-                    INPUT down = new INPUT { type = INPUT_KEYBOARD };
-                    down.U.ki.wScan = (ushort)ch;
-                    down.U.ki.dwFlags = KEYEVENTF_UNICODE;
-                    down.U.ki.dwExtraInfo = AI_INPUT_EXTRA_INFO;
-                    INPUT up = new INPUT { type = INPUT_KEYBOARD };
-                    up.U.ki.wScan = (ushort)ch;
-                    up.U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-                    up.U.ki.dwExtraInfo = AI_INPUT_EXTRA_INFO;
-                    DispatchInputs(new INPUT[] { down, up });
-                } finally {
-                    Interlocked.Decrement(ref aiSyntheticKeyDepth);
-                }
+                INPUT down = new INPUT { type = INPUT_KEYBOARD };
+                down.U.ki.wScan = (ushort)ch;
+                down.U.ki.dwFlags = KEYEVENTF_UNICODE;
+                down.U.ki.dwExtraInfo = AI_INPUT_EXTRA_INFO;
+                INPUT up = new INPUT { type = INPUT_KEYBOARD };
+                up.U.ki.wScan = (ushort)ch;
+                up.U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+                up.U.ki.dwExtraInfo = AI_INPUT_EXTRA_INFO;
+                DispatchInputs(new INPUT[] { down, up });
             }
             Application.DoEvents();
-            if (charDelayMs > 0 && i + 1 < text.Length) Thread.Sleep(charDelayMs);
+            if (charDelayMs > 0 && i + 1 < text.Length) CancellableSleep(charDelayMs);
         }
     }
 
@@ -995,10 +1009,14 @@ while ($true) {
 
         switch ($op) {
             "state" {
+                if (-not [RengeComputerUse]::IsEscapeCancelled()) {
+                    [RengeComputerUse]::ArmControlSession()
+                }
                 $result = Get-StateSnapshot
             }
             "rearm" {
                 [RengeComputerUse]::ResetEscapeCancellation()
+                [RengeComputerUse]::ArmControlSession()
                 $result = Get-StateSnapshot
             }
             "hide_cursor" {
@@ -1006,11 +1024,9 @@ while ($true) {
                 $result = Get-StateSnapshot
             }
             "test_escape_hook" {
+                if ($env:RENGE_COMPUTER_USE_TEST -ne "1") { throw "Test operation disabled" }
                 if ([bool]$req.armControl) {
-                    $pt = [RengeComputerUse]::GetEffectiveCursorPos()
-                    [RengeComputerUse]::ShowCursorOverlay($pt.X, $pt.Y, $false)
-                    [RengeComputerUse]::BeginControlOperation()
-                    $controlOpStarted = $true
+                    [RengeComputerUse]::ArmControlSession()
                 }
                 $triggered = [RengeComputerUse]::EvaluateEscapeKeyEvent(
                     [uint32]$req.vkCode,
@@ -1063,10 +1079,10 @@ while ($true) {
                     if ($null -ne $req.points -and $req.points.Count -gt 0) {
                         $pair = Convert-PointsToArrays $req.points
                         [RengeComputerUse]::PlayTrajectory($pair[0], $pair[1], [int]$req.durationMs, $false)
-                        [System.Threading.Thread]::Sleep(25)
+                        [RengeComputerUse]::CancellableSleep(25)
                     } elseif ($null -ne $req.x -and $null -ne $req.y) {
                         [RengeComputerUse]::MoveCursorInstant([int]$req.x, [int]$req.y, $false)
-                        [System.Threading.Thread]::Sleep(20)
+                        [RengeComputerUse]::CancellableSleep(20)
                     } else {
                         $pt = [RengeComputerUse]::GetEffectiveCursorPos()
                         [RengeComputerUse]::ShowCursorOverlay($pt.X, $pt.Y, $false)
@@ -1075,10 +1091,10 @@ while ($true) {
                     $holdMs = [Math]::Max(45, [int]$req.holdMs)
                     for ($i = 0; $i -lt $count; $i++) {
                         [RengeComputerUse]::MouseButton([string]$req.button, $true)
-                        [System.Threading.Thread]::Sleep($holdMs)
+                        [RengeComputerUse]::CancellableSleep($holdMs)
                         [RengeComputerUse]::MouseButton([string]$req.button, $false)
                         if ($i + 1 -lt $count) {
-                            [System.Threading.Thread]::Sleep(55)
+                            [RengeComputerUse]::CancellableSleep(55)
                         }
                     }
                 } finally {
@@ -1101,17 +1117,17 @@ while ($true) {
                     if ($null -ne $req.approachPoints -and $req.approachPoints.Count -gt 0) {
                         $approachPair = Convert-PointsToArrays $req.approachPoints
                         [RengeComputerUse]::PlayTrajectory($approachPair[0], $approachPair[1], [int]$req.approachDurationMs, $false)
-                        [System.Threading.Thread]::Sleep(25)
+                        [RengeComputerUse]::CancellableSleep(25)
                     }
                     $pts = $req.points
                     if ($null -ne $pts -and $pts.Count -gt 0) {
                         [RengeComputerUse]::MoveCursorInstant([int]$pts[0].x, [int]$pts[0].y, $false)
-                        [System.Threading.Thread]::Sleep(25)
+                        [RengeComputerUse]::CancellableSleep(25)
                         [RengeComputerUse]::MouseButton([string]$req.button, $true)
-                        [System.Threading.Thread]::Sleep(35)
+                        [RengeComputerUse]::CancellableSleep(35)
                         $dragPair = Convert-PointsToArrays $pts
                         [RengeComputerUse]::PlayTrajectory($dragPair[0], $dragPair[1], [int]$req.durationMs, $true)
-                        [System.Threading.Thread]::Sleep(25)
+                        [RengeComputerUse]::CancellableSleep(25)
                         [RengeComputerUse]::MouseButton([string]$req.button, $false)
                     }
                 } finally {
@@ -1134,10 +1150,10 @@ while ($true) {
                     if ($null -ne $req.points -and $req.points.Count -gt 0) {
                         $pair = Convert-PointsToArrays $req.points
                         [RengeComputerUse]::PlayTrajectory($pair[0], $pair[1], [int]$req.durationMs, $false)
-                        [System.Threading.Thread]::Sleep(20)
+                        [RengeComputerUse]::CancellableSleep(20)
                     } elseif ($null -ne $req.x -and $null -ne $req.y) {
                         [RengeComputerUse]::MoveCursorInstant([int]$req.x, [int]$req.y, $false)
-                        [System.Threading.Thread]::Sleep(15)
+                        [RengeComputerUse]::CancellableSleep(15)
                     } else {
                         $pt = [RengeComputerUse]::GetEffectiveCursorPos()
                         [RengeComputerUse]::ShowCursorOverlay($pt.X, $pt.Y, $false)
@@ -1156,7 +1172,7 @@ while ($true) {
             "type" {
                 [RengeComputerUse]::TypeUnicodeText([string]$req.text, [int]$req.charDelayMs)
                 if ([bool]$req.submit) {
-                    [System.Threading.Thread]::Sleep(20)
+                    [RengeComputerUse]::CancellableSleep(20)
                     [RengeComputerUse]::VirtualKey(0x0D, $false, $true)
                     [RengeComputerUse]::VirtualKey(0x0D, $false, $false)
                 }
@@ -1171,13 +1187,13 @@ while ($true) {
                     foreach ($k in $req.chord) {
                         [RengeComputerUse]::VirtualKey([uint16]$k.vk, [bool]$k.extended, $true)
                     }
-                    [System.Threading.Thread]::Sleep($holdMs)
+                    [RengeComputerUse]::CancellableSleep($holdMs)
                     for ($j = $req.chord.Count - 1; $j -ge 0; $j--) {
                         $k = $req.chord[$j]
                         [RengeComputerUse]::VirtualKey([uint16]$k.vk, [bool]$k.extended, $false)
                     }
                     if ($r + 1 -lt $repeat) {
-                        [System.Threading.Thread]::Sleep(35)
+                        [RengeComputerUse]::CancellableSleep(35)
                     }
                 }
                 $result = Get-StateSnapshot
@@ -1187,6 +1203,7 @@ while ($true) {
             }
         }
 
+        if ($isControlOp) { [RengeComputerUse]::ThrowIfEscapeCancelled() }
         $resp = @{ id = $reqId; ok = $true; result = $result } | ConvertTo-Json -Depth 8 -Compress
     } catch [System.OperationCanceledException] {
         $snap = Get-StateSnapshot

@@ -10831,6 +10831,10 @@ function formatToolResultMessage(toolCall: ChatToolCall, result: unknown) {
     return compactOneLine(String(result || "已完成。"), 260);
   }
 
+  if (isComputerUseToolName(toolCall.function.name) && result.permissionRevoked === true) {
+    return String(result.summary);
+  }
+
   switch (toolCall.function.name) {
     case "chat_present_files":
       return typeof result.message === "string" ? result.message : "文件已交付。";
