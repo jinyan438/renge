@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  desktopCapturer,
   dialog,
   ipcMain,
   Menu,
@@ -60,6 +61,7 @@ import { workspaceFileOperation } from "../workspace-files-store.mjs";
 import { hasVirtualDisplayAdapter, shouldDisableGpuCompositing, shouldDisableHardwareAcceleration } from "./hardware-acceleration.mjs";
 import { createTextContextMenuTemplate } from "./text-context-menu.mjs";
 import { createDesktopWindowManager } from "./desktop-windows.mjs";
+import { createComputerUseManager } from "./computer-use.mjs";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 // Separate the desktop from the legacy group cached with Electron's icon.
@@ -113,6 +115,10 @@ const sidebarTerminalManager = createSidebarTerminalManager({
   getMainWindow: () => mainWindow,
   getWorkspaceRoot: () => workspaceRoot,
   getFallbackCwd: () => app.getPath("home"),
+});
+const computerUseManager = createComputerUseManager({
+  screen,
+  desktopCapturer,
 });
 
 function formatConversationNotificationContent(content) {
@@ -1274,6 +1280,13 @@ function registerIpcHandlers() {
   ipcMain.handle("sidebar-terminal:close", (event, options = {}) =>
     sidebarTerminalManager.close(event, options));
 
+  ipcMain.handle("computer-use:execute", (event, options = {}) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+      throw new Error("电脑操控操作来源无效");
+    }
+    return computerUseManager.execute(options);
+  });
+
   ipcMain.handle("app-data:clear-storage", async () => {
     if (!serverController?.url) throw new Error("应用数据服务尚未启动");
     await session.defaultSession.clearStorageData({
@@ -2012,6 +2025,7 @@ if (!singleInstanceLockAcquired) {
 
   app.on("will-quit", () => {
     sidebarTerminalManager.disposeAll();
+    computerUseManager.dispose();
     if (!electronRuntimeCacheDir) return;
     void rm(electronRuntimeCacheDir, { recursive: true, force: true }).catch(() => undefined);
   });

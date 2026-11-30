@@ -210,6 +210,15 @@ export const toolActionTitleMap: ReadonlyArray<readonly [string, string]> = [
   ["调整终端：", "调整终端"],
   ["重启终端：", "重启终端"],
   ["关闭终端：", "关闭终端"],
+  ["获取屏幕信息", "屏幕信息"],
+  ["截取电脑屏幕", "屏幕截图"],
+  ["移动电脑鼠标", "鼠标移动"],
+  ["点击电脑屏幕", "鼠标点击"],
+  ["拖拽电脑鼠标", "鼠标拖拽"],
+  ["滚动电脑屏幕", "屏幕滚动"],
+  ["键盘输入文本", "键盘输入"],
+  ["发送电脑按键", "电脑按键"],
+  ["等待电脑画面", "操控等待"],
   ["列出文件", "列出文件"],
   ["预览电脑图片", "预览图片"],
   ["读取二进制文件", "读取二进制"],
@@ -367,6 +376,19 @@ function getTerminalResultTitle(firstLine: string) {
   return "";
 }
 
+function getComputerUseResultTitle(firstLine: string) {
+  if (firstLine.startsWith("已读取屏幕信息")) return "屏幕信息";
+  if (firstLine.startsWith("已截取显示器")) return "屏幕截图";
+  if (firstLine.startsWith("已移动鼠标")) return "鼠标移动";
+  if (firstLine.startsWith("已执行鼠标")) return "鼠标点击";
+  if (firstLine.startsWith("已拖拽鼠标")) return "鼠标拖拽";
+  if (firstLine.startsWith("已滚动屏幕")) return "屏幕滚动";
+  if (firstLine.startsWith("已输入 ")) return "键盘输入";
+  if (firstLine.startsWith("已发送按键：")) return "电脑按键";
+  if (firstLine.startsWith("已等待 ")) return "操控等待";
+  return "";
+}
+
 export function parseToolProgressContent(content: string): ChatToolProgressBlock | null {
   const lines = content
     .replace(/\r\n/g, "\n")
@@ -468,7 +490,10 @@ export function parseToolProgressContent(content: string): ChatToolProgressBlock
     };
   }
 
-  let title = getBrowserResultTitle(firstLine) || getTerminalResultTitle(firstLine);
+  let title =
+    getBrowserResultTitle(firstLine) ||
+    getTerminalResultTitle(firstLine) ||
+    getComputerUseResultTitle(firstLine);
   if (/^列出 \d+ 个条目。?$/.test(firstLine)) title = "列出文件";
   else if (/^找到 \d+ 条结果。?$/.test(firstLine)) title = "搜索结果";
   else if (firstLine.startsWith("已生成图片预览：")) title = "预览图片";

@@ -1407,15 +1407,28 @@ async function importSkillZip(dataFilePath, body) {
   }
 }
 
+const BUILT_IN_SKILL_DIRS = Object.freeze({
+  "builtin-skill-computer-use": "computer-use",
+});
+
+function resolveBuiltInSkillSlug(skill) {
+  const idSlug = BUILT_IN_SKILL_DIRS[String(skill?.id ?? "")];
+  if (idSlug) return idSlug;
+  const match = String(skill?.path ?? "").trim().match(/^builtin:([a-z0-9-]+)$/i);
+  return match ? match[1].toLowerCase() : "";
+}
+
 function normalizeSkillConfig(rawSkill) {
   const source = rawSkill && typeof rawSkill === "object" ? rawSkill : {};
+  const builtInSlug = resolveBuiltInSkillSlug(source);
   return {
     id: String(source.id ?? createServerId("skill")),
     name: String(source.name ?? "未命名技能"),
     description: String(source.description ?? ""),
     enabled: source.enabled !== false,
+    ...(source.builtIn === true || builtInSlug ? { builtIn: true } : {}),
     sourceType: source.sourceType === "zip" ? "zip" : "folder",
-    path: String(source.path ?? ""),
+    path: String(source.path ?? (builtInSlug ? `builtin:${builtInSlug}` : "")),
     entryFile: String(source.entryFile ?? "SKILL.md"),
     piNativeValid: source.piNativeValid !== false,
     piNativeError: String(source.piNativeError ?? ""),
@@ -1424,7 +1437,34 @@ function normalizeSkillConfig(rawSkill) {
   };
 }
 
+async function resolveBuiltInSkillEntryPath(dataFilePath, slug, entryFile = "SKILL.md") {
+  const normalizedEntry = String(entryFile || "SKILL.md");
+  if (dataFilePath) {
+    const overrideRoot = resolve(getSkillsDir(dataFilePath), `builtin-${slug}`);
+    const overrideEntry = resolve(overrideRoot, normalizedEntry);
+    const relativeOverride = relative(overrideRoot, overrideEntry);
+    if (relativeOverride && !relativeOverride.startsWith("..") && !isAbsolute(relativeOverride)) {
+      try {
+        return await realpath(overrideEntry);
+      } catch (error) {
+        if (error?.code !== "ENOENT") throw error;
+      }
+    }
+  }
+  const builtInRoot = await realpath(resolve(__dirname, "skills", slug));
+  const entryPath = await realpath(resolve(builtInRoot, normalizedEntry));
+  const relativeEntry = relative(builtInRoot, entryPath);
+  if (!relativeEntry || relativeEntry.startsWith("..") || isAbsolute(relativeEntry)) {
+    throw new Error("Skill 入口文件路径无效。");
+  }
+  return entryPath;
+}
+
 async function resolveImportedSkillEntry(dataFilePath, skill) {
+  const builtInSlug = resolveBuiltInSkillSlug(skill);
+  if (builtInSlug) {
+    return resolveBuiltInSkillEntryPath(dataFilePath, builtInSlug, skill.entryFile);
+  }
   const skillsRoot = await realpath(resolve(getSkillsDir(dataFilePath)));
   const rootPath = await realpath(resolve(skill.path));
   const relativeRoot = relative(skillsRoot, rootPath);
@@ -1499,17 +1539,23 @@ function buildSkillContextPrompt(skillContexts) {
   ].join("\n\n");
 }
 
-async function readSkillContexts(rawSkills) {
+async function readSkillContexts(rawSkills, dataFilePath = "") {
   const skills = Array.isArray(rawSkills) ? rawSkills.map(normalizeSkillConfig) : [];
   const contexts = [];
 
   for (const skill of skills.filter((item) => item.enabled)) {
     try {
-      const rootPath = resolve(skill.path);
-      const entryPath = resolve(rootPath, skill.entryFile || "SKILL.md");
-      const relativeEntry = relative(rootPath, entryPath);
-      if (relativeEntry.startsWith("..") || relativeEntry === ".." || relativeEntry === "") {
-        throw new Error("技能入口文件路径无效。");
+      const builtInSlug = resolveBuiltInSkillSlug(skill);
+      let entryPath;
+      if (builtInSlug) {
+        entryPath = await resolveBuiltInSkillEntryPath(dataFilePath, builtInSlug, skill.entryFile);
+      } else {
+        const rootPath = resolve(skill.path);
+        entryPath = resolve(rootPath, skill.entryFile || "SKILL.md");
+        const relativeEntry = relative(rootPath, entryPath);
+        if (relativeEntry.startsWith("..") || relativeEntry === ".." || relativeEntry === "") {
+          throw new Error("技能入口文件路径无效。");
+        }
       }
       const content = (await readFile(entryPath, "utf8")).slice(0, 24000);
       contexts.push({ ...skill, content });
@@ -1877,6 +1923,7 @@ function getProviderTarget(body) {
 
 async function updatePiSkillMetadata(dataFilePath, rawSkill) {
   const skill = normalizeSkillConfig(rawSkill);
+  const builtInSlug = resolveBuiltInSkillSlug(skill);
   const entryPath = await resolveImportedSkillEntry(dataFilePath, skill);
   const content = await readFile(entryPath, "utf8");
   let parsed;
@@ -1892,7 +1939,13 @@ async function updatePiSkillMetadata(dataFilePath, rawSkill) {
   const description = skill.description.trim();
   if (!description) throw new Error("Pi Skill 的 description 不能为空。");
   const updatedAt = new Date().toISOString();
-  await writeFile(entryPath, formatPiSkillDocument({
+  const targetEntryPath = builtInSlug
+    ? resolve(getSkillsDir(dataFilePath), `builtin-${builtInSlug}`, skill.entryFile || "SKILL.md")
+    : entryPath;
+  if (builtInSlug) {
+    await mkdir(dirname(targetEntryPath), { recursive: true });
+  }
+  await writeFile(targetEntryPath, formatPiSkillDocument({
     ...parsed.frontmatter,
     name,
     description,
@@ -1901,6 +1954,7 @@ async function updatePiSkillMetadata(dataFilePath, rawSkill) {
     ...skill,
     name,
     description,
+    ...(builtInSlug ? { builtIn: true, path: `builtin:${builtInSlug}` } : {}),
     piNativeValid: true,
     piNativeError: "",
     updatedAt,
@@ -3245,7 +3299,7 @@ async function handleApi(request, response, pathname, dataFilePath, piHost, temp
     }
 
     if (pathname === "/api/skills/context") {
-      const result = await readSkillContexts(body.skills ?? []);
+      const result = await readSkillContexts(body.skills ?? [], dataFilePath);
       sendJson(response, 200, result);
       return;
     }

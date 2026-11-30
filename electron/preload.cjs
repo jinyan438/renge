@@ -124,4 +124,5 @@ contextBridge.exposeInMainWorld("rengeDesktop", {
     ipcRenderer.on("sidebar-browser:open-tab", wrappedListener);
     return () => ipcRenderer.removeListener("sidebar-browser:open-tab", wrappedListener);
   },
+  computerUseExecute: (options) => ipcRenderer.invoke("computer-use:execute", options),
 });

@@ -6,6 +6,7 @@ export const LLM_CONTEXT_SOURCES = [
   "workspaceTools",
   "browserTools",
   "terminalTools",
+  "computerUseTools",
   "mcpTools",
 ] as const;
 export type LlmContextSource = (typeof LLM_CONTEXT_SOURCES)[number];
@@ -18,6 +19,7 @@ const ENABLED_CONTEXT: LlmContextModeSettings = {
   workspaceTools: true,
   browserTools: true,
   terminalTools: true,
+  computerUseTools: true,
   mcpTools: true,
 };
 
@@ -26,6 +28,7 @@ const DISABLED_CONTEXT: LlmContextModeSettings = {
   workspaceTools: false,
   browserTools: false,
   terminalTools: false,
+  computerUseTools: false,
   mcpTools: false,
 };
 

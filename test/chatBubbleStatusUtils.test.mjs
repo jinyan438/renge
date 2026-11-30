@@ -17,6 +17,11 @@ import {
 import { createChatStreamUpdateBatcher } from "../src/chatPerformanceUtils.ts";
 import { createPiStreamingTimeline } from "../src/piStreamingTimeline.ts";
 import { createLiveToolVisualizationStore } from "../src/liveToolVisualizationStore.ts";
+import {
+  formatComputerUseToolSummary,
+  getComputerUseToolTitle,
+  isComputerUseToolName,
+} from "../src/computerUseRuntime.ts";
 
 function loadTsxModule(fileName) {
   const source = readFileSync(new URL(`../src/${fileName}`, import.meta.url), "utf8");
@@ -344,11 +349,17 @@ test("completed and failed tools auto-collapse, including file mutations", () =>
       FileCode2: () => null,
       Terminal: () => null,
       FilePenLine: () => null,
+      Monitor: () => null,
       Wrench: () => null,
       CircleCheck: () => null,
       X: () => null,
       ChatStatusSpinner: () => null,
       ChevronDown: () => null,
+      isComputerUseToolName,
+      getComputerUseToolTitle,
+      formatComputerUseToolSummary,
+      getMcpImageContentItems: () => [],
+      getMcpImageDataUrl: () => "",
     },
   );
 
@@ -358,7 +369,7 @@ test("completed and failed tools auto-collapse, including file mutations", () =>
     assert.equal(details.length, 1);
     assert.equal(/\bopen=""/.test(details[0]), expanded, `${visualization.name}: ${visualization.status}`);
   };
-  for (const name of ["read", "write", "edit"]) {
+  for (const name of ["read", "write", "edit", "computer_click"]) {
     for (const status of ["running", "done", "error"]) {
       assertExpanded({ name, status }, status === "running");
     }

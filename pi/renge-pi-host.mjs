@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -35,6 +36,24 @@ import {
   shouldEnablePiTools,
   withPiDefaultToolChoice,
 } from "../src/piBridgeUtils.mjs";
+
+const __dirname = fileURLToPath(new URL(".", import.meta.url));
+const BUILT_IN_SKILLS_ROOT = resolve(__dirname, "..", "skills");
+
+function resolvePiSkillPath(skillPath, dataDir) {
+  const raw = String(skillPath ?? "").trim();
+  const builtInMatch = raw.match(/^builtin:([a-z0-9-]+)(?:[\\/](.+))?$/i);
+  if (builtInMatch) {
+    const slug = builtInMatch[1].toLowerCase();
+    const entry = builtInMatch[2] || "SKILL.md";
+    if (dataDir) {
+      const overridePath = resolve(dataDir, "skills", `builtin-${slug}`, entry);
+      if (existsSync(overridePath)) return overridePath;
+    }
+    return resolve(BUILT_IN_SKILLS_ROOT, slug, entry);
+  }
+  return resolve(raw);
+}
 
 const TOOL_RESULT_TIMEOUT_MS = 10 * 60 * 1000;
 // Match PiDeck's default model budget. Reasoning-heavy local models such as
@@ -583,7 +602,7 @@ export function createRengePiHost({
     ]);
     const compaction = normalizePiCompactionConfig(body?.piCompaction);
     const additionalSkillPaths = normalizePiSkillPaths(body?.piSkillPaths)
-      .map((skillPath) => resolve(skillPath));
+      .map((skillPath) => resolvePiSkillPath(skillPath, dataDir));
     const requestedToolsEnabled = body?.enableTools !== false;
     const mcpConfig = normalizePiMcpConfig(body?.mcpConfig ?? body?.mcpServers ?? {});
     const hasMcpServers = requestedToolsEnabled && Object.keys(mcpConfig.mcpServers).length > 0;

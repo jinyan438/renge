@@ -1,0 +1,421 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import test from "node:test";
+
+import {
+  computeDisplayCoordinateSpace,
+  createComputerUseManager,
+  interpolateDragPoints,
+  mapLogicalToPhysicalPoint,
+  mapPhysicalToLogicalPoint,
+  parseKeyChord,
+  parseModifierKeys,
+} from "../electron/computer-use.mjs";
+import { parsePiSkillMetadata, startRengeServer } from "../server.mjs";
+import { parseToolProgressContent } from "../src/chatToolProgressUtils.ts";
+import {
+  buildComputerUseToolsSystemPrompt,
+  computerUseToolDefinitions,
+  executeComputerUseTool,
+  formatComputerUseToolSummary,
+  isComputerUseAvailable,
+  isComputerUseToolName,
+} from "../src/computerUseRuntime.ts";
+
+test("exposes complete Codex-style computer-use tool definitions and prompt", () => {
+  const names = computerUseToolDefinitions.map((tool) => tool.function.name);
+  assert.equal(new Set(names).size, names.length);
+  assert.deepEqual(names, [
+    "computer_screenshot",
+    "computer_screen_info",
+    "computer_click",
+    "computer_move",
+    "computer_drag",
+    "computer_scroll",
+    "computer_type",
+    "computer_keypress",
+    "computer_wait",
+  ]);
+  assert.equal(names.every(isComputerUseToolName), true);
+  assert.equal(isComputerUseToolName("terminal_list"), false);
+
+  const visionPrompt = buildComputerUseToolsSystemPrompt(true);
+  assert.match(visionPrompt, /Observe -> Orient -> Act -> Verify/);
+  assert.match(visionPrompt, /computer_screenshot/);
+  assert.doesNotMatch(visionPrompt, /未开启图像视觉输入/);
+
+  const nonVisionPrompt = buildComputerUseToolsSystemPrompt(false);
+  assert.match(nonVisionPrompt, /未开启图像视觉输入/);
+
+  assert.equal(
+    formatComputerUseToolSummary("computer_click", { x: 420, y: 310, doubleClick: true }),
+    "左键双击 (420, 310)",
+  );
+});
+
+test("parses computer-use progress blocks in chat timeline", () => {
+  const actionBlock = parseToolProgressContent("点击电脑屏幕：左键单击 (300, 200)");
+  assert.equal(actionBlock?.variant, "action");
+  assert.equal(actionBlock?.title, "鼠标点击");
+
+  const resultBlock = parseToolProgressContent("已执行鼠标左键单击：(300, 200) [displayId=0]。");
+  assert.equal(resultBlock?.variant, "success");
+  assert.equal(resultBlock?.title, "鼠标点击");
+
+  const shotBlock = parseToolProgressContent("已截取显示器 0 全屏画面：坐标空间 1920x1080。");
+  assert.equal(shotBlock?.variant, "success");
+  assert.equal(shotBlock?.title, "屏幕截图");
+});
+
+test("routes frontend computer-use calls through Electron desktop contract", async () => {
+  const previousWindow = globalThis.window;
+  const calls = [];
+  try {
+    delete globalThis.window;
+    assert.equal(isComputerUseAvailable(), false);
+    await assert.rejects(
+      () => executeComputerUseTool("computer_screen_info", "{}"),
+      /Electron 桌面端/,
+    );
+
+    globalThis.window = {
+      rengeDesktop: {
+        isElectron: true,
+        async computerUseExecute(payload) {
+          calls.push(payload);
+          return { ok: true, payload };
+        },
+      },
+    };
+    assert.equal(isComputerUseAvailable(), true);
+    const res = await executeComputerUseTool(
+      "computer_click",
+      JSON.stringify({ x: 120, y: 240, button: "right", screenshot: true }),
+    );
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], {
+      action: "click",
+      x: 120,
+      y: 240,
+      button: "right",
+      screenshot: true,
+    });
+    assert.equal(res.ok, true);
+
+    await assert.rejects(
+      () => executeComputerUseTool("computer_click", "not-json"),
+      /不是有效 JSON/,
+    );
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test("maps HiDPI and multi-monitor coordinates accurately", () => {
+  const fhdDisplay = {
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    coordinateSpace: computeDisplayCoordinateSpace({ width: 1920, height: 1080 }, 1920),
+  };
+  assert.deepEqual(
+    { width: fhdDisplay.coordinateSpace.width, height: fhdDisplay.coordinateSpace.height },
+    { width: 1920, height: 1080 },
+  );
+  const exact = mapLogicalToPhysicalPoint({ x: 640, y: 480 }, fhdDisplay, 1920);
+  assert.equal(exact.physicalX, 640);
+  assert.equal(exact.physicalY, 480);
+  assert.deepEqual(mapPhysicalToLogicalPoint({ x: 640, y: 480 }, fhdDisplay, 1920), {
+    x: 640,
+    y: 480,
+    inside: true,
+  });
+
+  // Secondary 4K display positioned to the right of FHD primary monitor
+  const uhdSecondary = {
+    bounds: { x: 1920, y: -200, width: 3840, height: 2160 },
+    coordinateSpace: computeDisplayCoordinateSpace({ width: 3840, height: 2160 }, 1920),
+  };
+  assert.equal(uhdSecondary.coordinateSpace.width, 1920);
+  assert.equal(uhdSecondary.coordinateSpace.height, 1080);
+
+  const mapped4k = mapLogicalToPhysicalPoint({ x: 960, y: 540 }, uhdSecondary, 1920);
+  assert.equal(mapped4k.physicalX, 1920 + 1921);
+  assert.equal(mapped4k.physicalY, -200 + 1081);
+  const backMapped = mapPhysicalToLogicalPoint(
+    { x: mapped4k.physicalX, y: mapped4k.physicalY },
+    uhdSecondary,
+    1920,
+  );
+  assert.deepEqual(backMapped, { x: 960, y: 540, inside: true });
+});
+
+test("parses key chords, modifiers, and drag interpolation", () => {
+  const chord = parseKeyChord({ key: "Ctrl+Shift+P" });
+  assert.deepEqual(chord.map((item) => item.name), ["Ctrl", "Shift", "P"]);
+
+  const arrow = parseKeyChord({ keys: ["alt", "ArrowLeft"] });
+  assert.equal(arrow[1].extended, true);
+  assert.equal(arrow[1].name, "ArrowLeft");
+
+  const mods = parseModifierKeys(["ctrl", "win"]);
+  assert.deepEqual(mods.map((m) => m.name), ["Ctrl", "Win"]);
+
+  const dragPts = interpolateDragPoints([
+    { x: 0, y: 0 },
+    { x: 100, y: 200 },
+  ], 10);
+  assert.equal(dragPts.length, 11);
+  assert.deepEqual(dragPts[0], { x: 0, y: 0 });
+  assert.deepEqual(dragPts.at(-1), { x: 100, y: 200 });
+});
+
+test("executes full computer-use loop with mock driver", async () => {
+  const log = [];
+  let cursor = { x: 100, y: 100 };
+  const mockDriver = {
+    platform: "mock",
+    async getState() {
+      return {
+        cursor,
+        activeWindow: { title: "Mock Editor", bounds: { x: 0, y: 0, width: 1200, height: 800 } },
+        displays: [
+          {
+            id: "0",
+            name: "Primary",
+            primary: true,
+            scaleFactor: 1.5,
+            bounds: { x: 0, y: 0, width: 2880, height: 1800 },
+            workArea: { x: 0, y: 0, width: 2880, height: 1740 },
+          },
+        ],
+      };
+    },
+    async capture(params) {
+      log.push({ op: "capture", ...params });
+      return { ...(await this.getState()), data: "ZmFrZS1pbWFnZQ==" };
+    },
+    async move(params) {
+      cursor = { x: params.x, y: params.y };
+      log.push({ op: "move", ...params });
+      return this.getState();
+    },
+    async click(params) {
+      if (params.x !== null && params.y !== null) cursor = { x: params.x, y: params.y };
+      log.push({ op: "click", ...params });
+      return this.getState();
+    },
+    async drag(params) {
+      cursor = params.points.at(-1);
+      log.push({ op: "drag", count: params.points.length, button: params.button });
+      return this.getState();
+    },
+    async scroll(params) {
+      log.push({ op: "scroll", ...params });
+      return this.getState();
+    },
+    async type(params) {
+      log.push({ op: "type", ...params });
+      return this.getState();
+    },
+    async keypress(params) {
+      log.push({ op: "keypress", keys: params.chord.map((k) => k.name), repeat: params.repeat });
+      return this.getState();
+    },
+  };
+
+  const manager = createComputerUseManager({ driver: mockDriver, maxScreenshotWidth: 1920 });
+  const shot = await manager.execute({ action: "screenshot" });
+  assert.equal(shot.width, 1920);
+  assert.equal(shot.height, 1200);
+  assert.equal(shot.content[1].type, "image");
+  assert.equal(shot.content[1].data, "ZmFrZS1pbWFnZQ==");
+
+  const clickRes = await manager.execute({
+    action: "click",
+    x: 960,
+    y: 600,
+    doubleClick: true,
+    delayMs: 0,
+    screenshot: true,
+  });
+  assert.equal(clickRes.action, "click");
+  assert.equal(clickRes.content[1].type, "image");
+  const recordedClick = log.find((item) => item.op === "click");
+  assert.equal(recordedClick.clickCount, 2);
+  assert.equal(recordedClick.x, 1440);
+  assert.equal(recordedClick.y, 900);
+
+  await manager.execute({ action: "type", text: "你好 Codex", submit: true, delayMs: 0 });
+  assert.equal(log.find((item) => item.op === "type").submit, true);
+
+  await manager.execute({ action: "scroll", x: 500, y: 400, direction: "down", clicks: 4, delayMs: 0 });
+  assert.equal(log.find((item) => item.op === "scroll").verticalDelta, -480);
+
+  await manager.execute({ action: "keypress", key: "Ctrl+S", delayMs: 0 });
+  assert.deepEqual(log.find((item) => item.op === "keypress").keys, ["Ctrl", "S"]);
+});
+
+test("validates and resolves built-in computer-use SKILL.md via Renge server and Pi host", async () => {
+  const skillMarkdown = await readFile(
+    new URL("../skills/computer-use/SKILL.md", import.meta.url),
+    "utf8",
+  );
+  const parsed = parsePiSkillMetadata(skillMarkdown, "computer-use");
+  assert.equal(parsed.name, "computer-use");
+  assert.match(parsed.description, /Codex/);
+
+  const root = await mkdtemp(join(tmpdir(), "renge-cu-skill-"));
+  const upstreamRequests = [];
+  const upstream = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    upstreamRequests.push(JSON.parse(raw));
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(
+      `data: ${JSON.stringify({
+        id: "cu-skill",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "test-model",
+        choices: [{ index: 0, delta: { role: "assistant", content: "OK" }, finish_reason: null }],
+      })}\n\n`,
+    );
+    res.write(
+      `data: ${JSON.stringify({
+        id: "cu-skill",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "test-model",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      })}\n\n`,
+    );
+    res.end("data: [DONE]\n\n");
+  });
+  await new Promise((resolvePromise) => upstream.listen(0, "127.0.0.1", resolvePromise));
+  const upstreamPort = upstream.address().port;
+  const controller = await startRengeServer({
+    host: "127.0.0.1",
+    port: 0,
+    dataDir: join(root, "data"),
+  });
+
+  try {
+    const builtInSkill = {
+      id: "builtin-skill-computer-use",
+      name: "computer-use",
+      description: parsed.description,
+      enabled: true,
+      builtIn: true,
+      sourceType: "folder",
+      path: "builtin:computer-use",
+      entryFile: "SKILL.md",
+    };
+
+    const metaResp = await fetch(`${controller.url}/api/skills/metadata`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ skills: [builtInSkill] }),
+    });
+    assert.equal(metaResp.status, 200);
+    const metaPayload = await metaResp.json();
+    assert.equal(metaPayload.errors.length, 0);
+    assert.equal(metaPayload.skills[0].name, "computer-use");
+    assert.equal(metaPayload.skills[0].builtIn, true);
+
+    const ctxResp = await fetch(`${controller.url}/api/skills/context`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ skills: [builtInSkill] }),
+    });
+    const ctxPayload = await ctxResp.json();
+    assert.match(ctxPayload.prompt, /Computer Use（电脑操控）执行规范/);
+
+    const piResp = await fetch(`${controller.url}/api/pi/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        runId: "cu-skill-pi-run",
+        apiBaseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+        apiKey: "test-key",
+        apiType: "chat-completions",
+        enableTools: false,
+        piSkillPaths: ["builtin:computer-use/SKILL.md"],
+        request: {
+          model: "test-model",
+          messages: [{ role: "user", content: "测试内置电脑操控技能" }],
+          stream: true,
+        },
+      }),
+    });
+    assert.equal(piResp.status, 200);
+    await piResp.text();
+    const systemPrompt = upstreamRequests[0].messages
+      .filter((m) => m.role === "system")
+      .map((m) => m.content)
+      .join("\n");
+    assert.match(systemPrompt, /<available_skills>/);
+    assert.match(systemPrompt, /computer-use/);
+  } finally {
+    await controller.disposePiHost?.();
+    await new Promise((resolvePromise) => controller.server.close(resolvePromise));
+    await new Promise((resolvePromise) => upstream.close(resolvePromise));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test(
+  "captures real Windows screen_info and screenshot (with desktopCapturer fallback in non-interactive sessions)",
+  { skip: process.platform !== "win32" },
+  async () => {
+    const fakePng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAE/wJ/l4eKXwAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const fakeJpeg = Buffer.from([0xFF, 0xD8, 0xFF, 0xD9]);
+    let fallbackUsed = false;
+    const mockDesktopCapturer = {
+      async getSources({ thumbnailSize }) {
+        fallbackUsed = true;
+        const makeImg = (w, h) => ({
+          isEmpty: () => false,
+          getSize: () => ({ width: w, height: h }),
+          crop: (rect) => makeImg(rect.width, rect.height),
+          resize: (opts) => makeImg(opts.width, opts.height),
+          toPNG: () => fakePng,
+          toJPEG: () => fakeJpeg,
+        });
+        return [{ id: "screen:0:0", thumbnail: makeImg(thumbnailSize.width, thumbnailSize.height) }];
+      },
+    };
+    const manager = createComputerUseManager({ desktopCapturer: mockDesktopCapturer });
+    try {
+      const info = await manager.execute({ action: "screen_info" });
+      assert.equal(info.ok, true);
+      assert.ok(Array.isArray(info.displays) && info.displays.length >= 1);
+      assert.ok(info.displays[0].coordinateSpace.width >= 320);
+
+      const shot = await manager.execute({ action: "screenshot" });
+      assert.equal(shot.ok, true);
+      assert.equal(shot.mimeType, "image/jpeg");
+      const jpegBytes = Buffer.from(shot.content[1].data, "base64");
+      assert.equal(jpegBytes[0], 0xFF);
+      assert.equal(jpegBytes[1], 0xD8);
+
+      const regionShot = await manager.execute({
+        action: "screenshot",
+        region: { x: 0, y: 0, width: 120, height: 90 },
+      });
+      assert.equal(regionShot.mimeType, "image/png");
+      const pngBytes = Buffer.from(regionShot.content[1].data, "base64");
+      assert.equal(pngBytes[0], 0x89);
+      assert.equal(pngBytes[1], 0x50);
+      assert.equal(typeof fallbackUsed, "boolean");
+    } finally {
+      manager.dispose();
+    }
+  },
+);

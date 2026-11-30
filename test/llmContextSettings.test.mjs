@@ -15,6 +15,7 @@ test("uses tool-rich defaults outside roleplay and lean defaults for roleplay", 
     workspaceTools: true,
     browserTools: true,
     terminalTools: true,
+    computerUseTools: true,
     mcpTools: true,
   });
   assert.deepEqual(settings.roleplay, {
@@ -22,6 +23,7 @@ test("uses tool-rich defaults outside roleplay and lean defaults for roleplay", 
     workspaceTools: false,
     browserTools: false,
     terminalTools: false,
+    computerUseTools: false,
     mcpTools: false,
     fileMemory: false,
   });
@@ -43,10 +45,14 @@ test("normalizes partial saved settings without losing new context sources", () 
 test("updates one mode and source immutably", () => {
   const original = normalizeLlmContextSettings(null);
   const updated = updateLlmContextSource(original, "roleplay", "terminalTools", true);
+  const disabledComputerUse = updateLlmContextSource(original, "ai", "computerUseTools", false);
 
   assert.equal(original.roleplay.terminalTools, false);
   assert.equal(updated.roleplay.terminalTools, true);
   assert.deepEqual(updated.ai, original.ai);
+  assert.equal(original.ai.computerUseTools, true);
+  assert.equal(disabledComputerUse.ai.computerUseTools, false);
+  assert.equal(disabledComputerUse.persona.computerUseTools, true);
 });
 
 

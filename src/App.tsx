@@ -50,6 +50,7 @@ import {
   ListTree,
   Languages,
   MessageSquare,
+  Monitor,
   MoreHorizontal,
   Menu,
   MapPin,
@@ -518,6 +519,15 @@ import {
   setTerminalWorkspaceContext,
   terminalToolDefinitions,
 } from "./terminalSidebarRuntime";
+import {
+  buildComputerUseToolsSystemPrompt,
+  computerUseToolDefinitions,
+  executeComputerUseTool,
+  formatComputerUseToolSummary,
+  getComputerUseToolTitle,
+  isComputerUseAvailable,
+  isComputerUseToolName,
+} from "./computerUseRuntime";
 import { buildPiNativeToolsSystemPromptText } from "./piNativeToolsPrompt";
 import {
   BROWSER_COMMENT_MIME_TYPE,
@@ -1098,6 +1108,7 @@ type SkillProfile = {
   name: string;
   description: string;
   enabled: boolean;
+  builtIn?: boolean;
   sourceType: "folder" | "zip";
   path: string;
   entryFile: string;
@@ -1106,6 +1117,28 @@ type SkillProfile = {
   importedAt: string;
   updatedAt: string;
 };
+
+const BUILT_IN_SKILL_IDS = {
+  computerUse: "builtin-skill-computer-use",
+} as const;
+
+const BUILT_IN_SKILLS: SkillProfile[] = [
+  {
+    id: BUILT_IN_SKILL_IDS.computerUse,
+    name: "computer-use",
+    description:
+      "像 Codex 一样通过屏幕截图感知、鼠标点击/移动/拖拽/滚动和键盘输入操控本机桌面应用与系统界面。当任务需要直接操作桌面软件、系统窗口、原生控件或验证真实屏幕画面时启用此技能。",
+    enabled: true,
+    builtIn: true,
+    sourceType: "folder",
+    path: "builtin:computer-use",
+    entryFile: "SKILL.md",
+    piNativeValid: true,
+    piNativeError: "",
+    importedAt: "2026-11-30T00:00:00.000Z",
+    updatedAt: "2026-11-30T00:00:00.000Z",
+  },
+];
 
 type ChatToolDefinition = {
   type: "function";
@@ -1476,6 +1509,7 @@ type RengeDesktopApi = {
   onSidebarBrowserOpenTab?(
     listener: (request: { sourceWebContentsId: number; url: string }) => void,
   ): () => void;
+  computerUseExecute?(options: Record<string, unknown>): Promise<unknown>;
 };
 
 type RengeAndroidApi = {
@@ -1811,6 +1845,9 @@ const LLM_CONTEXT_SOURCE_META: Record<
   },
   terminalTools: {
     label: "终端工具",
+  },
+  computerUseTools: {
+    label: "电脑操控",
   },
   mcpTools: {
     label: "MCP 工具",
@@ -2260,31 +2297,67 @@ function getMcpServerSummary(server: McpServerConfig) {
 
 function normalizeSkillProfile(rawSkill: Partial<SkillProfile> & Record<string, unknown>): SkillProfile {
   const timestamp = new Date().toISOString();
+  const id = typeof rawSkill.id === "string" ? rawSkill.id : crypto.randomUUID();
+  const builtInTemplate = BUILT_IN_SKILLS.find((item) => item.id === id);
   return {
-    id: typeof rawSkill.id === "string" ? rawSkill.id : crypto.randomUUID(),
+    id,
     name: typeof rawSkill.name === "string" && rawSkill.name.trim()
       ? rawSkill.name
-      : "未命名技能",
-    description: typeof rawSkill.description === "string" ? rawSkill.description : "",
+      : builtInTemplate?.name ?? "未命名技能",
+    description: typeof rawSkill.description === "string" && rawSkill.description.trim()
+      ? rawSkill.description
+      : builtInTemplate?.description ?? "",
     enabled: rawSkill.enabled !== false,
+    ...(rawSkill.builtIn === true || builtInTemplate ? { builtIn: true } : {}),
     sourceType: rawSkill.sourceType === "zip" ? "zip" : "folder",
-    path: typeof rawSkill.path === "string" ? rawSkill.path : "",
+    path: typeof rawSkill.path === "string" && rawSkill.path.trim()
+      ? rawSkill.path
+      : builtInTemplate?.path ?? "",
     entryFile: typeof rawSkill.entryFile === "string" && rawSkill.entryFile.trim()
       ? rawSkill.entryFile
       : "SKILL.md",
-    piNativeValid: rawSkill.piNativeValid !== false,
-    piNativeError: typeof rawSkill.piNativeError === "string" ? rawSkill.piNativeError : "",
-    importedAt: typeof rawSkill.importedAt === "string" ? rawSkill.importedAt : timestamp,
-    updatedAt: typeof rawSkill.updatedAt === "string" ? rawSkill.updatedAt : timestamp,
+    piNativeValid: builtInTemplate ? true : rawSkill.piNativeValid !== false,
+    piNativeError: builtInTemplate ? "" : typeof rawSkill.piNativeError === "string" ? rawSkill.piNativeError : "",
+    importedAt: typeof rawSkill.importedAt === "string"
+      ? rawSkill.importedAt
+      : builtInTemplate?.importedAt ?? timestamp,
+    updatedAt: typeof rawSkill.updatedAt === "string"
+      ? rawSkill.updatedAt
+      : builtInTemplate?.updatedAt ?? timestamp,
   };
+}
+
+function mergeBuiltInSkills(skillList: SkillProfile[]) {
+  const builtInIds = new Set<string>(BUILT_IN_SKILLS.map((skill) => skill.id));
+  const normalized = skillList.map((skill) =>
+    builtInIds.has(skill.id) ? normalizeSkillProfile(skill) : skill,
+  );
+  const existingIds = new Set(normalized.map((skill) => skill.id));
+  return [
+    ...BUILT_IN_SKILLS.filter((skill) => !existingIds.has(skill.id)).map((skill) => ({ ...skill })),
+    ...normalized,
+  ];
+}
+
+function getEnabledSkillsForContext(
+  allSkills: SkillProfile[],
+  contextSettings: LlmContextModeSettings,
+) {
+  if (!contextSettings.skills) return [];
+  const computerUseReady = contextSettings.computerUseTools && isComputerUseAvailable();
+  return allSkills.filter(
+    (skill) =>
+      skill.enabled &&
+      (skill.id !== BUILT_IN_SKILL_IDS.computerUse || computerUseReady),
+  );
 }
 
 function loadSkills() {
   try {
     const rawValue = localStorage.getItem(SKILLS_STORAGE_KEY);
-    if (!rawValue) return [];
+    if (!rawValue) return mergeBuiltInSkills([]);
     const parsedValue = JSON.parse(rawValue) as unknown;
-    return Array.isArray(parsedValue)
+    const loaded = Array.isArray(parsedValue)
       ? parsedValue.map((skill) =>
           normalizeSkillProfile(
             skill && typeof skill === "object" && !Array.isArray(skill)
@@ -2293,8 +2366,9 @@ function loadSkills() {
           ),
         )
       : [];
+    return mergeBuiltInSkills(loaded);
   } catch {
-    return [];
+    return mergeBuiltInSkills([]);
   }
 }
 
@@ -10430,6 +10504,24 @@ function formatToolActionMessage(
       return `重启终端：${stringArg(args, "id")}`;
     case "terminal_close":
       return `关闭终端：${stringArg(args, "id")}`;
+    case "computer_screen_info":
+      return "获取屏幕信息。";
+    case "computer_screenshot":
+      return `截取电脑屏幕：${formatComputerUseToolSummary(toolCall.function.name, args)}`;
+    case "computer_move":
+      return `移动电脑鼠标：${formatComputerUseToolSummary(toolCall.function.name, args)}`;
+    case "computer_click":
+      return `点击电脑屏幕：${formatComputerUseToolSummary(toolCall.function.name, args)}`;
+    case "computer_drag":
+      return `拖拽电脑鼠标：${formatComputerUseToolSummary(toolCall.function.name, args)}`;
+    case "computer_scroll":
+      return `滚动电脑屏幕：${formatComputerUseToolSummary(toolCall.function.name, args)}`;
+    case "computer_type":
+      return `键盘输入文本：${formatComputerUseToolSummary(toolCall.function.name, args)}`;
+    case "computer_keypress":
+      return `发送电脑按键：${formatComputerUseToolSummary(toolCall.function.name, args)}`;
+    case "computer_wait":
+      return `等待电脑画面：${formatComputerUseToolSummary(toolCall.function.name, args)}`;
     case "local_list_files":
       return `列出文件：\n${formatWorkspacePathReference(handle, path)}${args.recursive === false ? "\n仅当前目录" : "\n递归扫描"}`;
     case "local_read_file":
@@ -10799,6 +10891,35 @@ function formatToolResultMessage(toolCall: ChatToolCall, result: unknown) {
       return `已重启终端：${String(result.title ?? result.id ?? args.id ?? "")}`;
     case "terminal_close":
       return `已关闭终端：${String(result.id ?? args.id ?? "")}`;
+    case "computer_screen_info": {
+      const displays = Array.isArray(result.displays) ? result.displays.length : 0;
+      const cursor = isObjectRecord(result.cursor)
+        ? `(${String(result.cursor.x ?? 0)}, ${String(result.cursor.y ?? 0)})`
+        : "";
+      return [
+        `已读取屏幕信息：共 ${displays} 台显示器`,
+        cursor ? `当前鼠标：${cursor}` : "",
+        isObjectRecord(result.activeWindow) && result.activeWindow.title
+          ? `前台窗口：${String(result.activeWindow.title)}`
+          : "",
+      ].filter(Boolean).join("\n");
+    }
+    case "computer_screenshot":
+    case "computer_move":
+    case "computer_click":
+    case "computer_drag":
+    case "computer_scroll":
+    case "computer_type":
+    case "computer_keypress":
+    case "computer_wait": {
+      const textItems = getMcpTextContentItems(result);
+      if (textItems.length > 0) {
+        return textItems.map((item) => String(item.text ?? "")).filter(Boolean).join("\n");
+      }
+      return typeof result.summary === "string" && result.summary
+        ? result.summary
+        : `电脑操控完成：${getComputerUseToolTitle(toolCall.function.name)}`;
+    }
     case "local_read_file": {
       const content = typeof result.content === "string" ? result.content : "";
       return `已读取文件：${String(result.path ?? path)}${content ? `（${content.length} 字符）` : ""}`;
@@ -11029,7 +11150,9 @@ function getToolResultVisionMessage(toolCall: ChatToolCall, result: unknown): Ch
     content: [
       {
         type: "text",
-        text: `这是 MCP 工具「${toolCall.function.name}」返回的图片结果。请直接根据图片继续完成用户任务；不要因为工具结果是图片而报告没有可显示内容。`,
+        text: isComputerUseToolName(toolCall.function.name)
+          ? `这是电脑操控工具「${toolCall.function.name}」返回的屏幕截图。请直接根据截图中的像素坐标与界面状态继续完成任务。`
+          : `这是 MCP 工具「${toolCall.function.name}」返回的图片结果。请直接根据图片继续完成用户任务；不要因为工具结果是图片而报告没有可显示内容。`,
       },
       ...imageParts,
     ],
@@ -16452,11 +16575,13 @@ export function App() {
           )
         : loadMcpServers();
       let nextSkills = Array.isArray(persistentData?.skills)
-        ? persistentData.skills.map((skill) =>
-            normalizeSkillProfile(skill as Partial<SkillProfile> & Record<string, unknown>),
+        ? mergeBuiltInSkills(
+            persistentData.skills.map((skill) =>
+              normalizeSkillProfile(skill as Partial<SkillProfile> & Record<string, unknown>),
+            ),
           )
         : loadSkills();
-      if (nextSkills.length > 0) {
+      if (nextSkills.some((skill) => !skill.builtIn)) {
         try {
           const skillMetadataResponse = await fetch("/api/skills/metadata", {
             method: "POST",
@@ -16468,8 +16593,10 @@ export function App() {
             errors?: Array<{ name?: string; error?: string }>;
           };
           if (skillMetadataResponse.ok && Array.isArray(skillMetadataPayload.skills)) {
-            nextSkills = skillMetadataPayload.skills.map((skill) =>
-              normalizeSkillProfile(skill as Partial<SkillProfile> & Record<string, unknown>),
+            nextSkills = mergeBuiltInSkills(
+              skillMetadataPayload.skills.map((skill) =>
+                normalizeSkillProfile(skill as Partial<SkillProfile> & Record<string, unknown>),
+              ),
             );
           }
           if (skillMetadataPayload.errors?.length) {
@@ -17193,12 +17320,8 @@ export function App() {
     [activeSkillId, skills],
   );
   const enabledSkills = useMemo(
-    () => skills.filter((skill) => skill.enabled),
-    [skills],
-  );
-  const enabledPiSkillPaths = useMemo(
-    () => enabledSkills.map((skill) => `${skill.path}/${skill.entryFile}`),
-    [enabledSkills],
+    () => getEnabledSkillsForContext(skills, llmContextSettings[chatMode]),
+    [chatMode, llmContextSettings, skills],
   );
   const activeSystemPrompt = useMemo(
     () =>
@@ -23380,15 +23503,17 @@ export function App() {
   };
 
   const deleteSkill = () => {
-    if (!activeSkill) return;
+    if (!activeSkill || activeSkill.builtIn) return;
     const remainingSkills = skills.filter((skill) => skill.id !== activeSkill.id);
     setSkills(remainingSkills);
     setActiveSkillId(remainingSkills[0]?.id ?? "");
     setSkillStatus({ status: "idle", message: "技能已从设置中移除，已导入文件会保留在数据目录。" });
   };
 
-  const loadEnabledSkillPrompt = async () => {
-    const requestSkills = skills.filter((skill) => skill.enabled);
+  const loadEnabledSkillPrompt = async (
+    contextSettings: LlmContextModeSettings = activeLlmContextSettings,
+  ) => {
+    const requestSkills = getEnabledSkillsForContext(skills, contextSettings);
     if (requestSkills.length === 0) return "";
 
     try {
@@ -25412,6 +25537,8 @@ export function App() {
       result = await executeTerminalTool(toolName, rawArguments, signal, {
         workspaceKey: session?.workspaceKey ?? "default", ...(session?.workspacePath ? { cwd: session.workspacePath } : {}),
       }, activeChatSessionIdRef.current === requestSessionId);
+    } else if (isComputerUseToolName(toolName)) {
+      result = await executeComputerUseTool(toolName, rawArguments, signal);
     } else if (toolName === "chat_update_heartbeat") {
       result = await executeHeartbeatTool(rawArguments, requestSessionId);
     } else if (toolName === PRESENT_FILES_TOOL) {
@@ -25647,12 +25774,16 @@ export function App() {
     const terminalTools = contextSettings.terminalTools && isTerminalSidebarAvailable()
       ? terminalToolDefinitions
       : [];
+    const computerUseTools = contextSettings.computerUseTools && isComputerUseAvailable()
+      ? computerUseToolDefinitions
+      : [];
     return [
       ...(chatChoiceToolsEnabled ? chatChoiceToolDefinitions : []),
       ...(contextSettings.workspaceTools && fileBrowserSource ? [presentFilesToolDefinition] : []),
       ...localTools,
       ...browserTools,
       ...terminalTools,
+      ...computerUseTools,
       ...externalTools,
       ...(includeHeartbeatTools ? heartbeatToolDefinitions : []),
       ...(includeMultiAgentControlTools ? multiAgentControlToolDefinitions : []),
@@ -25873,6 +26004,9 @@ export function App() {
         : "",
       activeLlmContextSettings.terminalTools && isTerminalSidebarAvailable()
         ? buildTerminalToolsSystemPrompt()
+        : "",
+      activeLlmContextSettings.computerUseTools && isComputerUseAvailable()
+        ? buildComputerUseToolsSystemPrompt(sendImageAttachmentsToProvider)
         : "",
       activeLlmContextSettings.mcpTools ? buildMcpToolsSystemPrompt(meterMcpTools) : "",
       availableTools.some((tool) => isChatChoiceToolName(tool.function.name))
@@ -26153,29 +26287,37 @@ export function App() {
       ["write", "edit", "write_file", "apply_patch"].includes(normalizedName) ||
       normalizedName.includes("write_file") ||
       normalizedName.includes("edit_file");
+    const isComputerUse = isComputerUseToolName(normalizedName);
     const unexecutedArguments = meta.phase === "arguments" && meta.status !== "done";
     const statusLabel = meta.status === "running"
       ? meta.phase === "arguments" ? "生成参数" : "执行中"
       : meta.status === "error" ? unexecutedArguments ? "未执行" : "失败" : "完成";
-    const title = isRead
-      ? "读取文件"
-      : isShell
-        ? normalizedName === "shell_status" ? "查询命令" : normalizedName === "shell_stop" ? "停止命令" : "运行命令"
-        : isMutation
-          ? normalizedName.includes("write")
-            ? unexecutedArguments
-              ? meta.status === "running" ? "准备写入" : "写入未执行"
-              : "写入文件"
-            : "修改文件"
-          : meta.name;
-    const Icon = isRead ? FileCode2 : isShell ? Terminal : isMutation ? FilePenLine : Wrench;
+    const title = isComputerUse
+      ? getComputerUseToolTitle(normalizedName)
+      : isRead
+        ? "读取文件"
+        : isShell
+          ? normalizedName === "shell_status" ? "查询命令" : normalizedName === "shell_stop" ? "停止命令" : "运行命令"
+          : isMutation
+            ? normalizedName.includes("write")
+              ? unexecutedArguments
+                ? meta.status === "running" ? "准备写入" : "写入未执行"
+                : "写入文件"
+              : "修改文件"
+            : meta.name;
+    const Icon = isComputerUse ? Monitor : isRead ? FileCode2 : isShell ? Terminal : isMutation ? FilePenLine : Wrench;
+    const summaryText = isComputerUse
+      ? formatComputerUseToolSummary(normalizedName, args)
+      : path || command || meta.name;
     const result = isObjectRecord(meta.result) ? meta.result : {};
     const resultDetails = isObjectRecord(result.details) ? result.details : result;
     const description = meta.status === "error"
       ? unexecutedArguments ? "操作尚未执行" : "执行遇到问题"
-      : isMutation
-        ? unexecutedArguments ? "正在生成文件内容" : "文件变更"
-        : isShell ? "执行脚本与命令" : isRead ? "读取文件内容" : "工具执行记录";
+      : isComputerUse
+        ? "桌面屏幕与键鼠操控"
+        : isMutation
+          ? unexecutedArguments ? "正在生成文件内容" : "文件变更"
+          : isShell ? "执行脚本与命令" : isRead ? "读取文件内容" : "工具执行记录";
     return (
       <ChatDeferredDetails
         className={`pi-tool-visualization ${meta.status} ${isMutation ? "mutation" : ""} ${isShell ? "shell" : ""}`}
@@ -26187,8 +26329,8 @@ export function App() {
           <span className="chat-tool-heading">
             <span className="chat-tool-heading-line">
               <strong>{title}</strong>
-              <span className="pi-tool-visualization-summary" title={path || command || meta.name}>
-                {(path || command || meta.name).slice(0, 240)}
+              <span className="pi-tool-visualization-summary" title={summaryText}>
+                {summaryText.slice(0, 240)}
               </span>
             </span>
             <span className="chat-tool-description">{description}</span>
@@ -26204,6 +26346,11 @@ export function App() {
         {() => {
           const resultText = toolVisualizationResultText(meta.result);
           const diff = isMutation ? toolVisualizationDiff(meta) : "";
+          const screenshotImages = isComputerUse
+            ? getMcpImageContentItems(meta.result)
+                .map((item) => getMcpImageDataUrl(item))
+                .filter(Boolean)
+            : [];
           return (
         <div className="pi-tool-visualization-body">
           {path && !diff && <div className="pi-tool-visualization-path"><FileCode2 size={13} /> <code>{path}</code></div>}
@@ -26225,6 +26372,16 @@ export function App() {
           ) : resultText && meta.status !== "error" ? (
             <ChatToolOutputPreview text={resultText} mode="result" onCopy={copyChatCodeBlock} />
           ) : null}
+          {screenshotImages.map((src, index) => (
+            <img
+              key={`${key}-cu-shot-${index}`}
+              className="computer-use-screenshot-preview"
+              src={src}
+              alt="屏幕截图"
+              loading="lazy"
+              style={{ maxWidth: "100%", borderRadius: 8, marginTop: 8, display: "block" }}
+            />
+          ))}
         </div>
           );
         }}
@@ -27774,9 +27931,10 @@ export function App() {
         .filter(Boolean)
         .join("\n\n");
       const skillSystemPrompt = requestContextSettings.skills && isImageGenerationRequest
-        ? await loadEnabledSkillPrompt()
+        ? await loadEnabledSkillPrompt(requestContextSettings)
         : "";
-      const requestPiSkillPaths = requestContextSettings.skills ? enabledPiSkillPaths : [];
+      const requestPiSkillPaths = getEnabledSkillsForContext(skills, requestContextSettings)
+        .map((skill) => `${skill.path}/${skill.entryFile}`);
       throwIfChatAborted(abortSignal);
       const userProfileSystemPrompt =
         requestSender.kind === "user" &&
@@ -27944,6 +28102,9 @@ export function App() {
           : "",
         requestContextSettings.terminalTools && isTerminalSidebarAvailable()
           ? buildTerminalToolsSystemPrompt()
+          : "",
+        requestContextSettings.computerUseTools && isComputerUseAvailable()
+          ? buildComputerUseToolsSystemPrompt(sendImageAttachmentsToProvider)
           : "",
       ].filter(Boolean).join("\n\n");
       const mcpToolsSystemPrompt = requestContextSettings.mcpTools
@@ -28164,7 +28325,7 @@ export function App() {
               type: "function",
               function: { name: visualization.name, arguments: "{}" },
             };
-            const action = getMcpToolInfo(requestMcpTools, visualization.name) || visualization.name.startsWith("local_")
+            const action = getMcpToolInfo(requestMcpTools, visualization.name) || visualization.name.startsWith("local_") || isComputerUseToolName(visualization.name)
               ? formatToolActionMessage(toolCall, localWorkspaceHandle, requestMcpTools, delegationRoster)
               : formatPiNativeToolAction({ ...event, toolCallId, arguments: {} });
             appendAssistantTimelineMessage(
@@ -31431,9 +31592,10 @@ export function App() {
         .filter(Boolean)
         .join("\n\n");
       const skillSystemPrompt = activeLlmContextSettings.skills && isImageGenerationRequest
-        ? await loadEnabledSkillPrompt()
+        ? await loadEnabledSkillPrompt(activeLlmContextSettings)
         : "";
-      const requestPiSkillPaths = activeLlmContextSettings.skills ? enabledPiSkillPaths : [];
+      const requestPiSkillPaths = getEnabledSkillsForContext(skills, activeLlmContextSettings)
+        .map((skill) => `${skill.path}/${skill.entryFile}`);
       throwIfChatAborted(abortSignal);
       const userProfileSystemPrompt =
         currentChatSender.kind === "user" &&
@@ -31534,6 +31696,9 @@ export function App() {
           : "",
         activeLlmContextSettings.terminalTools && isTerminalSidebarAvailable()
           ? buildTerminalToolsSystemPrompt()
+          : "",
+        activeLlmContextSettings.computerUseTools && isComputerUseAvailable()
+          ? buildComputerUseToolsSystemPrompt(sendImageAttachmentsToProvider)
           : "",
       ].filter(Boolean).join("\n\n");
       const mcpToolsSystemPrompt = activeLlmContextSettings.mcpTools
@@ -31724,7 +31889,7 @@ export function App() {
               type: "function",
               function: { name: visualization.name, arguments: "{}" },
             };
-            const action = getMcpToolInfo(requestMcpTools, visualization.name) || visualization.name.startsWith("local_")
+            const action = getMcpToolInfo(requestMcpTools, visualization.name) || visualization.name.startsWith("local_") || isComputerUseToolName(visualization.name)
               ? formatToolActionMessage(toolCall, localWorkspaceHandle, requestMcpTools)
               : formatPiNativeToolAction({ ...event, toolCallId, arguments: {} });
             appendAssistantTimelineMessage(commitChatMessages, action, [], "", undefined, visualization);
@@ -39094,7 +39259,10 @@ export function App() {
                         className="prompt-item-main"
                         onClick={() => setActiveSkillId(skill.id)}
                       >
-                        <strong>{skill.name || "未命名技能"}</strong>
+                        <strong>
+                          {skill.builtIn ? "内置 · " : ""}
+                          {skill.name || "未命名技能"}
+                        </strong>
                         <span>{getSkillSummary(skill)}</span>
                       </button>
                     </div>
@@ -39118,8 +39286,8 @@ export function App() {
                     <button
                       type="button"
                       className="icon-button danger"
-                      title="移除技能"
-                      disabled={!activeSkill}
+                      title={activeSkill?.builtIn ? "内置技能不能移除，可取消勾选禁用" : "移除技能"}
+                      disabled={!activeSkill || activeSkill.builtIn}
                       onClick={deleteSkill}
                     >
                       <Trash2 size={16} />
@@ -39197,7 +39365,7 @@ export function App() {
                       </label>
 
                       <div className="skill-meta-row">
-                        <span>{activeSkill.sourceType === "zip" ? "ZIP 导入" : "文件夹导入"}</span>
+                        <span>{activeSkill.builtIn ? "内置技能" : activeSkill.sourceType === "zip" ? "ZIP 导入" : "文件夹导入"}</span>
                         <span>{activeSkill.piNativeValid
                           ? activeSkill.enabled ? "已启用" : "已禁用"
                           : "待转换为 Pi 原生"}</span>
@@ -39782,22 +39950,33 @@ export function App() {
                 {skills.length === 0 ? (
                   <p>请先在设置的“Skills”中导入。</p>
                 ) : (
-                  skills.map((skill) => (
-                    <label
-                      key={skill.id}
-                      title={!skill.piNativeValid ? "请先在设置中转换为 Pi 原生格式" : undefined}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={skill.enabled}
-                        disabled={!skill.piNativeValid}
-                        onChange={(event) =>
-                          updateSkill(skill.id, { enabled: event.target.checked })
+                  skills.map((skill) => {
+                    const computerUseSkillBlocked =
+                      skill.id === BUILT_IN_SKILL_IDS.computerUse &&
+                      !activeLlmContextSettings.computerUseTools;
+                    return (
+                      <label
+                        key={skill.id}
+                        title={
+                          !skill.piNativeValid
+                            ? "请先在设置中转换为 Pi 原生格式"
+                            : computerUseSkillBlocked
+                              ? "已在会话工具中关闭电脑操控"
+                              : undefined
                         }
-                      />
-                      <span>{skill.name || "未命名 Skill"}</span>
-                    </label>
-                  ))
+                      >
+                        <input
+                          type="checkbox"
+                          checked={skill.enabled && !computerUseSkillBlocked}
+                          disabled={!skill.piNativeValid || computerUseSkillBlocked}
+                          onChange={(event) =>
+                            updateSkill(skill.id, { enabled: event.target.checked })
+                          }
+                        />
+                        <span>{skill.name || "未命名 Skill"}</span>
+                      </label>
+                    );
+                  })
                 )}
               </div>
             </details>
