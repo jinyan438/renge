@@ -103,12 +103,6 @@ export const POCKET_EMOTION_EVENT_LABELS = {
 
 export type PocketEmotionEventKind = keyof typeof POCKET_EMOTION_EVENT_LABELS;
 
-export const POCKET_EMOTION_EVENT_GROUPS: ReadonlyArray<{ title: string; kinds: readonly PocketEmotionEventKind[] }> = [
-  { title: "升温亲昵", kinds: ["praise", "hug", "miss", "tease", "worry", "comfort", "proud"] },
-  { title: "日常作息", kinds: ["eat", "rest", "goodnight", "late_night"] },
-  { title: "波动试探", kinds: ["ignore", "cold", "thunder", "horror", "night_walk", "scare"] },
-];
-
 export type PocketEmotionEvent = {
   at: string;
   kind: PocketEmotionEventKind;
@@ -211,47 +205,6 @@ export const POCKET_HORMONE_HALF_LIFE: PocketHormones = {
   thyroid: 480,
 };
 
-// 17-kind stimulus matrix mapped directly onto the 9 Pocket Phone hormones.
-export const POCKET_EVENT_HORMONE_DELTAS: Record<PocketEmotionEventKind, Partial<PocketHormones>> = {
-  praise: { dopamine: 24, oxytocin: 14, serotonin: 8, cortisol: -8, sexHormones: 4 },
-  hug: { oxytocin: 24, endorphins: 14, gaba: 12, sexHormones: 8, cortisol: -14 },
-  miss: { oxytocin: 22, dopamine: 12, norepinephrine: 6 },
-  tease: { dopamine: 14, norepinephrine: 16, endorphins: 8, serotonin: 4 },
-  worry: { oxytocin: 16, serotonin: 10, gaba: 8, cortisol: -10 },
-  comfort: { oxytocin: 24, endorphins: 14, serotonin: 12, gaba: 16, cortisol: -20, norepinephrine: -12 },
-  proud: { dopamine: 28, serotonin: 12, sexHormones: 12, oxytocin: 8, thyroid: 8 },
-  eat: { endorphins: 14, serotonin: 10, gaba: 8, cortisol: -6, thyroid: 6 },
-  rest: { gaba: 18, serotonin: 8, cortisol: -16, norepinephrine: -12, thyroid: 4 },
-  goodnight: { oxytocin: 16, gaba: 20, serotonin: 8, cortisol: -12, norepinephrine: -16, thyroid: -10 },
-  late_night: { cortisol: 14, gaba: -12, thyroid: -14, serotonin: -6, endorphins: -8 },
-  ignore: { cortisol: 22, oxytocin: -10, serotonin: -10, gaba: -10 },
-  cold: { cortisol: 30, norepinephrine: 12, oxytocin: -14, serotonin: -12, gaba: -14 },
-  thunder: { norepinephrine: 24, cortisol: 12, gaba: -14 },
-  horror: { norepinephrine: 28, cortisol: 16, gaba: -16 },
-  night_walk: { norepinephrine: 18, cortisol: 10, gaba: -10 },
-  scare: { norepinephrine: 42, cortisol: 20, gaba: -22, serotonin: -8, endorphins: -6 },
-};
-
-const STIMULUS_MONOLOGUES: Record<PocketEmotionEventKind, string> = {
-  praise: "突然被这么夸一句，嘴角有点压不住了。",
-  hug: "靠得这么近，心一下子就软下来了。",
-  miss: "听到这句想念，心里忽然有点发烫。",
-  tease: "又故意逗我，真是拿他没办法。",
-  worry: "被人惦记着的感觉，其实挺让人安心的。",
-  comfort: "紧绷的那口气总算慢慢松下来了。",
-  proud: "被肯定的这一刻，整个人都亮起来了。",
-  eat: "吃饱喝足，连带着心情也跟着踏实了不少。",
-  rest: "稍微歇了一会儿，精神缓过来了。",
-  goodnight: "道过晚安了，眼皮也开始有点沉。",
-  late_night: "这么晚还没睡，脑袋有点发木。",
-  ignore: "半天没动静……心里难免有点空落落的。",
-  cold: "这副冷冰冰的态度，真让人心里发堵。",
-  thunder: "外面雷声那么响，手心都跟着攥紧了。",
-  horror: "明明知道是假的，后背还是有点发凉。",
-  night_walk: "周围静悄悄的，总忍不住往身后看。",
-  scare: "吓我一跳！心跳到现在还没平复下来。",
-};
-
 export const POCKET_BODY_REST: PocketEmotionBody = {
   stamina: 68,
   sleepiness: 32,
@@ -276,7 +229,6 @@ const FEAR_KINDS: Partial<Record<PocketEmotionEventKind, string>> = {
 const FEAR_HALF_MIN = 90;
 const FEAR_SHOW = 20;
 const HABIT_WIN_MIN = 30;
-const EVENT_SCALE = 0.62;
 const MAX_EVENTS = 40;
 const MAX_CURVE = 48;
 const CYCLE_LEN = 28;
@@ -698,103 +650,6 @@ export function applyPocketEmotionEvent(
     relation,
     ...(fear ? { fear } : {}),
     events: [...state.events, event].slice(-MAX_EVENTS),
-    updatedAt: nowIso,
-  };
-}
-
-export function applyHormoneEventDelta(
-  hormones: PocketHormones,
-  kind: PocketEmotionEventKind,
-  intensity: number,
-  personality: PocketEmotionPersonality,
-  habit = 1.0,
-): PocketHormones {
-  const next = { ...hormones };
-  const deltas = POCKET_EVENT_HORMONE_DELTAS[kind];
-  for (const [rawKey, dv] of Object.entries(deltas)) {
-    if (typeof dv !== "number" || dv === 0) continue;
-    const key = rawKey as keyof PocketHormones;
-    let gain = 1.0;
-    if (key === "cortisol" || key === "norepinephrine" || (key === "gaba" && dv < 0)) {
-      gain = 0.65 + personality.sensitivity * 0.85;
-    } else if (key === "oxytocin" || key === "dopamine" || key === "serotonin" || key === "endorphins") {
-      gain = 0.7 + personality.warmth * 0.7;
-    } else if (key === "sexHormones" || key === "thyroid") {
-      gain = 0.75 + personality.openness * 0.55;
-    }
-    const cur = next[key];
-    let d = dv * clamp(intensity, 0.1, 2.0) * gain * EVENT_SCALE * habit;
-    // Soft saturation: slows down near 0 or 100
-    d *= d > 0 ? (100 - cur) / ((100 - cur) + 22) : cur / (cur + 22);
-    next[key] = round1(clamp(cur + d, 0, 100));
-  }
-  return next;
-}
-
-export function triggerPocketEmotionStimulus(
-  current: { monologue?: string; hormones?: PocketHormones; emotion?: PocketEmotionState; updatedAt?: string } | undefined,
-  kind: PocketEmotionEventKind,
-  options: {
-    intensity?: number;
-    why?: string;
-    nowIso?: string;
-    profile?: PocketEmotionProfile;
-    personalityText?: string;
-  } = {},
-): { monologue: string; hormones: PocketHormones; previousHormones?: PocketHormones; emotion: PocketEmotionState; updatedAt: string } {
-  const nowIso = options.nowIso && Number.isFinite(Date.parse(options.nowIso)) ? options.nowIso : new Date().toISOString();
-  const intensity = clamp(options.intensity ?? 1.0, 0.1, 2.0);
-  const { personality, sleepTime } = effectivePocketPersonality(options.profile, options.personalityText);
-
-  const prevMs = current?.updatedAt ? Date.parse(current.updatedAt) : NaN;
-  const nowMs = Date.parse(nowIso);
-  const elapsedMins = Number.isFinite(prevMs) && Number.isFinite(nowMs) ? Math.max(0, (nowMs - prevMs) / 60000) : 0;
-
-  const baseHormones = current?.hormones
-    ? computeDecayedHormoneHint(current.hormones, elapsedMins, personality.resilience)
-    : { ...POCKET_HORMONE_REST };
-  const baseEmotion = current?.emotion
-    ? decayEmotionState(current.emotion, nowIso, sleepTime)
-    : createDefaultEmotionState(nowIso, sleepTime);
-
-  const habit = habituationFactor(baseEmotion.events, kind, Number.isFinite(nowMs) ? nowMs : Date.now());
-  const hormones = applyHormoneEventDelta(baseHormones, kind, intensity, personality, habit);
-  const afterEvent = applyPocketEmotionEvent(
-    baseEmotion,
-    kind,
-    intensity,
-    options.why || POCKET_EMOTION_EVENT_LABELS[kind],
-    nowIso,
-    options.profile,
-    options.personalityText,
-  );
-  const snapshot = computePocketEmotionSnapshot(hormones, afterEvent, options.profile, nowIso, options.personalityText, nowIso);
-  const point: PocketEmotionCurvePoint = {
-    at: nowIso,
-    valence: snapshot.valence,
-    arousal: snapshot.arousal,
-    inner: snapshot.inner,
-    outer: snapshot.outer,
-  };
-  const curve = [...afterEvent.curve];
-  if (curve.length && curve[curve.length - 1].at === nowIso) curve[curve.length - 1] = point;
-  else curve.push(point);
-
-  return {
-    monologue: current?.monologue?.trim() || STIMULUS_MONOLOGUES[kind],
-    hormones,
-    ...(current?.hormones ? { previousHormones: current.hormones } : {}),
-    emotion: {
-      body: snapshot.body,
-      relation: snapshot.relation,
-      ...(snapshot.fear ? { fear: snapshot.fear } : {}),
-      events: afterEvent.events.slice(-MAX_EVENTS),
-      curve: curve.slice(-MAX_CURVE),
-      lastInner: snapshot.inner,
-      lastValence: snapshot.valence,
-      lastAt: nowIso,
-      updatedAt: nowIso,
-    },
     updatedAt: nowIso,
   };
 }

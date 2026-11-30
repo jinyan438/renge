@@ -15,7 +15,6 @@ import {
   normalizePocketEmotionProfile,
   normalizePocketEmotionState,
   POCKET_HORMONE_REST,
-  triggerPocketEmotionStimulus,
   zodiacFromMonthDay,
 } from "../src/pocketEmotionEngine.ts";
 import { emptyPocketState, makePocketContact, normalizePocketState } from "../src/pocketPhoneState.ts";
@@ -99,22 +98,6 @@ test("9-hormone emotion synthesis computes 3D coordinates, layered labels, stubb
   assert.equal(metabolized.hormones.norepinephrine, 92);
   assert.ok(metabolized.effectiveHormones.norepinephrine < 40);
   assert.match(formatPocketEmotionPromptContext(metabolized), /生理代谢参考/);
-});
-
-test("interactive 9-hormone stimulus applies soft saturation, habituation, previousHormones, and curve points", () => {
-  const t0 = "2026-10-08T20:00:00Z";
-  const s1 = triggerPocketEmotionStimulus(undefined, "praise", { intensity: 1.0, nowIso: t0 });
-  assert.ok(s1.hormones.dopamine > POCKET_HORMONE_REST.dopamine);
-  assert.ok(s1.hormones.cortisol < POCKET_HORMONE_REST.cortisol);
-  assert.equal(s1.previousHormones, undefined);
-  assert.equal(s1.emotion.curve.length, 1);
-
-  const s2 = triggerPocketEmotionStimulus(s1, "praise", { intensity: 1.0, nowIso: "2026-10-08T20:05:00Z" });
-  assert.deepEqual(s2.previousHormones, s1.hormones);
-  const gain1 = s1.hormones.dopamine - POCKET_HORMONE_REST.dopamine;
-  const gain2 = s2.hormones.dopamine - s1.hormones.dopamine;
-  assert.ok(gain2 > 0 && gain2 < gain1);
-  assert.equal(s2.emotion.curve.length, 2);
 });
 
 test("habituation, fear decay, physiological cycle, and curve recording behave deterministically", () => {

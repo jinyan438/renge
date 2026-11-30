@@ -19,7 +19,7 @@ import { normalizeRedState, redStorageKey, type RedActor } from "./pocketXiaohon
 import { redContextConversation } from "./pocketXiaohongshuContext";
 import { addRedWechatFriend, syncRedWechatNicknames } from "./pocketXiaohongshuFriend";
 import { applyPocketInnerTurns, PocketWechatFormatError, type PocketInnerEntry, type PocketInnerState } from "./pocketPhoneInner";
-import { computePocketEmotionSnapshot, finalizePocketEmotionTurn, normalizePocketEmotionProfile, triggerPocketEmotionStimulus, type PocketEmotionProfile } from "./pocketEmotionEngine";
+import { computePocketEmotionSnapshot, finalizePocketEmotionTurn, normalizePocketEmotionProfile, type PocketEmotionProfile } from "./pocketEmotionEngine";
 import { PocketPhoneInner } from "./PocketInnerDialog";
 import { PocketWechatWallet, type PocketWalletPage } from "./PocketWechatWallet";
 import { PocketWechatAttachDialog, PocketWechatMessage } from "./PocketWechatAttachments";
@@ -645,38 +645,6 @@ export function PocketPhone(props: PocketPhoneProps) {
             person={innerPerson}
             dialogRef={innerRef}
             nowIso={state.wechatClock ? pocketWechatNow(state.wechatClock) : undefined}
-            onStimulus={!("syncedOwnerId" in innerPerson && innerPerson.syncedOwnerId) ? (kind, intensity) => {
-              const nowIso = stateRef.current.wechatClock ? pocketWechatNow(stateRef.current.wechatClock) : new Date().toISOString();
-              updateState(previous => {
-                const applyTo = <T extends PocketGroupMember>(target: T): T => target.id !== innerPerson.id ? target : {
-                  ...target,
-                  innerState: triggerPocketEmotionStimulus(target.innerState, kind, {
-                    intensity,
-                    nowIso,
-                    profile: target.emotionProfile,
-                    personalityText: target.personality,
-                  }),
-                };
-                return {
-                  ...previous,
-                  contacts: previous.contacts.map(applyTo),
-                  groups: previous.groups.map(group => ({ ...group, members: group.members.map(applyTo) })),
-                };
-              });
-            } : undefined}
-            onResetEmotion={innerPerson.innerState?.emotion ? () => {
-              updateState(previous => {
-                const clearOn = <T extends PocketGroupMember>(target: T): T => target.id !== innerPerson.id || !target.innerState ? target : {
-                  ...target,
-                  innerState: (({ emotion: _emotion, ...rest }) => rest)(target.innerState),
-                };
-                return {
-                  ...previous,
-                  contacts: previous.contacts.map(clearOn),
-                  groups: previous.groups.map(group => ({ ...group, members: group.members.map(clearOn) })),
-                };
-              });
-            } : undefined}
             onUpdateProfile={!("syncedOwnerId" in innerPerson && innerPerson.syncedOwnerId) ? profile => {
               const normalized = normalizePocketEmotionProfile(profile);
               updateState(previous => ({

@@ -449,20 +449,6 @@
 .pocket-emotion-influences li { margin-top: 2px; overflow-wrap: anywhere; }
 .pocket-emotion-events { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .pocket-emotion-events span { padding: 2px 7px; border-radius: 999px; background: #f4eaee; color: #876371; font-size: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pocket-emotion-interact { display: flex; flex-direction: column; gap: 11px; }
-.pocket-interact-bar { display: flex; flex-direction: column; gap: 6px; }
-.pocket-interact-intensity { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
-.pocket-interact-intensity button { padding: 5px 4px; border-radius: 9px; background: #f5ecea; color: #846a72; font-size: 10.5px; font-weight: 600; white-space: nowrap; }
-.pocket-interact-intensity button.is-active { background: #ebcfd8; color: #6e3b4c; }
-.pocket-interact-deltas { display: flex; flex-wrap: wrap; gap: 5px; }
-.pocket-interact-deltas span { padding: 2px 7px; border-radius: 999px; font-size: 10px; font-variant-numeric: tabular-nums; background: #f7f0f1; }
-.pocket-interact-deltas span.is-up { color: #b96879; background: #fbecef; }
-.pocket-interact-deltas span.is-down { color: #5f8c7b; background: #ebf4f0; }
-.pocket-interact-group h5 { margin: 0 0 6px; font-size: 10.5px; font-weight: 600; color: #8d707a; }
-.pocket-interact-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 6px; }
-.pocket-interact-grid button { padding: 7px 4px; border: 1px solid #eadbe0; border-radius: 10px; background: #fffdfd; color: #5c434b; font-size: 11px; font-weight: 500; transition: transform .1s ease, background .15s ease; }
-.pocket-interact-grid button:hover { background: #fbf0f3; }
-.pocket-interact-grid button:active { transform: scale(.96); }
 .pocket-emotion-profile { display: flex; flex-direction: column; gap: 11px; }
 .pocket-zodiac-note { padding: 5px 9px; border-radius: 9px; background: #f7eff2; color: #835f6d; font-size: 10.5px; }
 .pocket-emotion-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: #6e555d; min-width: 0; }

@@ -1,5 +1,5 @@
 import { useState, type CSSProperties, type RefObject } from "react";
-import { Activity, Heart, RotateCcw, SlidersHorizontal, Sparkles, X, Zap } from "lucide-react";
+import { Activity, Heart, RotateCcw, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { POCKET_HORMONES } from "./pocketPhoneInner";
 import { pocketDisplayName, safePocketAvatar, type PocketGroupMember } from "./pocketPhoneState";
 import {
@@ -7,12 +7,10 @@ import {
   effectivePocketPersonality,
   inferTraitsFromPersonalityText,
   POCKET_EMOTION_AXES,
-  POCKET_EMOTION_EVENT_GROUPS,
   POCKET_EMOTION_EVENT_LABELS,
   POCKET_HORMONE_REST,
   POCKET_ZODIACS,
   type PocketEmotionCurvePoint,
-  type PocketEmotionEventKind,
   type PocketEmotionProfile,
   type PocketProactiveLevel,
   type PocketZodiac,
@@ -65,21 +63,16 @@ export function PocketPhoneInner({
   person,
   dialogRef,
   nowIso,
-  onStimulus,
-  onResetEmotion,
   onUpdateProfile,
   onClose,
 }: {
   person: PocketGroupMember;
   dialogRef: RefObject<HTMLDivElement | null>;
   nowIso?: string;
-  onStimulus?: (kind: PocketEmotionEventKind, intensity: number) => void;
-  onResetEmotion?: () => void;
   onUpdateProfile?: (profile: PocketEmotionProfile | undefined) => void;
   onClose: () => void;
 }) {
-  const [view, setView] = useState<"state" | "interact" | "profile">("state");
-  const [intensity, setIntensity] = useState<number>(1.0);
+  const [view, setView] = useState<"state" | "profile">("state");
   const state = person.innerState;
   const snapshot = computePocketEmotionSnapshot(
     state?.hormones || POCKET_HORMONE_REST,
@@ -91,7 +84,6 @@ export function PocketPhoneInner({
   );
   const effective = effectivePocketPersonality(person.emotionProfile, person.personality);
   const inferred = inferTraitsFromPersonalityText(person.personality);
-  const hasTools = Boolean(onStimulus || onUpdateProfile);
 
   const patchProfile = (patch: Partial<PocketEmotionProfile>) => {
     if (!onUpdateProfile) return;
@@ -100,13 +92,6 @@ export function PocketPhoneInner({
       ...patch,
     });
   };
-
-  const topDeltas = state?.previousHormones
-    ? POCKET_HORMONES.map(item => ({
-      name: item.name,
-      delta: Math.round((state.hormones[item.key] - state.previousHormones![item.key]) * 10) / 10,
-    })).filter(item => Math.abs(item.delta) >= 0.5).sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).slice(0, 3)
-    : [];
 
   return <div className="pocket-inner-backdrop" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="pocket-inner-dialog" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="pocket-inner-title">
@@ -125,73 +110,19 @@ export function PocketPhoneInner({
         <button type="button" aria-label="关闭内心独白" onClick={onClose}><X size={17} /></button>
       </header>
 
-      {hasTools && (
+      {onUpdateProfile && (
         <div className="pocket-inner-tabs" role="tablist" aria-label="心绪面板">
           <button type="button" role="tab" aria-selected={view === "state"} className={view === "state" ? "is-active" : ""} onClick={() => setView("state")}>
             <Sparkles size={12} />此刻
           </button>
-          {onStimulus && (
-            <button type="button" role="tab" aria-selected={view === "interact"} className={view === "interact" ? "is-active" : ""} onClick={() => setView("interact")}>
-              <Zap size={12} />互动
-            </button>
-          )}
-          {onUpdateProfile && (
-            <button type="button" role="tab" aria-selected={view === "profile"} className={view === "profile" ? "is-active" : ""} onClick={() => setView("profile")}>
-              <SlidersHorizontal size={12} />底色
-            </button>
-          )}
+          <button type="button" role="tab" aria-selected={view === "profile"} className={view === "profile" ? "is-active" : ""} onClick={() => setView("profile")}>
+            <SlidersHorizontal size={12} />底色
+          </button>
         </div>
       )}
 
       <div className="pocket-inner-scroll">
-        {view === "interact" && onStimulus ? (
-          <section className="pocket-emotion-interact">
-            <div className="pocket-interact-bar">
-              <div className="pocket-interact-intensity">
-                {([
-                  { value: 0.6, label: "轻 0.6×" },
-                  { value: 1.0, label: "常 1.0×" },
-                  { value: 1.5, label: "强 1.5×" },
-                ] as const).map(opt => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    className={intensity === opt.value ? "is-active" : ""}
-                    onClick={() => setIntensity(opt.value)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-              {topDeltas.length > 0 && (
-                <div className="pocket-interact-deltas">
-                  {topDeltas.map(item => (
-                    <span key={item.name} className={item.delta > 0 ? "is-up" : "is-down"}>
-                      {item.name} {item.delta > 0 ? "+" : ""}{item.delta}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-            {POCKET_EMOTION_EVENT_GROUPS.map(group => (
-              <div key={group.title} className="pocket-interact-group">
-                <h5>{group.title}</h5>
-                <div className="pocket-interact-grid">
-                  {group.kinds.map(kind => (
-                    <button key={kind} type="button" onClick={() => onStimulus(kind, intensity)}>
-                      {POCKET_EMOTION_EVENT_LABELS[kind]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
-            {onResetEmotion && (
-              <button type="button" className="pocket-emotion-reset" onClick={onResetEmotion}>
-                <RotateCcw size={12} />平复事件与惊惧记录
-              </button>
-            )}
-          </section>
-        ) : view === "profile" && onUpdateProfile ? (
+        {view === "profile" && onUpdateProfile ? (
           <section className="pocket-emotion-profile">
             <div className="pocket-emotion-row">
               <label htmlFor="pocket-emotion-zodiac">星座</label>
