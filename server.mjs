@@ -31,6 +31,7 @@ import {
   callPiMcpTool,
   discoverPiMcpTools,
 } from "./pi/pi-mcp-adapter-bridge.mjs";
+import { createComputerUseManager } from "./electron/computer-use.mjs";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const distDir = resolve(__dirname, "dist");
@@ -53,6 +54,7 @@ const MAX_JSON_REQUEST_BODY_BYTES = 256 * 1024 * 1024;
 const MAX_APP_DATA_REQUEST_BYTES = 512 * 1024 * 1024;
 const MAX_PC_READ_FILE_BYTES = 32 * 1024 * 1024;
 const tavernModuleProxyCache = new Map();
+let serverComputerUseManager = null;
 
 function readWindowsInternetSetting(valueName) {
   if (process.platform !== "win32") return "";
@@ -3304,6 +3306,22 @@ async function handleApi(request, response, pathname, dataFilePath, piHost, temp
       return;
     }
 
+    if (pathname === "/api/computer-use") {
+      const remoteAddr = String(request.socket?.remoteAddress ?? "").trim();
+      const isLoopback =
+        remoteAddr === "127.0.0.1" ||
+        remoteAddr === "::1" ||
+        remoteAddr === "::ffff:127.0.0.1";
+      if (!isLoopback && process.env.RENGE_COMPUTER_USE_REMOTE !== "1") {
+        sendJson(response, 403, { error: "电脑操控接口仅允许本机回环地址调用" });
+        return;
+      }
+      serverComputerUseManager ??= createComputerUseManager();
+      const result = await serverComputerUseManager.execute(body);
+      sendJson(response, 200, result);
+      return;
+    }
+
     if (pathname === "/api/mcp/tools") {
       const result = await listMcpTools(body.servers ?? body.mcpServers ?? body);
       sendJson(response, 200, result);
@@ -3986,6 +4004,8 @@ export function startRengeServer(options = {}) {
   const disposePiHost = () => piHostDisposal ??= Promise.resolve().then(() => piHost.dispose());
   server.once("close", () => {
     if (dataStoreRetained) releaseAppDataStore(dataFilePath);
+    serverComputerUseManager?.dispose();
+    serverComputerUseManager = null;
     void disposePiHost().catch(() => undefined);
     void directImageDispatcher.close();
   });

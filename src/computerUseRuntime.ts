@@ -18,6 +18,33 @@ const COMPUTER_USE_TOOL_MAP: Readonly<Record<string, { action: string; title: st
 
 const COMPUTER_USE_TOOL_NAMES = new Set(Object.keys(COMPUTER_USE_TOOL_MAP));
 
+function isLocalDesktopBrowserHost() {
+  if (typeof window === "undefined") return false;
+  const win = window as Window & {
+    rengeAndroid?: { isAndroid?: boolean };
+    RengeAndroidNative?: unknown;
+  };
+  if (win.rengeAndroid?.isAndroid || win.RengeAndroidNative) return false;
+  if (window.navigator?.webdriver === true) return false;
+  const host = String(window.location?.hostname ?? "").trim().toLowerCase();
+  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+}
+
+const localHttpComputerUseApi: ComputerUseDesktopApi = {
+  async computerUseExecute(options) {
+    const response = await fetch("/api/computer-use", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options),
+    });
+    const payload = (await response.json().catch(() => ({}))) as { error?: string };
+    if (!response.ok) {
+      throw new Error(payload.error || `电脑操控调用失败：${response.status}`);
+    }
+    return payload;
+  },
+};
+
 export function getComputerUseApi(): ComputerUseDesktopApi | null {
   if (typeof window === "undefined") return null;
   const desktop = window.rengeDesktop as (Partial<ComputerUseDesktopApi> & {
@@ -25,6 +52,9 @@ export function getComputerUseApi(): ComputerUseDesktopApi | null {
   }) | undefined;
   if (desktop?.isElectron && typeof desktop.computerUseExecute === "function") {
     return desktop as ComputerUseDesktopApi;
+  }
+  if (isLocalDesktopBrowserHost()) {
+    return localHttpComputerUseApi;
   }
   return null;
 }

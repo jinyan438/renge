@@ -249,18 +249,87 @@ export function mapPhysicalToLogicalPoint(physicalPoint, display, maxWidth = DEF
   return { x, y, inside };
 }
 
-export function interpolateDragPoints(waypoints, totalSteps = 18) {
+function minimumJerk(tau) {
+  const t = Math.max(0, Math.min(1, tau));
+  return t * t * t * (10 - 15 * t + 6 * t * t);
+}
+
+export function generateHumanMousePath(startPoint, endPoint, options = {}) {
+  const x0 = Math.round(Number(startPoint?.x ?? 0));
+  const y0 = Math.round(Number(startPoint?.y ?? 0));
+  const x1 = Math.round(Number(endPoint?.x ?? 0));
+  const y1 = Math.round(Number(endPoint?.y ?? 0));
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const distance = Math.hypot(dx, dy);
+
+  if (distance < 2) {
+    return {
+      points: [{ x: x1, y: y1 }],
+      durationMs: 16,
+      distance,
+    };
+  }
+
+  // Fitts's Law inspired human movement duration (approx. 220ms short -> 820ms cross-screen).
+  const fittsDuration = Math.round(Math.min(820, Math.max(220, 175 + Math.sqrt(distance) * 14.5)));
+  const durationMs = options.durationMs !== undefined && options.durationMs !== null
+    ? clampInteger(options.durationMs, 40, 4_000, fittsDuration)
+    : fittsDuration;
+  const steps = Math.min(120, Math.max(18, Math.round(durationMs / 8)));
+
+  // Natural wrist-pivot arc perpendicular to movement vector.
+  const nx = -dy / distance;
+  const ny = dx / distance;
+  const curvature = typeof options.curvature === "number" && Number.isFinite(options.curvature)
+    ? options.curvature
+    : 0.075;
+  const sign = options.seed !== undefined
+    ? (Number(options.seed) % 2 === 0 ? 1 : -1)
+    : ((Math.abs(x0 + y1) % 2) === 0 ? 1 : -1);
+  const arcOffset = Math.min(85, distance * curvature) * sign;
+
+  const c1x = x0 + dx * 0.28 + nx * arcOffset * 0.95;
+  const c1y = y0 + dy * 0.28 + ny * arcOffset * 0.95;
+  const c2x = x0 + dx * 0.74 + nx * arcOffset * 0.4;
+  const c2y = y0 + dy * 0.74 + ny * arcOffset * 0.4;
+
+  const points = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const u = minimumJerk(i / steps);
+    const om = 1 - u;
+    const bx = om * om * om * x0
+      + 3 * om * om * u * c1x
+      + 3 * om * u * u * c2x
+      + u * u * u * x1;
+    const by = om * om * om * y0
+      + 3 * om * om * u * c1y
+      + 3 * om * u * u * c2y
+      + u * u * u * y1;
+    points.push({ x: Math.round(bx), y: Math.round(by) });
+  }
+  points[0] = { x: x0, y: y0 };
+  points[points.length - 1] = { x: x1, y: y1 };
+
+  return {
+    points,
+    durationMs,
+    distance,
+  };
+}
+
+export function interpolateDragPoints(waypoints, totalSteps = 28) {
   if (!Array.isArray(waypoints) || waypoints.length < 2) {
     throw new Error("拖拽操作至少需要起点和终点两个坐标");
   }
   const points = [{ x: Math.round(waypoints[0].x), y: Math.round(waypoints[0].y) }];
   const segments = waypoints.length - 1;
-  const stepsPerSegment = Math.max(2, Math.ceil(totalSteps / segments));
+  const stepsPerSegment = Math.max(4, Math.ceil(totalSteps / segments));
   for (let seg = 0; seg < segments; seg += 1) {
     const start = waypoints[seg];
     const end = waypoints[seg + 1];
     for (let step = 1; step <= stepsPerSegment; step += 1) {
-      const t = step / stepsPerSegment;
+      const t = minimumJerk(step / stepsPerSegment);
       points.push({
         x: Math.round(start.x + (end.x - start.x) * t),
         y: Math.round(start.y + (end.y - start.y) * t),
@@ -310,6 +379,7 @@ export function createWindowsComputerUseDriver() {
         "-NoLogo",
         "-NoProfile",
         "-NonInteractive",
+        "-STA",
         "-ExecutionPolicy",
         "Bypass",
         "-File",
@@ -380,6 +450,7 @@ export function createWindowsComputerUseDriver() {
   return {
     platform: "win32",
     getState: () => callWorker("state"),
+    hideCursor: () => callWorker("hide_cursor"),
     capture: (params) => callWorker("capture", params, 25_000),
     move: (params) => callWorker("move", params),
     click: (params) => callWorker("click", params),
@@ -819,6 +890,16 @@ export function createComputerUseManager({
         }
         case "screenshot":
           return captureScreenshot(rawRequest);
+        case "hide_cursor": {
+          const rawPost = backend.hideCursor ? await backend.hideCursor() : await backend.getState();
+          const postState = decorateState(rawPost);
+          return {
+            ok: true,
+            action: "hide_cursor",
+            cursor: postState.cursor,
+            overlayVisible: Boolean(rawPost?.overlayVisible),
+          };
+        }
         case "move": {
           const state = decorateState(await backend.getState());
           const display = resolveDisplay(state.displays, rawRequest.displayId);
@@ -828,7 +909,17 @@ export function createComputerUseManager({
             display,
             maxScreenshotWidth,
           );
-          const rawPost = await backend.move({ x: mapped.physicalX, y: mapped.physicalY });
+          const trajectory = generateHumanMousePath(
+            { x: state.cursor.physicalX, y: state.cursor.physicalY },
+            { x: mapped.physicalX, y: mapped.physicalY },
+            { durationMs: rawRequest.durationMs },
+          );
+          const rawPost = await backend.move({
+            x: mapped.physicalX,
+            y: mapped.physicalY,
+            points: trajectory.points,
+            durationMs: trajectory.durationMs,
+          });
           return finalizeActionResult(
             "move",
             `已移动鼠标至 (${mapped.x}, ${mapped.y}) [displayId=${display.id}]。`,
@@ -846,6 +937,13 @@ export function createComputerUseManager({
           const mapped = hasPoint
             ? mapLogicalToPhysicalPoint({ x: rawRequest.x, y: rawRequest.y }, display, maxScreenshotWidth)
             : null;
+          const trajectory = mapped
+            ? generateHumanMousePath(
+                { x: state.cursor.physicalX, y: state.cursor.physicalY },
+                { x: mapped.physicalX, y: mapped.physicalY },
+                { durationMs: rawRequest.moveDurationMs },
+              )
+            : null;
           const button = ["left", "right", "middle"].includes(String(rawRequest.button ?? "left"))
             ? String(rawRequest.button ?? "left")
             : "left";
@@ -855,11 +953,14 @@ export function createComputerUseManager({
             3,
             1,
           );
-          const holdMs = clampInteger(rawRequest.holdMs, 15, MAX_HOLD_MS, 25);
+          const holdMs = clampInteger(rawRequest.holdMs, 35, MAX_HOLD_MS, 50);
           const modifiers = parseModifierKeys(rawRequest.modifiers);
           const rawPost = await backend.click({
             x: mapped ? mapped.physicalX : null,
             y: mapped ? mapped.physicalY : null,
+            ...(trajectory
+              ? { points: trajectory.points, durationMs: trajectory.durationMs }
+              : {}),
             button,
             clickCount,
             holdMs,
@@ -890,18 +991,41 @@ export function createComputerUseManager({
           const mappedWaypoints = rawWaypoints.map((pt) =>
             mapLogicalToPhysicalPoint(pt, display, maxScreenshotWidth),
           );
+          const firstPhysical = {
+            x: mappedWaypoints[0].physicalX,
+            y: mappedWaypoints[0].physicalY,
+          };
+          const approach = generateHumanMousePath(
+            { x: state.cursor.physicalX, y: state.cursor.physicalY },
+            firstPhysical,
+          );
+          const dragDistance = mappedWaypoints.reduce((sum, pt, idx) => {
+            if (idx === 0) return 0;
+            const prev = mappedWaypoints[idx - 1];
+            return sum + Math.hypot(pt.physicalX - prev.physicalX, pt.physicalY - prev.physicalY);
+          }, 0);
+          const defaultDragDuration = Math.round(
+            Math.min(1100, Math.max(300, 220 + Math.sqrt(dragDistance) * 15)),
+          );
+          const durationMs = clampInteger(rawRequest.durationMs, 80, 5_000, defaultDragDuration);
           const physicalPoints = interpolateDragPoints(
             mappedWaypoints.map((pt) => ({ x: pt.physicalX, y: pt.physicalY })),
-            clampInteger(rawRequest.steps, 4, 60, 18),
+            clampInteger(rawRequest.steps, 12, 120, Math.max(24, Math.round(durationMs / 8))),
           );
-          const durationMs = clampInteger(rawRequest.durationMs, 40, 5_000, 220);
           const stepDelayMs = Math.max(5, Math.round(durationMs / Math.max(1, physicalPoints.length - 1)));
           const button = ["left", "right", "middle"].includes(String(rawRequest.button ?? "left"))
             ? String(rawRequest.button ?? "left")
             : "left";
           const modifiers = parseModifierKeys(rawRequest.modifiers);
           const rawPost = await backend.drag({
+            ...(approach.distance >= 3
+              ? {
+                  approachPoints: approach.points,
+                  approachDurationMs: approach.durationMs,
+                }
+              : {}),
             points: physicalPoints,
+            durationMs,
             button,
             stepDelayMs,
             modifiers,
@@ -924,6 +1048,12 @@ export function createComputerUseManager({
             && rawRequest.y !== undefined && rawRequest.y !== null;
           const mapped = hasPoint
             ? mapLogicalToPhysicalPoint({ x: rawRequest.x, y: rawRequest.y }, display, maxScreenshotWidth)
+            : null;
+          const trajectory = mapped
+            ? generateHumanMousePath(
+                { x: state.cursor.physicalX, y: state.cursor.physicalY },
+                { x: mapped.physicalX, y: mapped.physicalY },
+              )
             : null;
           const direction = String(rawRequest.direction ?? "").trim().toLowerCase();
           const clicks = clampInteger(rawRequest.clicks ?? rawRequest.amount, 1, 50, 3);
@@ -951,6 +1081,9 @@ export function createComputerUseManager({
           const rawPost = await backend.scroll({
             x: mapped ? mapped.physicalX : null,
             y: mapped ? mapped.physicalY : null,
+            ...(trajectory
+              ? { points: trajectory.points, durationMs: trajectory.durationMs }
+              : {}),
             verticalDelta,
             horizontalDelta,
             modifiers,

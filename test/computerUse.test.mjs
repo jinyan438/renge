@@ -9,6 +9,7 @@ import test from "node:test";
 import {
   computeDisplayCoordinateSpace,
   createComputerUseManager,
+  generateHumanMousePath,
   interpolateDragPoints,
   mapLogicalToPhysicalPoint,
   mapPhysicalToLogicalPoint,
@@ -110,6 +111,20 @@ test("routes frontend computer-use calls through Electron desktop contract", asy
       () => executeComputerUseTool("computer_click", "not-json"),
       /不是有效 JSON/,
     );
+
+    // Local PC browser mode (run_server.bat on 127.0.0.1 without Electron, non-webdriver)
+    globalThis.window = {
+      location: { hostname: "127.0.0.1" },
+      navigator: { webdriver: false },
+    };
+    assert.equal(isComputerUseAvailable(), true);
+
+    // Automated headless browser (webdriver=true) keeps computer-use disabled by default
+    globalThis.window = {
+      location: { hostname: "127.0.0.1" },
+      navigator: { webdriver: true },
+    };
+    assert.equal(isComputerUseAvailable(), false);
   } finally {
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
@@ -171,6 +186,24 @@ test("parses key chords, modifiers, and drag interpolation", () => {
   assert.equal(dragPts.length, 11);
   assert.deepEqual(dragPts[0], { x: 0, y: 0 });
   assert.deepEqual(dragPts.at(-1), { x: 100, y: 200 });
+
+  const humanPath = generateHumanMousePath({ x: 100, y: 100 }, { x: 900, y: 500 });
+  assert.ok(humanPath.durationMs >= 350 && humanPath.durationMs <= 850);
+  assert.ok(humanPath.points.length >= 30);
+  assert.deepEqual(humanPath.points[0], { x: 100, y: 100 });
+  assert.deepEqual(humanPath.points.at(-1), { x: 900, y: 500 });
+  // Verify natural wrist arc deviates off the straight line in mid-flight
+  const mid = humanPath.points[Math.floor(humanPath.points.length * 0.45)];
+  const crossError = Math.abs((900 - 100) * (mid.y - 100) - (500 - 100) * (mid.x - 100))
+    / Math.hypot(800, 400);
+  assert.ok(crossError > 5, "human path should follow a natural curved arc rather than a straight line");
+  // Verify minimum-jerk deceleration: final step delta is smaller than peak mid-flight step delta
+  const stepDeltas = humanPath.points.slice(1).map((pt, idx) =>
+    Math.hypot(pt.x - humanPath.points[idx].x, pt.y - humanPath.points[idx].y),
+  );
+  const peakStep = Math.max(...stepDeltas);
+  const tailStep = stepDeltas.at(-1) ?? 0;
+  assert.ok(peakStep > tailStep, "human path should accelerate in mid-flight and decelerate near target");
 });
 
 test("executes full computer-use loop with mock driver", async () => {
@@ -398,6 +431,27 @@ test(
       assert.ok(Array.isArray(info.displays) && info.displays.length >= 1);
       assert.ok(info.displays[0].coordinateSpace.width >= 320);
 
+      // Exercise multi-sample PlayTrajectory + BlackCursorOverlay and restore exact cursor position
+      const nudgeX = Math.min(info.displays[0].coordinateSpace.width - 1, info.cursor.x + 4);
+      const movedNudge = await manager.execute({
+        action: "move",
+        x: nudgeX,
+        y: info.cursor.y,
+        displayId: info.cursor.displayId,
+        durationMs: 60,
+        delayMs: 0,
+      });
+      assert.equal(movedNudge.ok, true);
+      const movedBack = await manager.execute({
+        action: "move",
+        x: info.cursor.x,
+        y: info.cursor.y,
+        displayId: info.cursor.displayId,
+        durationMs: 60,
+        delayMs: 0,
+      });
+      assert.equal(movedBack.ok, true);
+
       const shot = await manager.execute({ action: "screenshot" });
       assert.equal(shot.ok, true);
       assert.equal(shot.mimeType, "image/jpeg");
@@ -414,6 +468,10 @@ test(
       assert.equal(pngBytes[0], 0x89);
       assert.equal(pngBytes[1], 0x50);
       assert.equal(typeof fallbackUsed, "boolean");
+
+      const hidden = await manager.execute({ action: "hide_cursor" });
+      assert.equal(hidden.ok, true);
+      assert.equal(hidden.overlayVisible, false);
     } finally {
       manager.dispose();
     }
