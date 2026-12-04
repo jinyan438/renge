@@ -16,7 +16,7 @@ export function ContextTokenMeter({ snapshot, usageStore, compressionEnabled, co
   const getSnapshot = useCallback(() => usageStore.getSnapshot(snapshot.usageKey), [usageStore, snapshot.usageKey]);
   const usage = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const contextTokenMeter = hasUsablePiContextUsage(usage)
-    ? createNativeContextTokenMeter(snapshot.usageKey, snapshot.limitingModelId || snapshot.modelIds[0] || "", usage, snapshot.modelIds)
+    ? createNativeContextTokenMeter(snapshot.usageKey, snapshot.limitingModelId || snapshot.modelIds[0] || "", usage, snapshot.modelIds, snapshot.configuredThresholdTokens)
     : snapshot;
   const contextTokenMeterTitle = (() => {
     const current = contextTokenMeter.currentTokens.toLocaleString("zh-CN");

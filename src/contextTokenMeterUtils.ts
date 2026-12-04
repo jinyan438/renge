@@ -9,6 +9,7 @@ export type ContextTokenMeterSnapshot = {
   usageKey: string;
   currentTokens: number;
   thresholdTokens: number | null;
+  configuredThresholdTokens: number | null;
   usageRatio: number | null;
   limitingModelId: string;
   modelIds: string[];
@@ -28,10 +29,18 @@ export function hasUsablePiContextUsage(usage: PiContextUsage | undefined): usag
   return usage?.tokens !== null && Number.isFinite(usage?.tokens) && Number(usage?.tokens) > 0;
 }
 
-export function createNativeContextTokenMeter(usageKey: string, modelId: string, usage: PiContextUsage & { tokens: number }, modelIds = [modelId]): ContextTokenMeterSnapshot {
+export function createNativeContextTokenMeter(
+  usageKey: string,
+  modelId: string,
+  usage: PiContextUsage & { tokens: number },
+  modelIds = [modelId],
+  configuredThresholdTokens: number | null = null,
+): ContextTokenMeterSnapshot {
+  // Live events may still carry the window from before a settings edit.
+  const thresholdTokens = configuredThresholdTokens ?? usage.contextWindow;
   return {
-    usageKey, currentTokens: usage.tokens, thresholdTokens: usage.contextWindow,
-    usageRatio: usage.tokens / usage.contextWindow, limitingModelId: modelId, modelIds, missingModelIds: [],
+    usageKey, currentTokens: usage.tokens, thresholdTokens, configuredThresholdTokens,
+    usageRatio: usage.tokens / thresholdTokens, limitingModelId: modelId, modelIds, missingModelIds: [],
     usesActualRequestTokens: true, nativePiContext: true, compressed: false,
     removedMessageCount: 0, machineCompressedMessageCount: 0, astPrunedMessageCount: 0,
     assistantWindowedMessageCount: 0, appendedMessageCount: 0,

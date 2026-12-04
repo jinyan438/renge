@@ -52,3 +52,22 @@ test("invalid reports do not replace a valid count; native breakdowns need no hi
   assert.equal(meter.contextBreakdown, usage.breakdown);
   assert.equal(meter.usageKey, "key");
 });
+
+test("current model limits override cached native windows without changing live usage", () => {
+  const usage = { tokens: 17_881, contextWindow: 2_000_000, percent: 1, breakdown: [{ label: "助手消息", tokens: 17_881 }] };
+  for (const threshold of [50_000_000, 50_000, 1]) {
+    const meter = createNativeContextTokenMeter("key", "fixture", usage, ["fixture"], threshold);
+    assert.equal(meter.thresholdTokens, threshold);
+    assert.equal(meter.configuredThresholdTokens, threshold);
+    assert.equal(meter.usageRatio, usage.tokens / threshold);
+    assert.equal(meter.currentTokens, usage.tokens);
+    assert.equal(meter.contextBreakdown, usage.breakdown);
+  }
+  const updated = createNativeContextTokenMeter("key", "fixture", { ...usage, tokens: 25_000 }, ["fixture"], 50_000);
+  assert.equal(updated.usageRatio, 0.5, "later events with the old window still use the configured limit");
+  assert.equal(usage.contextWindow, 2_000_000, "cached native reports remain intact");
+  const fallback = createNativeContextTokenMeter("key", "fixture", usage);
+  assert.equal(fallback.thresholdTokens, 2_000_000, "unconfigured models use the native window");
+  assert.equal(fallback.configuredThresholdTokens, null);
+  assert.equal(createNativeContextTokenMeter("key", "fixture", { ...usage, contextWindow: 1_000_000 }, ["fixture"], fallback.configuredThresholdTokens).thresholdTokens, 1_000_000, "native fallback follows later runtime window changes");
+});

@@ -25838,6 +25838,7 @@ export function App() {
         usageKey: "",
         currentTokens: 0,
         thresholdTokens: null,
+        configuredThresholdTokens: null,
         usageRatio: null,
         limitingModelId: "",
         modelIds: [],
@@ -25927,7 +25928,13 @@ export function App() {
     // Native usage already includes the effective history and tool output.
     // Never reconstruct the full request just to repaint its live counter.
     if (hasUsablePiContextUsage(nativePiUsage)) {
-      return createNativeContextTokenMeter(usageKey, meterModelId, nativePiUsage, distinctModelIds);
+      return createNativeContextTokenMeter(
+        usageKey,
+        limitingBudget?.modelId ?? meterModelId,
+        nativePiUsage,
+        distinctModelIds,
+        limitingBudget?.budget.maxContextTokens ?? null,
+      );
     }
     const meterBodyMessages = chatMode === "roleplay" && activeLlmContextSettings.fileMemory
       ? recentRoleplayBody(contextMeterChatMessages) : contextMeterChatMessages;
@@ -26175,6 +26182,7 @@ export function App() {
       usageKey,
       currentTokens,
       thresholdTokens,
+      configuredThresholdTokens: thresholdTokens,
       usageRatio: thresholdTokens ? currentTokens / thresholdTokens : null,
       limitingModelId: limitingBudget?.modelId ?? meterModelId,
       modelIds: distinctModelIds,
