@@ -45,6 +45,12 @@ try {
   page.on("pageerror", error => errors.push(error.message));
   await page.route("**/api/pi/chat", route => route.continue({ url: `http://127.0.0.1:${fixture.address().port}/chat` }));
   await page.route("**/api/pi/set-auto-compaction", route => route.fulfill({ json: { ok: true } }));
+  await page.route("**/api/pi/session", route => route.fulfill({ json: { ok: true } }));
+  let compactRequest;
+  await page.route("**/api/pi/compact", route => {
+    compactRequest = route.request().postDataJSON();
+    return route.fulfill({ json: { ok: true, contextUsage: { tokens: 10_000, contextWindow: 2_000_000, percent: 0.5, breakdown: [{ label: "助手消息", tokens: 10_000 }] } } });
+  });
   await page.goto(server.url);
   await page.getByRole("button", { name: "打开Agent Chat", exact: true }).click();
   await page.locator(".chat-session-item").filter({ hasText: "上下文上限即时更新" }).click();
@@ -101,6 +107,11 @@ try {
   await page.getByRole("button", { name: "关闭设置窗口", exact: true }).click();
   await finish();
   await expectMeter(30_000, 100_000);
+  await page.locator(".context-token-trigger").click();
+  await page.getByRole("button", { name: "立即压缩", exact: true }).click();
+  await expectMeter(10_000, 100_000);
+  assert.equal(compactRequest.contextWindow, 100_000, "manual compaction sends the edited model limit");
+  await page.locator(".context-token-trigger").click();
 
   await send("验证后续请求");
   assert.equal(requests[1].contextWindow, 100_000, "the next request uses the edited Token limit even with auto compaction disabled");
@@ -113,8 +124,13 @@ try {
   await expectMeter(45_000, 1_000_000);
   await page.getByRole("button", { name: "关闭设置窗口", exact: true }).click();
   await finish();
+  const lastAssistant = page.locator(".chat-message.assistant").last();
+  await lastAssistant.locator(".chat-message-more").click();
+  await page.locator(".chat-message-menu").getByRole("button", { name: "删除", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector(".context-token-panel")?.textContent?.includes("发送前估算"));
+  assert.doesNotMatch(await page.locator(".context-token-panel > header > span").textContent(), /^45,000 /, "history changes invalidate native usage from before the session reset");
   assert.deepEqual(errors, []);
-  console.log("PASS: immediate larger/smaller limits, live events with stale windows, unchanged breakdown, invalid drafts, model isolation, disabled compression, next request, and native fallback.");
+  console.log("PASS: immediate limits, stale live events, model isolation, disabled compression, manual compaction, next request, native fallback, and usage invalidation after history edits.");
 } catch (error) {
   if (page && !page.isClosed()) await page.screenshot({ path: ".runtime/context-limit-live-failure.png" });
   throw error;

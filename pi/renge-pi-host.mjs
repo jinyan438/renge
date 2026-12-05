@@ -650,6 +650,8 @@ export function createRengePiHost({
       session: null,
       settingsManager: null,
       sessionKey,
+      sessionScope,
+      compaction,
       allowImageInputs: provider.allowImageInputs,
       lastAssistantStopReason: "",
       completed: false,
@@ -1231,6 +1233,13 @@ export function createRengePiHost({
     const { entry } = await resolveIdleSession(body);
     if (!entry) return { ok: false, status: 404, error: "Pi 会话尚未建立或已被新的请求替换" };
     if (!entry.session?.isIdle) return { ok: false, status: 409, error: "Pi 会话正在运行" };
+    const requestedWindow = Number(body?.contextWindow);
+    if (Number.isFinite(requestedWindow) && requestedWindow > 0 && entry.session.model) {
+      entry.session.model.contextWindow = resolveContextWindow(body, {
+        apiBaseUrl: entry.session.model.baseUrl,
+        modelId: entry.session.model.id,
+      });
+    }
     const compaction = normalizePiCompactionConfig(body?.piCompaction);
     entry.settingsManager?.applyOverrides({ compaction });
     try {
@@ -1247,10 +1256,23 @@ export function createRengePiHost({
   };
 
   const handleSetAutoCompaction = async (body) => {
+    const ownerSessionId = normalizeSessionId(body?.sessionId);
+    const scope = normalizeSessionId(body?.piSessionScope || "main");
+    const scopes = /-(?:text|vision)$/.test(scope) ? [scope] : [scope, `${scope}-text`, `${scope}-vision`];
+    const candidates = [...runs.values()].filter(run =>
+      !run.completed && !run.cancelled && run.ownerSessionId === ownerSessionId && scopes.includes(run.sessionScope));
+    const active = candidates.find(run => run.sessionKey === resolveSessionKeyFromBody(body)) ?? candidates[0];
+    const enabled = body?.enabled === true;
+    if (active) {
+      // Keep the pre/post-prompt fallback checks in sync as well as Pi itself.
+      active.compaction.enabled = enabled;
+      active.settingsManager?.applyOverrides({ compaction: { enabled } });
+      return { ok: true, status: 200, enabled };
+    }
     const { entry } = await resolveIdleSession(body);
     if (!entry) return { ok: false, status: 404, error: "Pi 会话尚未建立或已被新的请求替换" };
-    const enabled = body?.enabled === true;
-    entry.session?.setAutoCompactionEnabled(enabled);
+    // Apply a runtime override so toggling does not reset reserve/keep settings.
+    entry.settingsManager?.applyOverrides({ compaction: { enabled } });
     return { ok: true, status: 200, enabled };
   };
 

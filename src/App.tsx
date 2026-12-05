@@ -14163,6 +14163,10 @@ export function App() {
   }>({ context: null, entries: new Map() });
   const resetPiSession = (sessionId: string) => {
     if (!sessionId) return Promise.resolve();
+    piContextUsageStore.clearSession(sessionId);
+    setContextRuntimeUsageByKey((current) => Object.fromEntries(
+      Object.entries(current).filter(([key]) => !key.startsWith(`${sessionId}\u0000`)),
+    ));
     androidPiContextRequestsRef.current.delete(sessionId);
     const existing = piSessionResetPromisesRef.current.get(sessionId);
     if (existing) return existing;
@@ -14295,6 +14299,10 @@ export function App() {
             reserveTokens: 16_384,
             keepRecentTokens: 20_000,
           },
+          contextWindow: resolveContextCompressionLimit(
+            { ...contextCompressionSettings, enabled: true },
+            selectedModelValue,
+          ) ?? activeChatPreset?.maxContext ?? 128_000,
           workspace: getPiWorkspacePayload(sessionId),
           ...androidCompaction,
         }),

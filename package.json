@@ -18,7 +18,7 @@
     "test:chat-files": "node --experimental-strip-types --test test/chatFileLinks.test.mjs test/workspaceChanges.test.mjs test/piSafetyRegression.test.mjs && node test/chatWorkspaceChangesBrowser.test.mjs && node test/chatWorkspaceChangesBrowser.test.mjs --desktop",
     "test:presented-files": "node --experimental-strip-types --test test/chatPresentedFiles.test.mjs && node test/chatPresentedFilesBrowser.test.mjs && node test/chatPresentedFilesBrowser.test.mjs --desktop",
     "test:request-body": "node --test test/piRequestBodyRecovery.test.mjs",
-    "test:live-context": "node --experimental-strip-types --test test/piLiveContext.test.mjs test/contextTokenMeterUtils.test.mjs",
+    "test:live-context": "node --experimental-strip-types --test test/piLiveContext.test.mjs test/piContextSettings.test.mjs test/contextTokenMeterUtils.test.mjs",
     "test:live-context-performance": "node test/liveContextPerformanceBrowser.test.mjs",
     "test:chat-stream-performance": "node test/chatStreamingPerformanceBrowser.test.mjs",
     "test:live-tools": "node --experimental-strip-types --test test/liveToolVisualizationStore.test.mjs",
