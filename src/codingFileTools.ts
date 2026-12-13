@@ -6,9 +6,9 @@ export const CODING_FILE_TOOL_DEFINITIONS = [
     parameters: { type: "object", properties: { path: { type: "string" }, edits: { type: "array", items: { type: "object", properties: {
       oldText: { type: "string" }, newText: { type: "string" },
     }, required: ["oldText", "newText"] } } }, required: ["path", "edits"] } } },
-  { type: "function" as const, function: { name: "write", description: "写入文件。首块使用 operation=overwrite、expected_bytes=0；后续块使用 append 并复制上次结果中的 nextExpectedBytes，避免重复写入。",
-    parameters: { type: "object", properties: { path: { type: "string", minLength: 1 }, operation: { anyOf: [{ const: "overwrite", type: "string" }, { const: "append", type: "string" }] },
-      expected_bytes: { type: "integer", minimum: 0 }, content: { type: "string", minLength: 1 } }, required: ["path", "operation", "expected_bytes", "content"] } } },
+  { type: "function" as const, function: { name: "write", description: "创建或覆盖文件；默认整体写入（仅需 path 和 content），大文件可选传 mode=\"append\" 追加续写（需要幂等校验时可附带上次结果中的 expected_bytes）。修改已有文件优先用 edit。",
+    parameters: { type: "object", properties: { path: { type: "string", minLength: 1 }, content: { type: "string" },
+      mode: { type: "string", enum: ["overwrite", "append"] }, expected_bytes: { type: "integer", minimum: 0 } }, required: ["path", "content"] } } },
 ];
 
 export type CodingFileToolResult = {

@@ -10,7 +10,7 @@ export function buildPiNativeToolsSystemPromptText(
     "文件操作优先直接使用 Pi 内核原生工具，不要寻找同名 local_* 替代工具：",
     "- read：读取文本文件或指定行段。",
     "- grep：搜索文件内容；find：按路径或文件名查找；ls：列出目录。",
-    "- write：创建或覆盖文本文件；edit：精确修改文本文件。",
+    "- write：创建或覆盖文本文件（仅需 path 与 content；超大文件可传 mode=\"append\" 追加续写）；edit：局部精确修改已有文件（修改已有文件优先使用 edit，避免整文件重写）。",
     "命令执行必须在 Pi 原生 Shell 与右侧栏交互式 terminal_* 工具之间按任务性质路由：",
     `- 一次性、非交互、执行完即可退出且不依赖既有 Shell 状态的命令，优先使用 Pi 原生 ${nativeShell}。测试、单次构建、Git 操作和普通命令行诊断通常属于这一类。`,
     "- 原生 Shell 长命令会先返回当前输出和仍在运行的 session_id，进程继续执行，timeout 不变。用 shell_status 携带同一 session_id 读取日志并等待完成；需要停止时用 shell_stop。不要重复启动原命令，不要把返回执行编号当作执行成功。结束本轮前应确认命令完成，或明确停止；本轮结束会清理仍在运行的命令。",

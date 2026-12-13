@@ -1,8 +1,10 @@
-import { mkdir, open, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { appendFile, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Type } from "typebox";
 
 const writeQueues = new Map();
+const RENAME_FALLBACK_CODES = new Set(["EPERM", "EBUSY", "EACCES", "EXDEV"]);
 
 async function withWriteQueue(path, operation) {
   const previous = writeQueues.get(path) ?? Promise.resolve();
@@ -69,159 +71,305 @@ async function fileEndsWith(path, expected) {
   }
 }
 
-function writeResult(path, operation, bytesWritten, totalBytes, alreadyApplied = false) {
+async function writeFileAtomic(absolutePath, contentBuffer) {
+  const tmpPath = join(
+    dirname(absolutePath),
+    `.${basename(absolutePath)}.renge-tmp-${randomUUID().slice(0, 8)}`,
+  );
+  let renamed = false;
+  try {
+    await writeFile(tmpPath, contentBuffer);
+    try {
+      await rename(tmpPath, absolutePath);
+      renamed = true;
+    } catch (error) {
+      if (!RENAME_FALLBACK_CODES.has(error?.code)) throw error;
+      await writeFile(absolutePath, contentBuffer);
+    }
+  } finally {
+    if (!renamed) {
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+    }
+  }
+}
+
+function countTextLines(content) {
+  if (!content) return 0;
+  let lines = 1;
+  let index = -1;
+  while ((index = content.indexOf("\n", index + 1)) !== -1) {
+    lines += 1;
+  }
+  return lines;
+}
+
+function writeResult(path, mode, bytesWritten, totalBytes, content, alreadyApplied = false) {
   const status = alreadyApplied ? "already_applied" : "written";
+  const lines = countTextLines(content);
+  let text;
+  if (mode === "overwrite") {
+    text = alreadyApplied
+      ? `already_applied: ${path} already has the exact same content (${lines} lines, ${totalBytes} bytes).`
+      : `Wrote ${path} (${lines} lines, ${totalBytes} bytes).`;
+  } else {
+    text = alreadyApplied
+      ? `already_applied: appended chunk is already present at the end of ${path} (total ${totalBytes} bytes).`
+      : `Appended ${bytesWritten} bytes to ${path} (${lines} lines added, total ${totalBytes} bytes).`;
+  }
   return {
-    content: [{
-      type: "text",
-      text: [
-        `${status}: ${operation} ${bytesWritten} UTF-8 bytes to ${path}.`,
-        `next expected_bytes: ${totalBytes}.`,
-        "For more content, call write again with operation=append and copy that exact expected_bytes value.",
-      ].join(" "),
-    }],
+    content: [{ type: "text", text }],
     details: {
       status,
-      operation,
+      mode,
+      operation: mode,
       path,
       bytesWritten,
       totalBytes,
+      lines,
       nextExpectedBytes: totalBytes,
     },
   };
 }
 
+const writeSchema = Type.Object({
+  path: Type.String({
+    description: "Workspace-relative or in-workspace absolute file path. Emit path before content.",
+    minLength: 1,
+  }),
+  content: Type.String({
+    description: "Complete file content, or the next chunk when mode='append'. Empty string is allowed.",
+  }),
+  mode: Type.Optional(Type.String({
+    enum: ["overwrite", "append"],
+    description: "Optional write mode: 'overwrite' (default) creates or replaces the file; 'append' appends to the end of the file (creating it if missing).",
+  })),
+  expected_bytes: Type.Optional(Type.Integer({
+    description: "Optional UTF-8 byte offset guard for mode='append' (copy totalBytes from the previous write result for idempotent retries). Omit when not needed.",
+    minimum: 0,
+  })),
+});
+
 /**
- * An offset-checked replacement for Pi's whole-file write tool. A file can be
- * written in one call, while optional append calls remain resumable and
- * idempotent so a response loss cannot duplicate content on disk.
+ * Normalize common LLM argument variants (legacy operation/append/file_path,
+ * nullable optional fields, stringified expected_bytes) before schema
+ * validation and execution.
+ */
+export function prepareWriteArguments(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return input;
+  }
+  const args = { ...input };
+
+  if (typeof args.path !== "string" || !args.path.trim()) {
+    if (typeof args.file_path === "string" && args.file_path.trim()) {
+      args.path = args.file_path;
+    } else if (typeof args.filePath === "string" && args.filePath.trim()) {
+      args.path = args.filePath;
+    }
+  }
+  delete args.file_path;
+  delete args.filePath;
+
+  const rawMode = args.mode !== undefined
+    ? args.mode
+    : args.operation !== undefined
+      ? args.operation
+      : typeof args.append === "boolean"
+        ? (args.append ? "append" : "overwrite")
+        : undefined;
+  delete args.operation;
+  delete args.append;
+
+  if (typeof rawMode === "string") {
+    const trimmed = rawMode.trim().toLowerCase();
+    if (!trimmed) {
+      delete args.mode;
+    } else if (trimmed === "write" || trimmed === "create" || trimmed === "replace") {
+      args.mode = "overwrite";
+    } else {
+      args.mode = trimmed;
+    }
+  } else if (rawMode === null || rawMode === undefined) {
+    delete args.mode;
+  } else {
+    args.mode = rawMode;
+  }
+
+  if (args.expected_bytes === null || args.expected_bytes === undefined || args.expected_bytes === "") {
+    delete args.expected_bytes;
+  } else if (typeof args.expected_bytes === "string" && /^\d+$/.test(args.expected_bytes.trim())) {
+    args.expected_bytes = Number(args.expected_bytes.trim());
+  }
+
+  if (args.mode === undefined || args.mode === "overwrite") {
+    delete args.expected_bytes;
+  }
+
+  return args;
+}
+
+/**
+ * Atomic, ergonomic file write tool supporting simple full-file writes
+ * ({ path, content }) as well as optional append/offset-checked writes.
  */
 export function createResumableWriteTool(cwd, { authorizePath } = {}) {
-  const initializedPaths = new Set();
   return {
     name: "write",
     label: "write",
     description: [
-      "Write content to a file inside the current workspace.",
-      "For a new or replaced file, call operation=overwrite with expected_bytes=0.",
-      "If content is split across calls, use operation=append and copy next expected_bytes from the previous tool result.",
-      "Never regenerate or overwrite earlier chunks after the first successful call; append the next chunk instead.",
+      "Create or overwrite a file in the current workspace (parent directories are created automatically).",
+      "Pass { path, content } for normal writes or full rewrites.",
+      "For very large files, you may optionally split writes by calling with mode='append' for later chunks.",
+      "For targeted edits to an existing file, prefer edit instead of rewriting the whole file.",
     ].join(" "),
-    promptSnippet: "Write files with resumable, offset-checked operations",
+    promptSnippet: "Create, overwrite, or optionally append files",
     promptGuidelines: [
-      "A complete file may be sent in one write call with operation=overwrite and expected_bytes=0.",
-      "When splitting a file, append each later part with the exact next expected_bytes returned by the previous write result.",
-      "A streamed tool-call preview is not proof of a write. Before claiming completion, wait for the write tool result and use read or ls to verify the file in the current workspace.",
+      "Use write({ path, content }) for new files or full rewrites; only use mode='append' when intentionally splitting a very large file across multiple calls.",
+      "For targeted fixes or small updates to an existing file, prefer edit over write to avoid regenerating unchanged code.",
+      "A streamed tool-call preview is not proof of a write. Wait for the write tool result before claiming completion.",
     ],
-    parameters: Type.Object({
-      path: Type.String({
-        description: "Workspace-relative or in-workspace absolute path. Emit this field before content.",
-        minLength: 1,
-      }),
-      operation: Type.Union([
-        Type.Literal("overwrite"),
-        Type.Literal("append"),
-      ], {
-        description: "overwrite only for the first chunk; append for every later chunk.",
-      }),
-      expected_bytes: Type.Integer({
-        description: "0 for overwrite; for append copy next expected_bytes from the previous write result.",
-        minimum: 0,
-      }),
-      content: Type.String({
-        description: "The complete file content or the next file part.",
-        minLength: 1,
-      }),
-    }),
+    parameters: writeSchema,
+    constrainedSampling: { type: "json_schema", strict: "prefer" },
+    prepareArguments: prepareWriteArguments,
     executionMode: "sequential",
-    async execute(_toolCallId, args, signal) {
+    async execute(_toolCallId, rawArgs, signal, _onUpdate, ctx) {
       if (signal?.aborted) throw new Error("Operation aborted");
+      const args = prepareWriteArguments(rawArgs);
       const path = String(args?.path ?? "").trim();
-      const operation = args?.operation;
-      const expectedBytes = Number(args?.expected_bytes);
-      const content = typeof args?.content === "string" ? args.content : "";
-      if (operation !== "overwrite" && operation !== "append") {
-        throw new Error("write.operation 必须是 overwrite 或 append");
+      if (!path) throw new Error("write.path 不能为空");
+      if (typeof args?.content !== "string") {
+        throw new Error("write.content 必须是字符串");
       }
-      if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 0) {
-        throw new Error("write.expected_bytes 必须是非负整数");
+      const content = args.content;
+      const mode = args?.mode ?? "overwrite";
+      if (mode !== "overwrite" && mode !== "append") {
+        throw new Error("write.mode 必须是 overwrite 或 append");
       }
-      if (!content) throw new Error("write.content 不能为空");
+      const hasExpectedBytes = args?.expected_bytes !== undefined;
+      let expectedBytes = 0;
+      if (hasExpectedBytes) {
+        expectedBytes = Number(args.expected_bytes);
+        if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 0) {
+          throw new Error("write.expected_bytes 必须是非负整数");
+        }
+      }
 
-      const { absolutePath, workspaceRelative } = resolveWorkspaceWritePath(cwd, path, Boolean(authorizePath));
+      const effectiveCwd = ctx?.cwd || cwd;
+      const { absolutePath, workspaceRelative } = resolveWorkspaceWritePath(
+        effectiveCwd,
+        path,
+        Boolean(authorizePath),
+      );
       const contentBuffer = Buffer.from(content, "utf8");
       return withWriteQueue(absolutePath, async () => {
         await authorizePath?.(absolutePath, signal);
         if (signal?.aborted) throw new Error("Operation aborted");
         const existingSize = await fileSize(absolutePath);
 
-        if (operation === "overwrite") {
-          if (expectedBytes !== 0) {
-            throw new Error("overwrite 的 expected_bytes 必须为 0");
-          }
-          if (existingSize !== null && await fileEquals(absolutePath, contentBuffer)) {
-            initializedPaths.add(absolutePath);
+        if (mode === "overwrite") {
+          if (existingSize === contentBuffer.length && await fileEquals(absolutePath, contentBuffer)) {
             return writeResult(
               workspaceRelative,
-              operation,
+              "overwrite",
               contentBuffer.length,
               contentBuffer.length,
+              content,
               true,
-            );
-          }
-          if (initializedPaths.has(absolutePath)) {
-            throw new Error(
-              "本轮已经初始化过该文件。不要重新 overwrite；请使用 append 和上次返回的 next expected_bytes 继续。",
             );
           }
           await mkdir(dirname(absolutePath), { recursive: true });
           if (signal?.aborted) throw new Error("Operation aborted");
-          await writeFile(absolutePath, contentBuffer);
+          await writeFileAtomic(absolutePath, contentBuffer);
           if (signal?.aborted) throw new Error("Operation aborted");
-          initializedPaths.add(absolutePath);
           return writeResult(
             workspaceRelative,
-            operation,
+            "overwrite",
             contentBuffer.length,
             contentBuffer.length,
+            content,
+            false,
+          );
+        }
+
+        if (hasExpectedBytes) {
+          if (existingSize === null) {
+            if (expectedBytes === 0) {
+              await mkdir(dirname(absolutePath), { recursive: true });
+              if (signal?.aborted) throw new Error("Operation aborted");
+              await writeFileAtomic(absolutePath, contentBuffer);
+              if (signal?.aborted) throw new Error("Operation aborted");
+              return writeResult(
+                workspaceRelative,
+                "append",
+                contentBuffer.length,
+                contentBuffer.length,
+                content,
+                false,
+              );
+            }
+            throw new Error(
+              `append 目标不存在（expected_bytes=${expectedBytes}）；请直接调用 write 写入首块，或省略 expected_bytes。`,
+            );
+          }
+          if (
+            existingSize === expectedBytes + contentBuffer.length &&
+            (contentBuffer.length === 0 || await fileEndsWith(absolutePath, contentBuffer))
+          ) {
+            return writeResult(
+              workspaceRelative,
+              "append",
+              contentBuffer.length,
+              existingSize,
+              content,
+              true,
+            );
+          }
+          if (existingSize !== expectedBytes) {
+            throw new Error(
+              `append 偏移不匹配：expected_bytes=${expectedBytes}，实际文件为 ${existingSize} 字节。若要继续追加请传入 expected_bytes=${existingSize}（或省略 expected_bytes）；若要整体重写请使用默认 overwrite 模式。`,
+            );
+          }
+          if (signal?.aborted) throw new Error("Operation aborted");
+          if (contentBuffer.length > 0) {
+            await appendFile(absolutePath, contentBuffer);
+          }
+          if (signal?.aborted) throw new Error("Operation aborted");
+          return writeResult(
+            workspaceRelative,
+            "append",
+            contentBuffer.length,
+            existingSize + contentBuffer.length,
+            content,
+            false,
           );
         }
 
         if (existingSize === null) {
-          throw new Error("append 目标不存在；请先使用 operation=overwrite、expected_bytes=0 写入第一块。");
-        }
-        if (existingSize === expectedBytes + contentBuffer.length) {
-          if (await fileEndsWith(absolutePath, contentBuffer)) {
-            initializedPaths.add(absolutePath);
-            return writeResult(
-              workspaceRelative,
-              operation,
-              contentBuffer.length,
-              existingSize,
-              true,
-            );
-          }
-        }
-        if (existingSize !== expectedBytes) {
-          throw new Error(
-            `append 偏移不匹配：expected_bytes=${expectedBytes}，实际文件为 ${existingSize} 字节。请先 read 检查，不要盲目重复写入。`,
+          await mkdir(dirname(absolutePath), { recursive: true });
+          if (signal?.aborted) throw new Error("Operation aborted");
+          await writeFileAtomic(absolutePath, contentBuffer);
+          if (signal?.aborted) throw new Error("Operation aborted");
+          return writeResult(
+            workspaceRelative,
+            "append",
+            contentBuffer.length,
+            contentBuffer.length,
+            content,
+            false,
           );
         }
         if (signal?.aborted) throw new Error("Operation aborted");
-        const handle = await open(absolutePath, "a");
-        try {
-          await handle.writeFile(contentBuffer);
-          await handle.sync();
-        } finally {
-          await handle.close();
+        if (contentBuffer.length > 0) {
+          await appendFile(absolutePath, contentBuffer);
         }
         if (signal?.aborted) throw new Error("Operation aborted");
-        initializedPaths.add(absolutePath);
         return writeResult(
           workspaceRelative,
-          operation,
+          "append",
           contentBuffer.length,
-          expectedBytes + contentBuffer.length,
+          existingSize + contentBuffer.length,
+          content,
+          false,
         );
       });
     },

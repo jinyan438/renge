@@ -11,6 +11,7 @@ import {
 } from "../pi/continuous-retry.mjs";
 import {
   createResumableWriteTool,
+  prepareWriteArguments,
 } from "../pi/resumable-write-tool.mjs";
 
 function createRetrySession(initialMessages, thinkingLevel, events = []) {
@@ -181,15 +182,66 @@ test("continuous Pi retry checkpoints an unfinished tool call instead of replayi
   assert.equal(retry.refreshCount(), 1);
   assert.equal(session.agent.state.thinkingLevel, "off");
   assert.equal(steeringMessages.length, 1);
-  assert.match(steeringMessages[0].content[0].text, /首块 overwrite/);
+  assert.match(steeringMessages[0].content[0].text, /mode="append"/);
   assert.match(steeringMessages[0].content[0].text, /单次写入完整文件/);
 });
 
-test("resumable writes accept large content, check offsets, and remain idempotent", async () => {
+test("write tool supports simple { path, content }, same-turn re-overwrites, empty files, append modes, and argument normalization", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "renge-resumable-write-test-"));
   const tool = createResumableWriteTool(cwd);
   const signal = new AbortController().signal;
   try {
+    // Simple write without mode or expected_bytes
+    const simple = await tool.execute("write-simple", {
+      path: "nested/simple.html",
+      content: "<h1>v1</h1>\n<p>hello</p>",
+    }, signal);
+    assert.equal(simple.details.status, "written");
+    assert.equal(simple.details.mode, "overwrite");
+    assert.equal(simple.details.lines, 2);
+    assert.equal(await readFile(join(cwd, "nested/simple.html"), "utf8"), "<h1>v1</h1>\n<p>hello</p>");
+
+    // Overwriting with identical content is idempotent (already_applied)
+    const sameContent = await tool.execute("write-same", {
+      path: "nested/simple.html",
+      content: "<h1>v1</h1>\n<p>hello</p>",
+    }, signal);
+    assert.equal(sameContent.details.status, "already_applied");
+
+    // Re-overwriting the same file in the same turn with updated content succeeds
+    const reOverwrite = await tool.execute("write-reoverwrite", {
+      path: "nested/simple.html",
+      content: "<h1>v2</h1>",
+    }, signal);
+    assert.equal(reOverwrite.details.status, "written");
+    assert.equal(reOverwrite.details.lines, 1);
+    assert.equal(await readFile(join(cwd, "nested/simple.html"), "utf8"), "<h1>v2</h1>");
+
+    // Empty file creation is allowed
+    const emptyFile = await tool.execute("write-empty", {
+      path: "empty.txt",
+      content: "",
+    }, signal);
+    assert.equal(emptyFile.details.totalBytes, 0);
+    assert.equal(emptyFile.details.lines, 0);
+    assert.equal(await readFile(join(cwd, "empty.txt"), "utf8"), "");
+
+    // Simple append without expected_bytes (creates if missing, then appends)
+    const simpleAppendCreate = await tool.execute("write-append-create", {
+      path: "log.txt",
+      mode: "append",
+      content: "line1\n",
+    }, signal);
+    assert.equal(simpleAppendCreate.details.totalBytes, 6);
+    const simpleAppendNext = await tool.execute("write-append-next", {
+      path: "log.txt",
+      mode: "append",
+      content: "line2\n",
+    }, signal);
+    assert.equal(simpleAppendNext.details.totalBytes, 12);
+    assert.equal(await readFile(join(cwd, "log.txt"), "utf8"), "line1\nline2\n");
+
+    // Legacy offset-checked chunked write & idempotent retry
     const first = await tool.execute("write-1", {
       path: "breakout.html",
       operation: "overwrite",
@@ -216,23 +268,41 @@ test("resumable writes accept large content, check offsets, and remain idempoten
     assert.equal(duplicate.details.status, "already_applied");
     assert.equal(await readFile(join(cwd, "breakout.html"), "utf8"), "alpha中文");
 
-    await assert.rejects(() => tool.execute("write-overwrite-again", {
-      path: "breakout.html",
-      operation: "overwrite",
-      expected_bytes: 0,
-      content: "different",
-    }, signal), /不要重新 overwrite/);
+    // Offset mismatch provides actionable hint with actual file size
     await assert.rejects(() => tool.execute("write-wrong-offset", {
       path: "breakout.html",
-      operation: "append",
+      mode: "append",
       expected_bytes: 6,
       content: "x",
-    }, signal), /偏移不匹配/);
+    }, signal), /偏移不匹配.*实际文件为 11 字节/);
+
+    // Re-overwriting via legacy operation=overwrite in the same turn also succeeds
+    const reOverwriteLegacy = await tool.execute("write-overwrite-again", {
+      path: "breakout.html",
+      operation: "overwrite",
+      expected_bytes: 999,
+      content: "replaced",
+    }, signal);
+    assert.equal(reOverwriteLegacy.details.status, "written");
+    assert.equal(await readFile(join(cwd, "breakout.html"), "utf8"), "replaced");
+
+    // Argument normalizer handles common LLM parameter variants
+    assert.deepEqual(
+      prepareWriteArguments({ file_path: "a.txt", operation: "create", expected_bytes: 5, content: "hi" }),
+      { path: "a.txt", mode: "overwrite", content: "hi" },
+    );
+    assert.deepEqual(
+      prepareWriteArguments({ filePath: "b.txt", append: true, expected_bytes: "12", mode: undefined, content: "!" }),
+      { path: "b.txt", mode: "append", expected_bytes: 12, content: "!" },
+    );
+    assert.deepEqual(
+      prepareWriteArguments({ path: "c.txt", mode: null, expected_bytes: null, content: "ok" }),
+      { path: "c.txt", content: "ok" },
+    );
+
     const largeContent = "x".repeat(20_000);
     const large = await tool.execute("write-large", {
       path: "large.txt",
-      operation: "overwrite",
-      expected_bytes: 0,
       content: largeContent,
     }, signal);
     assert.equal(large.details.totalBytes, 20_000);
@@ -451,7 +521,7 @@ test("Pi Host closes an interrupted write preview and resumes with the chunk pro
       "native tools and retries must retain automatic tool selection");
     assert.match(JSON.stringify(upstreamRequests[1].messages), /UNEXECUTED_PARTIAL_PREFIX/);
     assert.match(JSON.stringify(upstreamRequests[1].messages), /该工具尚未执行/);
-    assert.match(JSON.stringify(upstreamRequests[1].messages), /首块 overwrite/);
+    assert.match(JSON.stringify(upstreamRequests[1].messages), /mode=\\"append\\"/);
     await assert.rejects(() => readFile(join(dataDir, "breakout.html"), "utf8"), /ENOENT/);
   } finally {
     await close(renge.server);

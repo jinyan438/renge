@@ -23,9 +23,6 @@ export async function executeMemoryCodingTool({ name, args, content, initialized
   const target = join(root, stagedName);
   try {
     if (content !== null) await writeFile(target, content, "utf8");
-    if (name === "write" && initialized && args.operation === "overwrite" && content !== args.content) {
-      throw new Error("本轮已经初始化过该文件，请使用 append 或 edit 继续。");
-    }
     const tool = name === "read" ? createReadToolDefinition(root)
       : name === "edit" ? createEditToolDefinition(root) : createResumableWriteTool(root);
     const input = { ...args, path: stagedName };

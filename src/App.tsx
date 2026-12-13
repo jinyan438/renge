@@ -10268,18 +10268,22 @@ function extractPartialJsonStringField(source: string, key: string) {
 
 function parsePartialToolCallArguments(argumentsText: string | undefined) {
   const source = String(argumentsText ?? "");
-  if (!source.trim()) return {};
-  try {
-    const parsed = JSON.parse(source) as unknown;
-    return isObjectRecord(parsed) ? parsed : {};
-  } catch {
-    const partial: Record<string, unknown> = {};
-    for (const key of ["path", "filePath", "file_path", "content", "command", "script"]) {
-      const value = extractPartialJsonStringField(source, key);
-      if (value !== undefined) partial[key] = value;
+  const trimmed = source.trim();
+  if (!trimmed) return {};
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      return isObjectRecord(parsed) ? parsed : {};
+    } catch {
+      // Fall back to partial field extraction for malformed/incomplete payloads.
     }
-    return partial;
   }
+  const partial: Record<string, unknown> = {};
+  for (const key of ["path", "filePath", "file_path", "content", "command", "script"]) {
+    const value = extractPartialJsonStringField(source, key);
+    if (value !== undefined) partial[key] = value;
+  }
+  return partial;
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -11096,11 +11100,11 @@ function toolVisualizationDiff(meta: ToolVisualization): string {
     ].join("\n");
   }
   if (typeof args.content === "string") {
-    return args.content.split("\n").map((line) => `+${line}`).join("\n");
+    return `+${args.content.replace(/\n/g, "\n+")}`;
   }
   const partialContent = extractPartialJsonStringField(meta.partialArguments ?? "", "content");
   if (partialContent) {
-    return partialContent.split("\n").map((line) => `+${line}`).join("\n");
+    return `+${partialContent.replace(/\n/g, "\n+")}`;
   }
   return "";
 }

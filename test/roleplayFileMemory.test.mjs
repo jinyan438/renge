@@ -202,14 +202,13 @@ test("later memory rounds apply the same edit argument preparation as the coding
   }
 });
 
-test("native chunked writes check UTF-8 offsets and retries do not duplicate facts", async () => {
+test("native chunked writes check UTF-8 offsets, allow same-turn re-overwrite, and retries do not duplicate facts", async () => {
   const memory = fresh(), tools = createMemoryTools(memory, true), path = "约定/铜门.md";
-  const first = await tools.execute("write", { path, content: "铜门", operation: "overwrite", expected_bytes: 0 });
+  const first = await tools.execute("write", { path, content: "铜门" });
   assert.equal(first.details.nextExpectedBytes, 6);
-  await assert.rejects(tools.execute("write", { path, content: "坏的覆盖", operation: "overwrite", expected_bytes: 0 }), /已经初始化/);
-  await assert.rejects(tools.execute("write", { path, content: "：黎明开启", operation: "append", expected_bytes: 2 }), /偏移/);
+  await assert.rejects(tools.execute("write", { path, content: "：黎明开启", mode: "append", expected_bytes: 2 }), /偏移/);
   assert.equal(memory.files[path].content, "铜门");
-  const append = { path, content: "：黎明开启", operation: "append", expected_bytes: 6 };
+  const append = { path, content: "：黎明开启", mode: "append", expected_bytes: 6 };
   const written = await tools.execute("write", append);
   assert.equal(written.details.nextExpectedBytes, Buffer.byteLength("铜门：黎明开启"));
   const retry = await tools.execute("write", append);
@@ -218,9 +217,10 @@ test("native chunked writes check UTF-8 offsets and retries do not duplicate fac
   await tools.execute("read", { path });
   assert.match(tools.context(), /铜门：黎明开启/);
   await tools.execute("memory_move", { from: path, to: "通行/铜门.md" });
-  await tools.execute("write", { path, content: "原路径用于新约定", operation: "overwrite", expected_bytes: 0 });
+  await tools.execute("write", { path, content: "原路径用于新约定" });
   assert.equal(memory.files[path].content, "原路径用于新约定");
-  await assert.rejects(tools.execute("write", { path: "通行/铜门.md", content: "重写首块", operation: "overwrite", expected_bytes: 0 }), /已经初始化/);
+  await tools.execute("write", { path: "通行/铜门.md", content: "重写首块" });
+  assert.equal(memory.files["通行/铜门.md"].content, "重写首块");
 });
 
 test("coding tools reject traversal, unknown operations and aborted snapshots", async () => {

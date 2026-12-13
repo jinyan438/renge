@@ -115,3 +115,25 @@ test("a large unfinished write stays multiline so the preview's line budget appl
   assert.equal(result.truncated, true);
   assert.equal(highlighted, 600);
 });
+
+test("diff preview skips meta lines and accurately counts additions/deletions beyond 600 lines", () => {
+  let highlighted = 0;
+  const preview = createToolDiffPreviewCache((source) => { highlighted += 1; return source; });
+  const head = Array.from({ length: 600 }, (_, i) => `+line ${i}`).join("\n");
+  const tail = [
+    "--- a/file.ts",
+    "+++ b/file.ts",
+    "@@ -10,2 +10,3 @@",
+    "-removed 1",
+    "-removed 2",
+    "+added extra 1",
+    "+added extra 2",
+    " context line",
+  ].join("\n");
+  const result = preview(`${head}\n${tail}`, false, "file.ts");
+  assert.equal(highlighted, 600);
+  assert.equal(result.lines.length, 600);
+  assert.equal(result.truncated, true);
+  assert.equal(result.additions, 602);
+  assert.equal(result.deletions, 2);
+});
