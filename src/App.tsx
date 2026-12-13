@@ -167,6 +167,7 @@ import {
   deferHtmlPreviewFontStylesheets,
   getHtmlPreviewLayoutSettleDelays,
   getHtmlPreviewRootAttributes,
+  hasRenderableHtmlStructure,
   injectHtmlPreviewHead,
   isHtmlPreviewRootTag,
   isTavernInlinePlaceholder,
@@ -176,6 +177,7 @@ import {
   normalizeRedundantTavernQuotePairs,
   stabilizeHtmlPreviewMapViewport,
   stabilizeHtmlPreviewRuntimeCompatibility,
+  stabilizeHtmlPreviewViewportUnits,
   TAVERN_INLINE_PLACEHOLDER_PATTERN,
   unwrapTavernProseWrappers,
   unwrapPackedHtmlPreviewDocument,
@@ -2936,7 +2938,9 @@ function normalizeChatMessage(
       : rawMessage.reasoningStatus === "running" || rawMessage.reasoningStatus === "complete"
         ? { reasoningStatus: "complete" as const }
         : {}),
-    ...(rawMessage.renderAsPlainText === true ? { renderAsPlainText: true } : {}),
+    ...(rawMessage.renderAsPlainText === true && outputStatus === "running"
+      ? { renderAsPlainText: true }
+      : {}),
     ...(outputStatus ? { outputStatus } : {}),
     createdAt:
       typeof rawMessage.createdAt === "string"
@@ -4291,7 +4295,8 @@ function getChatMessageSegments(message: ChatMessage, splitShortChatLines = true
   } else if (
     parseToolProgressContent(content) ||
     content.includes("```") ||
-    containsChatAudioMarkup(content)
+    containsChatAudioMarkup(content) ||
+    /<[A-Za-z!/][\w:-]*(?:[\s>/]|$)/.test(content)
   ) {
     segments = [content];
   } else {
@@ -4506,6 +4511,7 @@ const htmlPreviewStyle = [
   '<style data-renge-html-preview="true">',
   ":root{--TH-viewport-height:100vh;--renge-parent-viewport-height:100vh;--renge-parent-viewport-width:100vw;--renge-chat-quote-color:#E18A24;}",
   "html,body{overflow:hidden!important;}",
+  "html:not(.renge-fallback-fullscreen),html:not(.renge-fallback-fullscreen)>body{min-height:0!important;}",
   "html{width:100%;max-width:100%;}",
   "body{box-sizing:border-box;transform-origin:top left;}",
   'iframe[data-renge-embedded-html-frame="true"]{display:block;width:100%;min-height:420px;margin:18px 0;border:0;background:transparent;box-sizing:border-box;}',
@@ -6406,6 +6412,11 @@ function parseRecoverableHtmlWrapper(
     const candidateTagName = rootMatch[3].toLowerCase();
     if (candidateStart >= orphanClosingTag.start) break;
     if (!htmlBlockRootTags.has(candidateTagName)) continue;
+    const closedEnd = findMatchingHtmlBlockEnd(content, candidateStart, candidateTagName);
+    if (closedEnd > candidateStart && closedEnd <= orphanClosingTag.start) {
+      htmlStartPattern.lastIndex = closedEnd;
+      continue;
+    }
     blockStart = candidateStart;
     rootTagName = candidateTagName;
     break;
@@ -6776,29 +6787,38 @@ function parseFencedHtmlDocuments(
     const backtickOffset = match[0].indexOf("```");
     const tokenStart = match.index + Math.max(0, backtickOffset);
 
-    if (language === "html" && !trailingContent) {
-      const node: FencedHtmlDocumentNode = {
-        openStart: match.index,
-        contentStart: match.index + match[0].length,
-        contentEnd: -1,
-        closeEnd: -1,
-        children: [],
-      };
-      const parent = stack[stack.length - 1];
-      if (parent) parent.children.push(node);
-      else roots.push(node);
-      stack.push(node);
-      continue;
+    if (!language && !trailingContent && stack.length > 0) {
+      const currentNode = stack[stack.length - 1];
+      const candidateContent = content.slice(currentNode.contentStart, tokenStart).trimEnd();
+      if (/<\/(?:html|body)>\s*$/i.test(candidateContent)) {
+        currentNode.contentEnd = tokenStart;
+        currentNode.closeEnd = tokenStart + 3;
+        stack.pop();
+        continue;
+      }
     }
 
-    if (language || stack.length === 0) continue;
-    const currentNode = stack[stack.length - 1];
-    const candidateContent = content.slice(currentNode.contentStart, tokenStart).trimEnd();
-    if (!/<\/html>\s*$/i.test(candidateContent)) continue;
-
-    currentNode.contentEnd = tokenStart;
-    currentNode.closeEnd = tokenStart + 3;
-    stack.pop();
+    if ((language === "html" || language === "") && !trailingContent) {
+      const afterFence = content.slice(match.index + match[0].length);
+      const startsHtmlDocument =
+        /^\s*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype\s+html\b|<(?:html|head|body)\b)/i.test(
+          afterFence,
+        );
+      if (startsHtmlDocument) {
+        const node: FencedHtmlDocumentNode = {
+          openStart: match.index,
+          contentStart: match.index + match[0].length,
+          contentEnd: -1,
+          closeEnd: -1,
+          children: [],
+        };
+        const parent = stack[stack.length - 1];
+        if (parent) parent.children.push(node);
+        else roots.push(node);
+        stack.push(node);
+        continue;
+      }
+    }
   }
 
   if (roots.length === 0 || stack.length > 0 || roots.some((node) => node.closeEnd < 0)) {
@@ -6833,7 +6853,10 @@ function parseChatContentParts(
 ): ChatContentPart[] {
   // Bare custom tags around prose are preset boundaries, not HTML frontends.
   // Normalize before splitting fences so a wrapper may also contain code.
-  content = unwrapTavernProseWrappers(content, htmlStandardTags);
+  content = unwrapTavernProseWrappers(content, htmlStandardTags).replace(
+    /(^[ \t]*```)[ \t]*(```[A-Za-z0-9_-]*[ \t]*)$/gm,
+    "$1\n$2",
+  );
   return (
     parseRecoverableHtmlWrapper(content, audioRenderingEnabled) ??
     parseFencedHtmlDocuments(content, audioRenderingEnabled) ??
@@ -6893,12 +6916,7 @@ function getCachedChatContentParts(
 }
 
 function looksLikeRenderableHtml(content: string) {
-  const trimmedContent = content.trim();
-  if (!trimmedContent) return false;
-  if (/<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<style[\s>]/i.test(trimmedContent)) {
-    return true;
-  }
-  return /<[a-z][\w:-]*(?:\s[^>]*)?>[\s\S]*<\/[a-z][\w:-]*>/i.test(trimmedContent);
+  return hasRenderableHtmlStructure(content, htmlStandardTags);
 }
 
 function looksLikeStandaloneRenderableHtml(content: string) {
@@ -7028,6 +7046,16 @@ function buildHtmlPreviewScript(previewId: string, heavyContent: boolean) {
     "    if (clipBounds.has(element)) return clipBounds.get(element);",
     "    const inherited = getClipBounds(element.parentElement);",
     "    const style = window.getComputedStyle(element);",
+    "    if (style.position === \"fixed\" && style.pointerEvents === \"none\") {",
+    "      const fixedBounds = {",
+    "        left: Math.max(inherited.left, 0),",
+    "        right: Math.min(inherited.right, window.innerWidth || root?.clientWidth || Infinity),",
+    "        top: Math.max(inherited.top, 0),",
+    "        bottom: Math.min(inherited.bottom, window.innerHeight || root?.clientHeight || Infinity),",
+    "      };",
+    "      clipBounds.set(element, fixedBounds);",
+    "      return fixedBounds;",
+    "    }",
     "    const clipsX = clipsOverflow(style.overflowX);",
     "    const clipsY = clipsOverflow(style.overflowY);",
     "    let bounds = inherited;",
@@ -7048,10 +7076,18 @@ function buildHtmlPreviewScript(previewId: string, heavyContent: boolean) {
     "    if (!Number.isFinite(rect.right) || !Number.isFinite(rect.bottom)) return;",
     "    if (rect.width === 0 && rect.height === 0) return;",
     "    const clip = getClipBounds(element.parentElement);",
-    "    const left = Math.max(rect.left, clip.left) + scrollX;",
-    "    const top = Math.max(rect.top, clip.top) + scrollY;",
-    "    const right = Math.min(rect.right, clip.right) + scrollX;",
-    "    const bottom = Math.min(rect.bottom, clip.bottom) + scrollY;",
+    "    let left = Math.max(rect.left, clip.left) + scrollX;",
+    "    let top = Math.max(rect.top, clip.top) + scrollY;",
+    "    let right = Math.min(rect.right, clip.right) + scrollX;",
+    "    let bottom = Math.min(rect.bottom, clip.bottom) + scrollY;",
+    "    const frameViewportWidth = window.innerWidth || root?.clientWidth || 0;",
+    "    if (frameViewportWidth > 0 && (rect.left < 0 || rect.right > frameViewportWidth)) {",
+    "      const selfStyle = window.getComputedStyle(element);",
+    "      if (selfStyle.position === \"fixed\" && selfStyle.pointerEvents === \"none\") {",
+    "        left = Math.max(left, 0);",
+    "        right = Math.min(right, frameViewportWidth);",
+    "      }",
+    "    }",
     "    if (right <= left || bottom <= top) return;",
     "    /* CSS determines media size; bitmap dimensions and SVG viewBoxes are drawing coordinates. */",
     "    if (element instanceof HTMLCanvasElement || element instanceof HTMLImageElement ||",
@@ -7317,39 +7353,6 @@ function getIsolatedHtmlPreviewFrame(previewId: string) {
   const url = new URL("/html-preview-frame.html", origin);
   url.hash = encodeURIComponent(previewId);
   return { origin, url: url.toString() };
-}
-
-function stabilizeHtmlPreviewViewportUnits(content: string) {
-  const convertViewportUnits = (value: string) =>
-    value.replace(
-      /(\d+(?:\.\d+)?)(?:dvh|svh|lvh|vh)\b/gi,
-      (match, rawValue: string) => {
-        const percentage = Number(rawValue);
-        if (!Number.isFinite(percentage)) return match;
-        if (percentage === 100) return "var(--TH-viewport-height)";
-        return `calc(var(--TH-viewport-height) * ${percentage / 100})`;
-      },
-    );
-
-  let stabilized = content.replace(
-    /(min-height\s*:\s*)([^;{}]*?\d+(?:\.\d+)?(?:dvh|svh|lvh|vh))(?=\s*[;}])/gi,
-    (_match, prefix: string, value: string) => `${prefix}${convertViewportUnits(value)}`,
-  );
-  stabilized = stabilized.replace(
-    /(\.style\.minHeight\s*=\s*(["']))([\s\S]*?)(\2)/gi,
-    (match, prefix: string, _quote: string, value: string, suffix: string) =>
-      /\d+(?:\.\d+)?(?:dvh|svh|lvh|vh)\b/i.test(value)
-        ? `${prefix}${convertViewportUnits(value)}${suffix}`
-        : match,
-  );
-  stabilized = stabilized.replace(
-    /(setProperty\s*\(\s*(["'])min-height\2\s*,\s*(["']))([\s\S]*?)(\3\s*\))/gi,
-    (match, prefix: string, _firstQuote: string, _secondQuote: string, value: string, suffix: string) =>
-      /\d+(?:\.\d+)?(?:dvh|svh|lvh|vh)\b/i.test(value)
-        ? `${prefix}${convertViewportUnits(value)}${suffix}`
-        : match,
-  );
-  return stabilized;
 }
 
 function isolateHtmlPreviewParentReferences(content: string) {

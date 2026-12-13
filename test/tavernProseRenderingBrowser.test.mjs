@@ -77,6 +77,37 @@ try {
   assert.equal(await mixedMessage.locator(".mes_text > p.chat-text-part").count(), 3);
   assert.equal(await mixedMessage.locator("details > summary").innerText(), "摘要",
     "adjacent real HTML panels retain their own rendering");
+
+  // Unclosed tags inside a preceding CoT HTML wrapper, duplicate <content>, single-newline prose, and native reasoning + HTML width cap.
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const cotAndDuplicate = `<div class="cot-box"><style>.cot-box{padding:6px;background:#111;color:#eee}</style><details><summary>折叠思考</summary><div><thinking>草稿 <image> 未闭合</div></details></div>\n<content>\n<content>\n第一行叙事。\n「第二行对白。」\n第三行动作。\n\n独立第二段。\n</content>\n\`\`\`\n<!doctype html><html><body style="margin:0"><div style="padding:8px;background:#222;color:#fff">状态栏</div></body></html>\n\`\`\``;
+  await page.evaluate(content => window.TavernHelper.createChatMessages([{ role: "assistant", message: content }]), cotAndDuplicate);
+  const cotMessage = page.locator('#chat .mes[mesid="7"]');
+  await cotMessage.locator(".mes_text > p.chat-text-part").first().waitFor();
+  assert.equal(await cotMessage.locator(".mes_text > p.chat-text-part").count(), 2,
+    "prose after unclosed tags in CoT HTML and duplicate <content> stays in Markdown paragraphs");
+  assert.doesNotMatch(await cotMessage.locator(".mes_text").innerText(), /<content>/i,
+    "duplicate <content> must not leak literal tag text");
+  const singleBreakParagraph = cotMessage.locator(".mes_text > p.chat-text-part").first();
+  const singleBreakMetrics = await singleBreakParagraph.evaluate(el => ({
+    whiteSpace: getComputedStyle(el).whiteSpace,
+    height: el.getBoundingClientRect().height,
+    lineHeight: parseFloat(getComputedStyle(el).lineHeight) || 24,
+  }));
+  assert.equal(singleBreakMetrics.whiteSpace, "pre-wrap");
+  assert.ok(singleBreakMetrics.height > singleBreakMetrics.lineHeight * 2.2,
+    "single-newline dialogue lines retain line breaks in tavernCompatible mode");
+
+  await page.getByLabel("多段气泡", { exact: true }).evaluate(input => input.click());
+  await page.evaluate(() => window.TavernHelper.createChatMessages([
+    { role: "assistant", message: "<content>\n短句第一行。\n短句第二行。\n</content>" },
+  ]));
+  const multiBubbleFloor = page.locator('#chat .mes[mesid="8"]');
+  await multiBubbleFloor.first().waitFor();
+  assert.equal(await multiBubbleFloor.count(), 1, "multi-bubble mode must not split XML/HTML wrappers into separate bubbles");
+  assert.doesNotMatch(await multiBubbleFloor.locator(".mes_text").innerText(), /<\/?content>/i);
+  await page.getByLabel("多段气泡", { exact: true }).evaluate(input => input.click());
+
   await page.getByLabel("渲染 HTML", { exact: true }).evaluate(input => input.click());
   assert.equal(await page.locator('#chat .mes[mesid="2"] .mes_text > p.chat-text-part').count(), 3,
     "prose layout also works with HTML rendering disabled");

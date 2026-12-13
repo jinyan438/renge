@@ -33,8 +33,9 @@ const fixedCard = `<style>body{margin:8px}.fixed{width:1600px;height:500px;backg
 const compactCard = `<style>body{margin:0;font:16px/1.5 sans-serif}.compact{padding:4px;background:#fff1f5}summary{cursor:pointer}</style>
 <main class="compact"><details class="visible-panel" open><summary>状态详情</summary><div style="height:180px">展开的内容</div></details>
 <div hidden><details open><summary>隐藏模板</summary><div style="height:2000px">不可见的内容</div></details></div></main>`;
+const centeredStageCard = `<style>*{margin:0;padding:0;box-sizing:border-box}body{background:#1e2436;display:flex;justify-content:center;align-items:center;min-height:100vh;overflow:hidden}.map-stage{position:relative;width:100vw;max-width:480px;height:100vh;max-height:560px;background:#4facfe}</style><div class="map-stage"><div style="padding:16px;color:#fff">世界舞台</div></div>`;
 const documents = [responsiveCard, fixedCard, `${responsiveCard}<!--${"heavy fixture ".repeat(42_000)}-->`, compactCard,
-  `${compactCard}<!--${"heavy fixture ".repeat(42_000)}-->`];
+  `${compactCard}<!--${"heavy fixture ".repeat(42_000)}-->`, centeredStageCard];
 let server, browser, page;
 try {
   await mkdir(".runtime", { recursive: true });
@@ -70,11 +71,19 @@ try {
     const locator = message.locator("iframe.chat-html-frame");
     await locator.waitFor();
     const frame = await (await locator.elementHandle()).contentFrame();
-    await frame.locator(index === 1 ? ".fixed" : index >= 3 ? ".compact" : ".card").waitFor();
-    for (const width of [1440, 390, 1440]) {
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
-      await locator.scrollIntoViewIfNeeded();
-      if (index >= 3) {
+      await frame.locator(index === 1 ? ".fixed" : index === 5 ? ".map-stage" : index >= 3 ? ".compact" : ".card").waitFor();
+      for (const width of [1440, 390, 1440]) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+        await locator.scrollIntoViewIfNeeded();
+        if (index === 5) {
+          await frame.waitForFunction(() => {
+            const rect = document.querySelector(".map-stage").getBoundingClientRect();
+            return rect.height === 560 && Math.abs(rect.top) <= 1 && Math.abs(innerHeight - rect.bottom) <= 1;
+          });
+          const frameBox = await locator.boundingBox();
+          assert.ok(frameBox.height >= 559 && frameBox.height <= 562,
+            "body min-height:100vh flex centering must not leave empty vertical bands above or below capped stages");
+        } else if (index >= 3) {
         for (const open of [true, false, true, false]) {
           await frame.locator(".visible-panel").evaluate((element, open) => { element.open = open; }, open);
           await frame.waitForFunction(() => {

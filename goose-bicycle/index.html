@@ -1,0 +1,1057 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>鹅骑车 · Goose on a Bicycle · 3D</title>
+<style>
+  :root{
+    --panel-bg: rgba(16,20,28,.62);
+    --panel-bd: rgba(255,255,255,.14);
+    --accent:#ffd166;
+    --accent2:#7ee0a8;
+    --txt:#eef2f7;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:#05070c;color:var(--txt);
+    font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;}
+  #stage{position:fixed;inset:0}
+  canvas{display:block}
+
+  /* ---------- HUD ---------- */
+  #panel{
+    position:fixed;left:14px;top:14px;width:264px;padding:12px 13px 13px;
+    background:var(--panel-bg);border:1px solid var(--panel-bd);border-radius:14px;
+    backdrop-filter:blur(12px) saturate(1.2);-webkit-backdrop-filter:blur(12px) saturate(1.2);
+    box-shadow:0 12px 40px rgba(0,0,0,.45);z-index:20;
+    transition:transform .28s ease,opacity .28s ease;
+  }
+  #panel.hidden{transform:translateX(-116%);opacity:0}
+  #panel h1{margin:0 0 2px;font-size:14px;letter-spacing:.5px;display:flex;align-items:center;gap:7px}
+  #panel h1 .dot{width:8px;height:8px;border-radius:50%;background:var(--accent2);box-shadow:0 0 10px var(--accent2)}
+  #panel .sub{font-size:10.5px;opacity:.62;margin:0 0 10px;line-height:1.5}
+  .row{margin:9px 0}
+  .row label{display:flex;justify-content:space-between;font-size:11px;opacity:.85;margin-bottom:4px}
+  .row label b{color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums}
+  input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:4px;border-radius:3px;
+    background:linear-gradient(90deg,var(--accent) 0%,var(--accent) var(--p,50%),rgba(255,255,255,.18) var(--p,50%));outline:none}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;
+    background:#fff;border:2px solid var(--accent);cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.5)}
+  input[type=range]::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:#fff;border:2px solid var(--accent);cursor:pointer}
+  .btns{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-top:10px}
+  button{
+    font:inherit;font-size:11.5px;color:var(--txt);padding:7px 6px;border-radius:9px;cursor:pointer;
+    background:rgba(255,255,255,.07);border:1px solid var(--panel-bd);transition:.16s;
+  }
+  button:hover{background:rgba(255,255,255,.16);border-color:var(--accent);transform:translateY(-1px)}
+  button.on{background:rgba(255,209,102,.2);border-color:var(--accent);color:#fff}
+  .btns.three{grid-template-columns:repeat(3,1fr)}
+  .sep{height:1px;background:var(--panel-bd);margin:11px 0 3px}
+
+  /* ---------- stats ---------- */
+  #stats{position:fixed;right:14px;top:14px;z-index:20;text-align:right;
+    background:var(--panel-bg);border:1px solid var(--panel-bd);border-radius:14px;padding:10px 13px;
+    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font-variant-numeric:tabular-nums}
+  #stats .big{font-size:26px;font-weight:700;color:var(--accent);line-height:1}
+  #stats .unit{font-size:10px;opacity:.6;margin-left:3px}
+  #stats .line{font-size:10.5px;opacity:.7;margin-top:5px}
+
+  #hint{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:20;
+    font-size:11px;opacity:.55;background:rgba(0,0,0,.4);padding:6px 12px;border-radius:20px;
+    border:1px solid rgba(255,255,255,.1);white-space:nowrap}
+  #toggle{position:fixed;left:14px;top:14px;z-index:21;width:34px;height:34px;padding:0;border-radius:11px;
+    display:none;align-items:center;justify-content:center;font-size:15px}
+  #toggle.show{display:flex}
+
+  /* ---------- toast ---------- */
+  #toast{position:fixed;left:50%;top:70px;transform:translate(-50%,-14px);z-index:30;
+    background:rgba(255,209,102,.92);color:#20180a;font-size:12.5px;font-weight:600;
+    padding:8px 16px;border-radius:22px;opacity:0;pointer-events:none;transition:.3s}
+  #toast.show{opacity:1;transform:translate(-50%,0)}
+
+  /* ---------- loader ---------- */
+  #loader{position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;gap:16px;
+    align-items:center;justify-content:center;background:radial-gradient(circle at 50% 40%,#16203a,#05070c 70%);
+    transition:opacity .6s ease}
+  #loader.gone{opacity:0;pointer-events:none}
+  .spin{width:46px;height:46px;border-radius:50%;border:3px solid rgba(255,255,255,.15);
+    border-top-color:var(--accent);animation:sp 1s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  #loader p{font-size:12.5px;opacity:.75;margin:0;letter-spacing:1px}
+  #err{max-width:520px;text-align:center;font-size:12px;line-height:1.7;color:#ffb4a2;display:none;padding:0 20px}
+  @media (max-width:720px){
+    #panel{width:calc(100% - 28px)}
+    #stats{top:auto;bottom:52px;right:14px}
+    #hint{display:none}
+  }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+
+<button id="toggle" title="显示/隐藏面板">☰</button>
+
+<div id="panel">
+  <h1><span class="dot"></span>鹅 · 骑自行车</h1>
+  <p class="sub">全程序化建模 · 无外部模型贴图<br>骨骼 IK 蹬车 / 昼夜循环 / 合成音效</p>
+
+  <div class="row"><label>骑行速度 <b id="vSpeed">18 km/h</b></label>
+    <input id="sSpeed" type="range" min="0" max="60" step="1" value="18"></div>
+  <div class="row"><label>蛇形摆尾 <b id="vSteer">45%</b></label>
+    <input id="sSteer" type="range" min="0" max="100" step="1" value="45"></div>
+  <div class="row"><label>时间 <b id="vTime">10:30</b></label>
+    <input id="sTime" type="range" min="0" max="24" step="0.05" value="10.5"></div>
+  <div class="row"><label>雾气浓度 <b id="vFog">30%</b></label>
+    <input id="sFog" type="range" min="0" max="100" step="1" value="30"></div>
+  <div class="row"><label>泛光强度 <b id="vBloom">40%</b></label>
+    <input id="sBloom" type="range" min="0" max="100" step="1" value="40"></div>
+
+  <div class="sep"></div>
+  <div class="btns three">
+    <button id="bChase" class="on">跟随</button>
+    <button id="bOrbit">自由</button>
+    <button id="bPod">鹅眼</button>
+  </div>
+  <div class="btns">
+    <button id="bHonk">🪿 叫一声</button>
+    <button id="bNight">🌙 昼夜</button>
+    <button id="bBrake">🛑 刹车</button>
+    <button id="bCam">🎬 电影镜</button>
+  </div>
+</div>
+
+<div id="stats">
+  <div><span class="big" id="kmh">18.0</span><span class="unit">km/h</span></div>
+  <div class="line">里程 <span id="odo">0.00</span> km</div>
+  <div class="line">踏频 <span id="cad">0</span> rpm · <span id="fps">60</span> fps</div>
+</div>
+
+<div id="hint">W/S 加减速 · A/D 转向 · Space 刹车 · H 叫声 · C 切换视角 · N 昼夜 · Tab 面板</div>
+<div id="toast"></div>
+
+<div id="loader">
+  <div class="spin"></div>
+  <p>正在装配自行车与鹅……</p>
+  <div id="err"></div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* =========================================================================
+   0. 基础工具
+   ========================================================================= */
+const clamp = (v,a,b)=>Math.min(b,Math.max(a,v));
+const lerp  = (a,b,t)=>a+(b-a)*t;
+const rand  = (a,b)=>a+Math.random()*(b-a);
+const $     = id=>document.getElementById(id);
+const UP    = new THREE.Vector3(0,1,0);
+const tmpV  = new THREE.Vector3();
+
+function toast(msg,ms=1400){
+  const t=$('toast'); t.textContent=msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t=setTimeout(()=>t.classList.remove('show'),ms);
+}
+
+/* =========================================================================
+   1. 渲染器 / 场景 / 相机
+   ========================================================================= */
+const stage = $('stage');
+const renderer = new THREE.WebGLRenderer({antialias:true, powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x9fc6e8, 0.012);
+
+const camera = new THREE.PerspectiveCamera(52, innerWidth/innerHeight, 0.05, 900);
+camera.position.set(-3.4, 1.9, 3.6);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 1.2;
+controls.maxDistance = 40;
+controls.maxPolarAngle = Math.PI*0.495;
+controls.target.set(0,0.8,0);
+controls.enabled = false;
+
+/* =========================================================================
+   2. 程序化贴图（Canvas 生成，零外部资源）
+   ========================================================================= */
+function cvs(w,h){ const c=document.createElement('canvas'); c.width=w; c.height=h; return c; }
+
+function grassTexture(){
+  const c=cvs(512,512), g=c.getContext('2d');
+  g.fillStyle='#4c7a3d'; g.fillRect(0,0,512,512);
+  for(let i=0;i<9000;i++){
+    const x=Math.random()*512,y=Math.random()*512,l=rand(2,7);
+    g.strokeStyle=`hsl(${rand(84,112)},${rand(28,52)}%,${rand(20,44)}%)`;
+    g.lineWidth=rand(.6,1.7); g.beginPath(); g.moveTo(x,y); g.lineTo(x+rand(-2,2),y-l); g.stroke();
+  }
+  for(let i=0;i<260;i++){
+    g.fillStyle=`hsla(${rand(40,70)},50%,${rand(35,60)}%,.5)`;
+    g.beginPath(); g.arc(Math.random()*512,Math.random()*512,rand(1,3),0,7); g.fill();
+  }
+  const t=new THREE.CanvasTexture(c);
+  t.wrapS=t.wrapT=THREE.RepeatWrapping; t.colorSpace=THREE.SRGBColorSpace;
+  t.anisotropy=renderer.capabilities.getMaxAnisotropy();
+  return t;
+}
+
+function roadTexture(){
+  const c=cvs(256,1024), g=c.getContext('2d');
+  g.fillStyle='#3a3a40'; g.fillRect(0,0,256,1024);
+  for(let i=0;i<26000;i++){
+    g.fillStyle=`rgba(${rand(90,170)|0},${rand(90,170)|0},${rand(95,180)|0},${rand(.03,.16)})`;
+    g.fillRect(Math.random()*256,Math.random()*1024,rand(1,3),rand(1,3));
+  }
+  // 边缘白线：canvas 横向 = 道路走向，纵向 = 路宽
+  g.fillStyle='rgba(235,235,225,.82)'; g.fillRect(0,26,256,9); g.fillRect(0,989,256,9);
+  // 中央虚线
+  g.fillStyle='rgba(255,208,90,.9)';
+  for(let x=0;x<256;x+=128) g.fillRect(x,506,74,10);
+  const t=new THREE.CanvasTexture(c);
+  t.wrapS=t.wrapT=THREE.RepeatWrapping; t.colorSpace=THREE.SRGBColorSpace;
+  t.anisotropy=renderer.capabilities.getMaxAnisotropy();
+  return t;
+}
+
+function featherTexture(){
+  const c=cvs(64,64), g=c.getContext('2d');
+  g.clearRect(0,0,64,64);
+  const grd=g.createRadialGradient(32,32,1,32,32,30);
+  grd.addColorStop(0,'rgba(255,255,255,1)');
+  grd.addColorStop(.55,'rgba(255,255,255,.55)');
+  grd.addColorStop(1,'rgba(255,255,255,0)');
+  g.fillStyle=grd; g.beginPath(); g.ellipse(32,32,30,15,0,0,7); g.fill();
+  const t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace; return t;
+}
+
+/* =========================================================================
+   3. 天空穹顶 / 星空 / 灯光
+   ========================================================================= */
+const skyUniforms = {
+  topColor:{value:new THREE.Color(0x2b6fd6)},
+  midColor:{value:new THREE.Color(0x9fc6e8)},
+  botColor:{value:new THREE.Color(0xe8d9b8)},
+  sunDir:{value:new THREE.Vector3(0.4,0.7,0.3)},
+  sunColor:{value:new THREE.Color(0xfff0c0)},
+};
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(420,32,20),
+  new THREE.ShaderMaterial({
+    side:THREE.BackSide, depthWrite:false, fog:false, uniforms:skyUniforms,
+    vertexShader:`varying vec3 vP; void main(){ vP=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);} `,
+    fragmentShader:`
+      uniform vec3 topColor,midColor,botColor,sunColor; uniform vec3 sunDir; varying vec3 vP;
+      void main(){
+        vec3 d=normalize(vP);
+        float h=d.y;
+        vec3 col = h>0.0 ? mix(midColor,topColor,pow(clamp(h,0.,1.),0.55))
+                         : mix(midColor,botColor,pow(clamp(-h,0.,1.),0.45));
+        float s=max(dot(d,normalize(sunDir)),0.0);
+        col += sunColor*pow(s,220.0)*2.2;          // 日轮
+        col += sunColor*pow(s,7.0)*0.30;           // 光晕
+        gl_FragColor=vec4(col,1.0);
+      }`
+  })
+);
+sky.frustumCulled=false; scene.add(sky);
+
+// 星空
+const starGeo=new THREE.BufferGeometry();
+{
+  const N=1400, p=new Float32Array(N*3);
+  for(let i=0;i<N;i++){
+    const u=Math.random()*2-1, th=Math.random()*Math.PI*2, r=380;
+    const s=Math.sqrt(1-u*u);
+    p[i*3]=r*s*Math.cos(th); p[i*3+1]=Math.abs(r*u)*0.9+8; p[i*3+2]=r*s*Math.sin(th);
+  }
+  starGeo.setAttribute('position',new THREE.BufferAttribute(p,3));
+}
+const starMat=new THREE.PointsMaterial({color:0xffffff,size:1.5,sizeAttenuation:true,transparent:true,opacity:0,depthWrite:false,fog:false});
+const stars=new THREE.Points(starGeo,starMat); scene.add(stars);
+
+const hemi=new THREE.HemisphereLight(0xbdd8ff,0x4a6b3a,0.75); scene.add(hemi);
+const sun=new THREE.DirectionalLight(0xfff2d0,2.6);
+sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);
+sun.shadow.camera.near=1; sun.shadow.camera.far=60;
+const S=14;
+sun.shadow.camera.left=-S; sun.shadow.camera.right=S;
+sun.shadow.camera.top=S;   sun.shadow.camera.bottom=-S;
+sun.shadow.bias=-0.0009;
+scene.add(sun); scene.add(sun.target);
+const rim=new THREE.DirectionalLight(0x88bbff,0.5); rim.position.set(-4,3,-5); scene.add(rim);
+
+/* =========================================================================
+   4. 地面 / 道路 / 路旁景物
+   ========================================================================= */
+const gTex=grassTexture(); gTex.repeat.set(60,60);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(600,600),
+  new THREE.MeshStandardMaterial({map:gTex,roughness:1,metalness:0}));
+ground.rotation.x=-Math.PI/2; ground.position.y=-0.012; ground.receiveShadow=true; scene.add(ground);
+
+const rTex=roadTexture(); rTex.repeat.set(26,1);
+const road=new THREE.Mesh(new THREE.PlaneGeometry(420,7),
+  new THREE.MeshStandardMaterial({map:rTex,roughness:.85,metalness:.05}));
+road.rotation.x=-Math.PI/2; road.receiveShadow=true; scene.add(road);
+
+// 路肩土带
+const shoulder=new THREE.Mesh(new THREE.PlaneGeometry(420,1.4),
+  new THREE.MeshStandardMaterial({color:0x7a6a4a,roughness:1}));
+shoulder.rotation.x=-Math.PI/2; shoulder.position.set(0,0.004,4.1); shoulder.receiveShadow=true; scene.add(shoulder);
+const shoulder2=shoulder.clone(); shoulder2.position.z=-4.1; scene.add(shoulder2);
+
+// 可回收景物（树 / 电线杆 / 石头 / 花丛）
+const scenery=[];
+function makeTree(scale=1){
+  const g=new THREE.Group();
+  const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.09,.14,1.5,7),
+    new THREE.MeshStandardMaterial({color:0x6b4a2f,roughness:.95}));
+  trunk.position.y=.75; trunk.castShadow=true; g.add(trunk);
+  const leafMat=new THREE.MeshStandardMaterial({color:new THREE.Color().setHSL(rand(.22,.32),.55,rand(.26,.4)),roughness:.9});
+  for(let i=0;i<4;i++){
+    const b=new THREE.Mesh(new THREE.IcosahedronGeometry(rand(.5,.85),0),leafMat);
+    b.position.set(rand(-.4,.4),1.5+rand(0,.7),rand(-.4,.4));
+    b.castShadow=true; g.add(b);
+  }
+  g.scale.setScalar(scale); return g;
+}
+function makePole(){
+  const g=new THREE.Group();
+  const m=new THREE.MeshStandardMaterial({color:0x8a8f96,roughness:.6,metalness:.4});
+  const p=new THREE.Mesh(new THREE.CylinderGeometry(.07,.09,4.6,8),m); p.position.y=2.3; p.castShadow=true; g.add(p);
+  const bar=new THREE.Mesh(new THREE.BoxGeometry(.09,.09,1.3),m); bar.position.y=4.3; g.add(bar);
+  const lampMat=new THREE.MeshStandardMaterial({color:0x222,emissive:0xffd9a0,emissiveIntensity:0});
+  const lamp=new THREE.Mesh(new THREE.SphereGeometry(.16,12,10),lampMat); lamp.position.set(0,4.2,.55); g.add(lamp);
+  g.userData.lamp=lampMat; return g;
+}
+function makeBush(){
+  const g=new THREE.Group();
+  const m=new THREE.MeshStandardMaterial({color:0x3f6b34,roughness:1});
+  for(let i=0;i<3;i++){
+    const b=new THREE.Mesh(new THREE.IcosahedronGeometry(rand(.25,.45),0),m);
+    b.position.set(rand(-.3,.3),rand(.15,.35),rand(-.3,.3)); b.castShadow=true; g.add(b);
+  }
+  return g;
+}
+function makeFlowers(){
+  const g=new THREE.Group();
+  for(let i=0;i<7;i++){
+    const stem=new THREE.Mesh(new THREE.CylinderGeometry(.012,.012,.3,4),
+      new THREE.MeshStandardMaterial({color:0x4e7a3a}));
+    stem.position.set(rand(-.4,.4),.15,rand(-.4,.4)); g.add(stem);
+    const head=new THREE.Mesh(new THREE.SphereGeometry(.05,8,6),
+      new THREE.MeshStandardMaterial({color:new THREE.Color().setHSL(rand(0,1),.8,.6),roughness:.6}));
+    head.position.copy(stem.position).y=.32; g.add(head);
+  }
+  return g;
+}
+for(let i=0;i<54;i++){
+  const r=Math.random();
+  let o;
+  if(r<.5) o=makeTree(rand(.8,1.5));
+  else if(r<.68) o=makeBush();
+  else if(r<.82) o=makeFlowers();
+  else { o=makePole(); }
+  const side=Math.random()<.5?-1:1;
+  o.position.set(rand(-160,220), 0, side*rand(5.2,26));
+  if(o.userData && !o.userData.lamp) o.rotation.y=rand(0,7);
+  scene.add(o); scenery.push(o);
+}
+
+/* =========================================================================
+   5. 自行车（纯几何体装配）
+   ========================================================================= */
+const RIG = new THREE.Group();          // 整车 + 鹅，位于原点
+scene.add(RIG);
+
+const M = {
+  frame : new THREE.MeshStandardMaterial({color:0xd8433a,roughness:.32,metalness:.72}),
+  chrome: new THREE.MeshStandardMaterial({color:0xdfe4ea,roughness:.18,metalness:.95}),
+  dark  : new THREE.MeshStandardMaterial({color:0x1b1d22,roughness:.55,metalness:.35}),
+  rubber: new THREE.MeshStandardMaterial({color:0x141518,roughness:.92,metalness:.05}),
+  saddle: new THREE.MeshStandardMaterial({color:0x2a1b12,roughness:.6,metalness:.1}),
+  wood  : new THREE.MeshStandardMaterial({color:0xb07a3c,roughness:.7}),
+};
+
+function tube(a,b,r,mat,seg=10){
+  const dir=new THREE.Vector3().subVectors(b,a); const len=dir.length();
+  const m=new THREE.Mesh(new THREE.CylinderGeometry(r,r,len,seg),mat);
+  m.position.copy(a).addScaledVector(dir,.5);
+  m.quaternion.setFromUnitVectors(UP,dir.clone().normalize());
+  m.castShadow=true; return m;
+}
+const V=(x,y,z)=>new THREE.Vector3(x,y,z);
+
+const BIKE=new THREE.Group(); RIG.add(BIKE);
+
+// 关键坐标
+const BB   = V(0,0.30,0);          // 五通（曲轴中心）
+const REAR = V(-0.52,0.34,0);      // 后轮心
+const FRONT= V( 0.55,0.34,0);      // 前轮心
+const SEAT = V(-0.20,0.86,0);      // 座垫
+const HEAD = V( 0.44,0.86,0);      // 头管顶
+const WHEEL_R = 0.34;
+
+// 车架
+BIKE.add(tube(BB,V(-0.20,0.80,0),0.022,M.frame));                 // 座管
+BIKE.add(tube(BB,V(0.42,0.80,0),0.024,M.frame));                  // 下管
+BIKE.add(tube(V(-0.20,0.80,0),V(0.44,0.86,0),0.021,M.frame));     // 上管
+BIKE.add(tube(V(0.42,0.78,0),V(0.46,0.90,0),0.028,M.chrome));     // 头管
+for(const s of [-1,1]){
+  BIKE.add(tube(V(0,0.30,s*0.045),V(-0.52,0.34,s*0.045),0.014,M.frame)); // 后下叉
+  BIKE.add(tube(V(-0.20,0.80,s*0.03),V(-0.52,0.34,s*0.045),0.013,M.frame)); // 后上叉
+  BIKE.add(tube(V(0.43,0.79,s*0.03),V(0.55,0.34,s*0.045),0.016,M.chrome));  // 前叉
+}
+// 座垫
+const saddle=new THREE.Mesh(new THREE.CapsuleGeometry(0.075,0.16,6,12),M.saddle);
+saddle.rotation.z=Math.PI/2; saddle.scale.set(1,1,0.55);
+saddle.position.copy(SEAT).y+=0.03; saddle.castShadow=true; BIKE.add(saddle);
+BIKE.add(tube(V(-0.20,0.80,0),V(-0.20,0.87,0),0.016,M.chrome));
+
+// 车把
+const BAR=new THREE.Group(); BAR.position.copy(HEAD); BIKE.add(BAR);
+{
+  const stem=tube(V(0,0,0),V(0.06,0.10,0),0.017,M.chrome); BAR.add(stem);
+  const bar=new THREE.Mesh(new THREE.TorusGeometry(0.19,0.016,8,20,Math.PI*1.25),M.chrome);
+  bar.rotation.set(Math.PI/2,0,-Math.PI*0.12); bar.position.set(0.06,0.11,0);
+  bar.castShadow=true; BAR.add(bar);
+  for(const s of [-1,1]){
+    const grip=new THREE.Mesh(new THREE.CylinderGeometry(0.024,0.024,0.10,10),M.dark);
+    grip.rotation.x=Math.PI/2; grip.position.set(0.02,0.11,s*0.185); BAR.add(grip);
+  }
+  // 车铃
+  const bell=new THREE.Mesh(new THREE.SphereGeometry(0.035,14,10,0,7,0,1.6),M.chrome);
+  bell.position.set(0.10,0.15,0.13); BAR.add(bell);
+}
+
+// 车轮
+function makeWheel(){
+  const g=new THREE.Group();
+  const tire=new THREE.Mesh(new THREE.TorusGeometry(WHEEL_R,0.032,10,36),M.rubber);
+  tire.castShadow=true; g.add(tire);
+  const rimM=new THREE.Mesh(new THREE.TorusGeometry(WHEEL_R-0.035,0.014,8,36),M.chrome);
+  g.add(rimM);
+  const hub=new THREE.Mesh(new THREE.CylinderGeometry(0.035,0.035,0.07,12),M.dark);
+  hub.rotation.x=Math.PI/2; g.add(hub);
+  const spMat=new THREE.MeshStandardMaterial({color:0xcfd6dd,roughness:.3,metalness:.9});
+  for(let i=0;i<16;i++){
+    const a=i/16*Math.PI*2;
+    const sp=new THREE.Mesh(new THREE.CylinderGeometry(0.004,0.004,WHEEL_R-0.05,4),spMat);
+    sp.position.set(Math.cos(a)*(WHEEL_R-0.05)/2,Math.sin(a)*(WHEEL_R-0.05)/2,0);
+    sp.rotation.z=a-Math.PI/2;
+    g.add(sp);
+  }
+  // 反光片
+  const refl=new THREE.Mesh(new THREE.BoxGeometry(0.03,0.06,0.012),
+    new THREE.MeshStandardMaterial({color:0xff8a3d,emissive:0xff5a10,emissiveIntensity:.6}));
+  refl.position.set(0,WHEEL_R-0.09,0); g.add(refl);
+  return g;
+}
+const wheelR=makeWheel(); wheelR.position.copy(REAR); BIKE.add(wheelR);
+const wheelF=makeWheel(); wheelF.position.copy(FRONT); BIKE.add(wheelF);
+const steerGroup=new THREE.Group();   // 前叉转向组
+BIKE.add(steerGroup);
+
+// 曲轴 + 脚踏
+const CRANK=new THREE.Group(); CRANK.position.copy(BB); BIKE.add(CRANK);
+const CRANK_LEN=0.155;
+const pedals=[];
+for(const s of [1,-1]){
+  const arm=new THREE.Mesh(new THREE.BoxGeometry(0.026,CRANK_LEN,0.018),M.dark);
+  arm.position.y=CRANK_LEN/2*s; arm.castShadow=true; CRANK.add(arm);
+  const pd=new THREE.Group(); pd.position.set(0,CRANK_LEN*s,s*0.075); CRANK.add(pd);
+  const plate=new THREE.Mesh(new THREE.BoxGeometry(0.10,0.018,0.06),M.dark);
+  plate.castShadow=true; pd.add(plate);
+  pedals.push({group:pd,side:s});
+}
+const chainring=new THREE.Mesh(new THREE.TorusGeometry(0.085,0.008,6,26),M.chrome);
+chainring.position.copy(BB); chainring.position.z=0.055; BIKE.add(chainring);
+const cog=new THREE.Mesh(new THREE.TorusGeometry(0.038,0.007,6,20),M.chrome);
+cog.position.copy(REAR); cog.position.z=0.055; BIKE.add(cog);
+// 链条（上下两段）
+for(const [y0,y1] of [[0.085,-0.038],[-0.085,-0.038]]){
+  const a=V(BB.x,y0+BB.y,0.055), b=V(REAR.x,y1+REAR.y,0.055);
+  const c=tube(a,b,0.006,M.dark,6); BIKE.add(c);
+}
+
+/* =========================================================================
+   6. 鹅（程序化建模 + 动态脖颈）
+   ========================================================================= */
+const GOOSE=new THREE.Group(); RIG.add(GOOSE);
+const G = {
+  body : new THREE.MeshStandardMaterial({color:0xf6f3ea,roughness:.85,metalness:0}),
+  belly: new THREE.MeshStandardMaterial({color:0xfffdf6,roughness:.9}),
+  wing : new THREE.MeshStandardMaterial({color:0xe6e1d3,roughness:.9}),
+  tip  : new THREE.MeshStandardMaterial({color:0x2c2c30,roughness:.8}),
+  beak : new THREE.MeshStandardMaterial({color:0xf59a1e,roughness:.45}),
+  eye  : new THREE.MeshStandardMaterial({color:0x120e08,roughness:.15,metalness:.2}),
+  leg  : new THREE.MeshStandardMaterial({color:0xf08a1c,roughness:.55}),
+  foot : new THREE.MeshStandardMaterial({color:0xe8801a,roughness:.6}),
+};
+
+// 躯干
+const torso=new THREE.Mesh(new THREE.SphereGeometry(0.24,26,20),G.body);
+torso.scale.set(1.5,1.0,1.0); torso.position.set(-0.18,1.02,0); torso.castShadow=true; GOOSE.add(torso);
+const bellyM=new THREE.Mesh(new THREE.SphereGeometry(0.20,20,16),G.belly);
+bellyM.scale.set(1.4,0.8,0.95); bellyM.position.set(-0.16,0.94,0); GOOSE.add(bellyM);
+// 尾羽
+const tail=new THREE.Group(); tail.position.set(-0.52,1.06,0); GOOSE.add(tail);
+for(let i=0;i<5;i++){
+  const f=new THREE.Mesh(new THREE.ConeGeometry(0.045,0.24,6),i===2?G.tip:G.wing);
+  f.rotation.z=Math.PI/2+0.45; f.position.set(-0.06,0.02+ (i-2)*0.012,(i-2)*0.035);
+  f.scale.set(1,1,0.45); f.castShadow=true; tail.add(f);
+}
+// 翅膀
+function makeWing(side){
+  const w=new THREE.Group(); w.position.set(-0.20,1.06,side*0.19);
+  const main=new THREE.Mesh(new THREE.SphereGeometry(0.19,18,14),G.wing);
+  main.scale.set(1.45,0.62,0.22); main.castShadow=true; w.add(main);
+  for(let i=0;i<4;i++){
+    const f=new THREE.Mesh(new THREE.CapsuleGeometry(0.022,0.16,4,8),i===3?G.tip:G.wing);
+    f.rotation.z=Math.PI/2; f.rotation.y=side*0.2;
+    f.position.set(-0.16-i*0.02,-0.02-i*0.012,side*(0.02+i*0.012));
+    f.scale.set(1,1,0.6); w.add(f);
+  }
+  GOOSE.add(w); return w;
+}
+const wingL=makeWing(1), wingR=makeWing(-1);
+
+// 脖颈：每帧重建 TubeGeometry，实现真实摆动
+const NECK_BASE=V(0.02,1.14,0);
+const NECK_SEGS=22;
+const neckMat=new THREE.MeshStandardMaterial({color:0xf6f3ea,roughness:.8});
+let neckMesh=new THREE.Mesh(new THREE.BufferGeometry(),neckMat);
+neckMesh.castShadow=true; GOOSE.add(neckMesh);
+
+// 头
+const headGrp=new THREE.Group(); GOOSE.add(headGrp);
+{
+  const skull=new THREE.Mesh(new THREE.SphereGeometry(0.105,22,18),G.body);
+  skull.scale.set(1.18,1,0.95); skull.castShadow=true; headGrp.add(skull);
+  const beak=new THREE.Mesh(new THREE.ConeGeometry(0.055,0.19,10),G.beak);
+  beak.rotation.z=-Math.PI/2; beak.position.set(0.16,-0.012,0); beak.scale.set(1,1,0.72);
+  beak.castShadow=true; headGrp.add(beak);
+  const nose=new THREE.Mesh(new THREE.SphereGeometry(0.028,10,8),G.beak);
+  nose.position.set(0.10,0.02,0); nose.scale.set(1.3,.7,.9); headGrp.add(nose);
+  for(const s of [-1,1]){
+    const e=new THREE.Mesh(new THREE.SphereGeometry(0.021,12,10),G.eye);
+    e.position.set(0.055,0.035,s*0.075); headGrp.add(e);
+    const gl=new THREE.Mesh(new THREE.SphereGeometry(0.007,8,6),
+      new THREE.MeshBasicMaterial({color:0xffffff}));
+    gl.position.set(0.07,0.048,s*0.082); headGrp.add(gl);
+  }
+  // 头巾（小帽子，增加角色感）
+  const cap=new THREE.Mesh(new THREE.SphereGeometry(0.107,18,12,0,Math.PI*2,0,Math.PI*0.45),
+    new THREE.MeshStandardMaterial({color:0x2f6fd0,roughness:.5}));
+  cap.position.set(-0.005,0.028,0); cap.rotation.z=0.18; headGrp.add(cap);
+  const brim=new THREE.Mesh(new THREE.CylinderGeometry(0.115,0.115,0.012,18,1,false,-0.9,1.8),
+    new THREE.MeshStandardMaterial({color:0x24549f,roughness:.5}));
+  brim.position.set(0.03,0.045,0); brim.rotation.z=-0.12; headGrp.add(brim);
+}
+
+// 腿：两段骨骼 + IK
+function makeLeg(side){
+  const thigh=new THREE.Mesh(new THREE.CylinderGeometry(0.038,0.03,1,10),G.leg);
+  const shin =new THREE.Mesh(new THREE.CylinderGeometry(0.026,0.02,1,10),G.leg);
+  thigh.castShadow=shin.castShadow=true;
+  const foot=new THREE.Group();
+  const pad=new THREE.Mesh(new THREE.BoxGeometry(0.15,0.022,0.10),G.foot);
+  pad.position.x=0.02; pad.castShadow=true; foot.add(pad);
+  for(let i=0;i<3;i++){
+    const t=new THREE.Mesh(new THREE.ConeGeometry(0.022,0.07,6),G.foot);
+    t.rotation.z=-Math.PI/2; t.position.set(0.11,0,(i-1)*0.033); t.scale.set(1,1,0.5); foot.add(t);
+  }
+  RIG.add(thigh,shin,foot);   // 挂在整车坐标系下，脚才能精确锁在脚踏上
+  return {thigh,shin,foot,side,
+          hip:new THREE.Vector3(-0.14,0.88,side*0.12),
+          L1:0.42,L2:0.42};
+}
+const legs=[makeLeg(1),makeLeg(-1)];
+
+function setLimb(mesh,a,b,baseLen){
+  const dir=tmpV.subVectors(b,a); const len=dir.length()||0.001;
+  mesh.position.copy(a).addScaledVector(dir,0.5);
+  mesh.quaternion.setFromUnitVectors(UP,dir.clone().normalize());
+  mesh.scale.set(1,len/baseLen,1);
+}
+function solveIK(hip,foot,L1,L2,bend){
+  const d=new THREE.Vector3().subVectors(foot,hip);
+  let dist=clamp(d.length(),Math.abs(L1-L2)+0.02,L1+L2-0.01);
+  const dir=d.clone().normalize();
+  const a=(L1*L1-L2*L2+dist*dist)/(2*dist);
+  const h=Math.sqrt(Math.max(0,L1*L1-a*a));
+  const perp=new THREE.Vector3(-dir.y,dir.x,0).normalize();
+  if(perp.lengthSq()<0.001) perp.set(0,0,1);
+  return hip.clone().addScaledVector(dir,a).addScaledVector(perp,h*bend);
+}
+
+/* =========================================================================
+   7. 粒子：尾气尘土 + 羽毛
+   ========================================================================= */
+const featherTex=featherTexture();
+const DUST_N=220;
+const dustGeo=new THREE.BufferGeometry();
+const dustPos=new Float32Array(DUST_N*3), dustLife=new Float32Array(DUST_N);
+for(let i=0;i<DUST_N;i++) dustPos[i*3+1]=-99;      // 初始藏到地下，避免原点出现一团粒子
+dustGeo.setAttribute('position',new THREE.BufferAttribute(dustPos,3));
+const dust=new THREE.Points(dustGeo,new THREE.PointsMaterial({
+  map:featherTex,size:0.16,transparent:true,opacity:.42,depthWrite:false,
+  color:0xc9b48d,blending:THREE.NormalBlending}));
+dust.frustumCulled=false; scene.add(dust);
+let dustIdx=0;
+function emitDust(p){
+  const i=dustIdx=(dustIdx+1)%DUST_N;
+  dustPos[i*3]=p.x; dustPos[i*3+1]=p.y+0.02; dustPos[i*3+2]=p.z+rand(-.05,.05);
+  dustLife[i]=1;
+}
+const FEATHER_N=60;
+const feathers=[];
+for(let i=0;i<FEATHER_N;i++){
+  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:featherTex,color:0xfffaf0,transparent:true,opacity:0,depthWrite:false}));
+  s.scale.set(0.14,0.07,1); s.visible=false; scene.add(s);
+  feathers.push({s,v:new THREE.Vector3(),r:0,life:0});
+}
+function burstFeathers(n=14){
+  let c=0;
+  for(const f of feathers){
+    if(f.life>0) continue;
+    f.life=1; f.s.visible=true;
+    f.s.position.copy(headGrp.getWorldPosition(tmpV)).add(new THREE.Vector3(rand(-.1,.1),rand(-.05,.1),rand(-.1,.1)));
+    f.v.set(rand(-1.6,-.2),rand(.4,1.6),rand(-.9,.9));
+    f.r=rand(-4,4);
+    if(++c>=n) break;
+  }
+}
+
+/* =========================================================================
+   8. 音效（WebAudio 全合成）
+   ========================================================================= */
+let AC=null, windGain=null, windSrc=null;
+function audio(){ if(!AC){ AC=new (window.AudioContext||window.webkitAudioContext)(); } if(AC.state==='suspended')AC.resume(); return AC; }
+function honk(){
+  const ac=audio(), t=ac.currentTime;
+  const g=ac.createGain(); g.connect(ac.destination);
+  g.gain.setValueAtTime(0.0001,t);
+  g.gain.exponentialRampToValueAtTime(0.34,t+0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001,t+0.42);
+  const o1=ac.createOscillator(); o1.type='sawtooth';
+  o1.frequency.setValueAtTime(680,t); o1.frequency.exponentialRampToValueAtTime(300,t+0.34);
+  const o2=ac.createOscillator(); o2.type='square';
+  o2.frequency.setValueAtTime(340,t); o2.frequency.exponentialRampToValueAtTime(150,t+0.3);
+  const f=ac.createBiquadFilter(); f.type='bandpass'; f.Q.value=3.2;
+  f.frequency.setValueAtTime(1300,t); f.frequency.exponentialRampToValueAtTime(520,t+0.34);
+  const d=ac.createDelay(); d.delayTime.value=0.035;
+  const fb=ac.createGain(); fb.gain.value=0.24;
+  o1.connect(f); o2.connect(f); f.connect(d); d.connect(fb); fb.connect(d);
+  f.connect(g); d.connect(g);
+  o1.start(t); o2.start(t); o1.stop(t+0.45); o2.stop(t+0.45);
+}
+function bell(){
+  const ac=audio(),t=ac.currentTime;
+  [1760,2640].forEach((hz,i)=>{
+    const o=ac.createOscillator(),g=ac.createGain();
+    o.type='sine'; o.frequency.value=hz;
+    g.gain.setValueAtTime(0.0001,t);
+    g.gain.exponentialRampToValueAtTime(0.16/(i+1),t+0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+1.1);
+    o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t+1.2);
+  });
+}
+function startWind(){
+  const ac=audio();
+  const buf=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate);
+  const ch=buf.getChannelData(0);
+  for(let i=0;i<ch.length;i++) ch[i]=(Math.random()*2-1)*0.5;
+  windSrc=ac.createBufferSource(); windSrc.buffer=buf; windSrc.loop=true;
+  const f=ac.createBiquadFilter(); f.type='lowpass'; f.frequency.value=520;
+  windGain=ac.createGain(); windGain.gain.value=0;
+  windSrc.connect(f); f.connect(windGain); windGain.connect(ac.destination);
+  windSrc.start();
+}
+
+/* =========================================================================
+   9. 后期（泛光，失败自动降级）
+   ========================================================================= */
+let composer=null,bloomPass=null;
+try{
+  const [{EffectComposer},{RenderPass},{UnrealBloomPass},{OutputPass}]=await Promise.all([
+    import('three/addons/postprocessing/EffectComposer.js'),
+    import('three/addons/postprocessing/RenderPass.js'),
+    import('three/addons/postprocessing/UnrealBloomPass.js'),
+    import('three/addons/postprocessing/OutputPass.js'),
+  ]);
+  composer=new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene,camera));
+  bloomPass=new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),0.4,0.7,0.86);
+  composer.addPass(bloomPass);
+  composer.addPass(new OutputPass());
+}catch(e){ console.warn('bloom unavailable',e); }
+
+/* =========================================================================
+   10. 状态与交互
+   ========================================================================= */
+const state={
+  speed:18, targetSpeed:18, brake:false,
+  steer:0.45, steerPhase:0,
+  timeOfDay:10.5, autoNight:false,
+  fog:0.30, bloom:0.40,
+  cam:'chase', cine:0,
+  odo:0, wheelAng:0, crankAng:0, honkAnim:0,
+  sound:false,
+};
+
+function bindSlider(id,vid,fmt,cb){
+  const el=$(id),out=$(vid);
+  const upd=()=>{
+    const v=parseFloat(el.value);
+    el.style.setProperty('--p',((v-el.min)/(el.max-el.min)*100)+'%');
+    out.textContent=fmt(v); cb(v);
+  };
+  el.addEventListener('input',upd); upd();
+}
+bindSlider('sSpeed','vSpeed',v=>v.toFixed(0)+' km/h',v=>state.targetSpeed=v);
+bindSlider('sSteer','vSteer',v=>v.toFixed(0)+'%',v=>state.steer=v/100);
+bindSlider('sTime','vTime',v=>{const h=Math.floor(v)%24,m=Math.floor((v%1)*60);return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')},v=>state.timeOfDay=v);
+bindSlider('sFog','vFog',v=>v.toFixed(0)+'%',v=>state.fog=v/100);
+bindSlider('sBloom','vBloom',v=>v.toFixed(0)+'%',v=>state.bloom=v/100);
+
+const camBtns={chase:$('bChase'),orbit:$('bOrbit'),pod:$('bPod')};
+function setCam(mode){
+  state.cam=mode;
+  for(const k in camBtns) camBtns[k].classList.toggle('on',k===mode);
+  controls.enabled = (mode==='orbit');
+  if(mode==='orbit'){ controls.target.set(0,0.85,0); }
+  toast({chase:'跟随视角',orbit:'自由视角（拖拽/滚轮）',pod:'鹅眼第一人称'}[mode]);
+}
+camBtns.chase.onclick=()=>setCam('chase');
+camBtns.orbit.onclick=()=>setCam('orbit');
+camBtns.pod.onclick  =()=>setCam('pod');
+
+$('bHonk').onclick=()=>{ if(!state.sound){state.sound=true;startWind();} honk(); state.honkAnim=1; burstFeathers(16); };
+$('bNight').onclick=()=>{ state.autoNight=!state.autoNight; toast(state.autoNight?'昼夜自动流转':'昼夜已暂停'); };
+$('bBrake').onclick=()=>{ state.brake=!state.brake; $('bBrake').classList.toggle('on',state.brake); toast(state.brake?'刹车！':'松开刹车'); };
+$('bCam').onclick=()=>{ state.cine=(state.cine+1)%3; toast(['电影镜：关','电影镜：低角度','电影镜：环绕'][state.cine]); };
+
+$('toggle').onclick=()=>{ $('panel').classList.toggle('hidden'); };
+
+const keys={};
+addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase(); keys[k]=true;
+  if(k==='h'){ if(!state.sound){state.sound=true;startWind();} honk(); state.honkAnim=1; burstFeathers(18); }
+  if(k==='c'){ const m=['chase','orbit','pod']; setCam(m[(m.indexOf(state.cam)+1)%3]); }
+  if(k==='n'){ state.autoNight=!state.autoNight; toast(state.autoNight?'昼夜自动流转':'昼夜已暂停'); }
+  if(k==='tab'){ e.preventDefault(); $('panel').classList.toggle('hidden'); $('toggle').classList.toggle('show',$('panel').classList.contains('hidden')); }
+  if(k===' ') e.preventDefault();
+});
+addEventListener('keyup',e=>{ keys[e.key.toLowerCase()]=false; });
+addEventListener('blur',()=>{ for(const k in keys) keys[k]=false; });
+renderer.domElement.addEventListener('pointerdown',()=>{ if(!state.sound){state.sound=true;startWind();} });
+
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+  if(composer) composer.setSize(innerWidth,innerHeight);
+});
+
+/* =========================================================================
+   11. 昼夜 / 天空更新
+   ========================================================================= */
+const cDayTop=new THREE.Color(0x2f74d8), cDuskTop=new THREE.Color(0x2a2a55), cNightTop=new THREE.Color(0x050a1c);
+const cDayMid=new THREE.Color(0xa8cdec), cDuskMid=new THREE.Color(0xf08a52), cNightMid=new THREE.Color(0x101a33);
+const cDayBot=new THREE.Color(0xdfe8d8), cDuskBot=new THREE.Color(0x6b4a63), cNightBot=new THREE.Color(0x0a0f1e);
+const sunDir=new THREE.Vector3();
+
+function updateSky(){
+  const t=state.timeOfDay;
+  const ang=(t/24)*Math.PI*2 - Math.PI/2;      // 6点日出、18点日落
+  const elev=Math.sin(ang);
+  sunDir.set(Math.cos(ang)*0.55, elev, 0.42).normalize();
+
+  const day=clamp(elev*1.7+0.25,0,1);
+  const dusk=clamp(1-Math.abs(elev)*3.2,0,1);
+
+  const top=cNightTop.clone().lerp(cDayTop,day).lerp(cDuskTop,dusk*0.55);
+  const mid=cNightMid.clone().lerp(cDayMid,day).lerp(cDuskMid,dusk*0.8);
+  const bot=cNightBot.clone().lerp(cDayBot,day).lerp(cDuskBot,dusk*0.7);
+  skyUniforms.topColor.value.copy(top);
+  skyUniforms.midColor.value.copy(mid);
+  skyUniforms.botColor.value.copy(bot);
+  skyUniforms.sunDir.value.copy(sunDir);
+  skyUniforms.sunColor.value.setHSL(lerp(0.09,0.13,day),0.85,lerp(0.5,0.72,day));
+
+  sun.position.copy(sunDir).multiplyScalar(26);
+  sun.target.position.set(0,0,0);
+  sun.intensity=clamp(elev,0,1)*3.0+0.05;
+  sun.color.setHSL(lerp(0.055,0.12,day),lerp(0.9,0.35,day),lerp(0.55,0.75,day));
+  hemi.intensity=lerp(0.16,0.85,day);
+  hemi.color.copy(mid);
+  rim.intensity=lerp(0.35,0.15,day);
+  starMat.opacity=clamp(1-day*2.2,0,1)*0.95;
+
+  const fogCol=mid.clone();
+  scene.fog.color.copy(fogCol);
+  scene.fog.density=lerp(0.004,0.035,state.fog)*(1+dusk*0.6);
+  renderer.toneMappingExposure=lerp(0.85,1.12,day);
+
+  // 路灯
+  const lampOn=day<0.28;
+  for(const o of scenery) if(o.userData.lamp) o.userData.lamp.emissiveIntensity=lampOn?1.6:0;
+}
+
+/* =========================================================================
+   12. 动画主循环
+   ========================================================================= */
+const clock=new THREE.Clock();
+let fpsAcc=0,fpsN=0,fpsTimer=0;
+const camTarget=new THREE.Vector3(0,0.9,0);
+const camPos=new THREE.Vector3();
+const neckCurvePts=[];
+for(let i=0;i<=NECK_SEGS;i++) neckCurvePts.push(new THREE.Vector3());
+
+function animate(){
+  requestAnimationFrame(animate);
+  const dt=Math.min(clock.getDelta(),0.05);
+  const et=clock.elapsedTime;
+
+  /* --- 输入 --- */
+  if(keys['w']||keys['arrowup'])   state.targetSpeed=clamp(state.targetSpeed+22*dt,0,60);
+  if(keys['s']||keys['arrowdown']) state.targetSpeed=clamp(state.targetSpeed-26*dt,0,60);
+  state.brake = !!keys[' '] || $('bBrake').classList.contains('on');
+  const steerKey=(keys['a']||keys['arrowleft']?-1:0)+(keys['d']||keys['arrowright']?1:0);
+
+  /* --- 速度 --- */
+  const tgt=state.brake?0:state.targetSpeed;
+  state.speed += (tgt-state.speed)*clamp(dt*(state.brake?3.2:1.4),0,1);
+  const spd=state.speed/3.6;                 // m/s
+  state.odo += spd*dt/1000;
+
+  /* --- 昼夜自动 --- */
+  if(state.autoNight){
+    state.timeOfDay=(state.timeOfDay+dt*0.55)%24;
+    const el=$('sTime'); el.value=state.timeOfDay;
+    el.style.setProperty('--p',(state.timeOfDay/24*100)+'%');
+    const h=Math.floor(state.timeOfDay)%24,m=Math.floor((state.timeOfDay%1)*60);
+    $('vTime').textContent=String(h).padStart(2,'0')+':'+String(m).padStart(2,'0');
+  }
+  updateSky();
+
+  /* --- 转向 / 蛇形 --- */
+  state.steerPhase += dt*(0.7+spd*0.09);
+  const sway=Math.sin(state.steerPhase)*state.steer*0.42 + steerKey*0.5;
+  RIG.rotation.y = lerp(RIG.rotation.y, sway*0.30, clamp(dt*3,0,1));
+  RIG.position.z = lerp(RIG.position.z, sway*0.55, clamp(dt*2.4,0,1));
+  steerGroup.rotation.y = 0; // 前叉保持（视觉简化）
+  BAR.rotation.y = sway*0.35;
+  BAR.rotation.z = Math.sin(et*7)*0.02*clamp(spd/6,0,1);
+
+  /* --- 颠簸 --- */
+  const bump=(Math.sin(et*11.3)*0.5+Math.sin(et*17.7)*0.5)*0.006*clamp(spd/8,0,1.4);
+  RIG.position.y = bump;
+  GOOSE.position.y = Math.sin(et*6.1)*0.012*clamp(spd/6,0,1.5);
+  GOOSE.rotation.z = Math.sin(et*3.3)*0.02*clamp(spd/8,0,1);
+
+  /* --- 车轮 / 曲轴 --- */
+  const wheelSpin = spd/WHEEL_R;                       // rad/s
+  state.wheelAng += wheelSpin*dt;
+  wheelR.rotation.z=-state.wheelAng; wheelF.rotation.z=-state.wheelAng;
+  const gear=2.6;
+  state.crankAng += wheelSpin/gear*dt;
+  CRANK.rotation.z=-state.crankAng;
+  chainring.rotation.z=-state.crankAng;
+  cog.rotation.z=-state.wheelAng;
+  // 脚踏反向自转以保持水平（抵消曲轴旋转）
+  for(const p of pedals) p.group.rotation.z = state.crankAng;
+
+  /* --- 腿 IK 蹬车 ---
+     曲轴整体绕 Z 旋转 -crankAng，故脚踏位置 = BB + Rz(-a)·(0, s·L, 0) */
+  for(const leg of legs){
+    const s=leg.side, a=state.crankAng;
+    const footPos=new THREE.Vector3(
+      BB.x + s*CRANK_LEN*Math.sin(a),
+      BB.y + s*CRANK_LEN*Math.cos(a),
+      s*0.075);
+    leg.foot.position.copy(footPos).add(new THREE.Vector3(0.02,0.026,0));
+    leg.foot.rotation.z=Math.sin(a)*0.10;          // 脚掌随踏频轻微起伏
+    const knee=solveIK(leg.hip,footPos,leg.L1,leg.L2,1);
+    setLimb(leg.thigh,leg.hip,knee,1);
+    setLimb(leg.shin,knee,footPos,1);
+  }
+
+  /* --- 脖颈动态曲线 --- */
+  const honk=state.honkAnim;
+  state.honkAnim=Math.max(0,state.honkAnim-dt*2.2);
+  const wob=0.05+0.05*clamp(spd/12,0,1);
+  for(let i=0;i<=NECK_SEGS;i++){
+    const u=i/NECK_SEGS;
+    const p=neckCurvePts[i];
+    p.set(
+      NECK_BASE.x + u*(0.30+honk*0.06) + Math.sin(et*2.1+u*2.4)*wob*u,
+      NECK_BASE.y + u*(0.40+honk*0.20) + Math.sin(et*3.4+u*3.0)*wob*0.5*u - honk*0.06*u*u,
+      Math.sin(et*1.7+u*2.0)*wob*0.9*u*u
+    );
+  }
+  const curve=new THREE.CatmullRomCurve3(neckCurvePts);
+  const old=neckMesh.geometry;
+  neckMesh.geometry=new THREE.TubeGeometry(curve,NECK_SEGS,0.052,10,false);
+  // 颈部渐细
+  {
+    const pos=neckMesh.geometry.attributes.position;
+    // TubeGeometry 顶点按 (tubularSegments+1) 一组排列，做锥化
+    const per=11; // radialSegments+1
+    const base=new THREE.Vector3();
+    for(let s=0;s<=NECK_SEGS;s++){
+      const u=s/NECK_SEGS;
+      curve.getPointAt(Math.min(u,1),base);
+      const k=lerp(1,0.62,u);
+      for(let r=0;r<per;r++){
+        const idx=s*per+r;
+        if(idx>=pos.count) break;
+        tmpV.fromBufferAttribute(pos,idx).sub(base).multiplyScalar(k).add(base);
+        pos.setXYZ(idx,tmpV.x,tmpV.y,tmpV.z);
+      }
+    }
+    pos.needsUpdate=true; neckMesh.geometry.computeVertexNormals();
+  }
+  if(old) old.dispose();
+
+  // 头部跟随颈末
+  const endP=curve.getPointAt(1), tan=curve.getTangentAt(1);
+  headGrp.position.copy(endP).addScaledVector(tan,0.055);
+  const look=endP.clone().add(tan);
+  headGrp.lookAt(look);
+  headGrp.rotateY(-Math.PI/2);   // lookAt 使 +Z 指向切线，转 -90° 让喙(+X)朝前
+  headGrp.rotation.z += Math.sin(et*2.6)*0.06 + honk*0.35;
+
+  /* --- 翅膀 / 尾羽 --- */
+  const flap=Math.sin(et*4.2)*0.10*clamp(spd/10,0,1)+honk*0.5;
+  wingL.rotation.x=-flap; wingR.rotation.x=flap;
+  wingL.rotation.z=-0.12-honk*0.35; wingR.rotation.z=0.12+honk*0.35;
+  tail.rotation.z=Math.sin(et*3)*0.08+0.1;
+
+  /* --- 道路滚动 --- */
+  rTex.offset.x -= spd*dt/16.15;           // 420/26 = 16.15 单位每格
+  gTex.offset.x -= spd*dt/10;              // 600/60 = 10 单位每格
+
+  /* --- 景物回收 --- */
+  for(const o of scenery){
+    o.position.x -= spd*dt;
+    if(o.position.x < -70) o.position.x += 300;
+  }
+
+  /* --- 尘土 --- */
+  if(spd>1.2 && Math.random()<clamp(spd/14,0,1)){
+    emitDust(new THREE.Vector3(RIG.position.x-0.55,0.02,RIG.position.z+rand(-.06,.06)));
+  }
+  for(let i=0;i<DUST_N;i++){
+    if(dustLife[i]>0){
+      dustLife[i]-=dt*0.75;
+      dustPos[i*3]   -= spd*dt*0.6;
+      dustPos[i*3+1] += dt*0.35;
+      dustPos[i*3+2] += Math.sin(et+i)*dt*0.1;
+      if(dustLife[i]<=0){ dustPos[i*3+1]=-99; }
+    }
+  }
+  dustGeo.attributes.position.needsUpdate=true;
+  dust.material.opacity=0.42;
+
+  /* --- 羽毛 --- */
+  for(const f of feathers){
+    if(f.life<=0) continue;
+    f.life-=dt*0.42;
+    f.v.y-=dt*1.5; f.v.multiplyScalar(1-dt*0.9);
+    f.s.position.addScaledVector(f.v,dt);
+    f.s.position.x-=spd*dt*0.5;
+    f.s.material.opacity=clamp(f.life,0,1)*0.95;
+    f.s.material.rotation+=f.r*dt;
+    if(f.life<=0) f.s.visible=false;
+  }
+
+  /* --- 风声音量 --- */
+  if(windGain) windGain.gain.value=lerp(windGain.gain.value, clamp(spd/60,0,1)*0.10+0.008, dt*3);
+
+  /* --- 相机 --- */
+  const goosed=headGrp.getWorldPosition(tmpV);
+  if(state.cam==='chase'){
+    const back=state.cine===1?new THREE.Vector3(-2.0,0.45,1.5)
+             : state.cine===2?new THREE.Vector3(Math.cos(et*0.25)*3.4,1.5,Math.sin(et*0.25)*3.4)
+             : new THREE.Vector3(-2.9,1.55,2.5);
+    camPos.copy(RIG.position).add(back);
+    camera.position.lerp(camPos,clamp(dt*3.2,0,1));
+    camTarget.lerp(new THREE.Vector3(RIG.position.x+0.1,0.95,RIG.position.z),clamp(dt*4,0,1));
+    camera.lookAt(camTarget);
+  }else if(state.cam==='pod'){
+    const fwd=new THREE.Vector3(1,0,0).applyQuaternion(headGrp.getWorldQuaternion(new THREE.Quaternion()));
+    camera.position.copy(goosed).addScaledVector(fwd,0.16).add(new THREE.Vector3(0,0.05,0));
+    camera.lookAt(goosed.clone().addScaledVector(fwd,3).add(new THREE.Vector3(0,-0.25,0)));
+  }else{
+    controls.target.lerp(new THREE.Vector3(RIG.position.x,0.85,RIG.position.z),clamp(dt*4,0,1));
+    controls.update();
+  }
+  sky.position.copy(camera.position);
+  stars.position.copy(camera.position);
+
+  /* --- 渲染 --- */
+  if(composer && bloomPass){ bloomPass.strength=state.bloom*1.4; composer.render(); }
+  else renderer.render(scene,camera);
+
+  /* --- HUD --- */
+  fpsAcc+=1/dt; fpsN++; fpsTimer+=dt;
+  if(fpsTimer>0.4){
+    $('fps').textContent=Math.round(fpsAcc/fpsN);
+    fpsAcc=0;fpsN=0;fpsTimer=0;
+    $('kmh').textContent=state.speed.toFixed(1);
+    $('odo').textContent=state.odo.toFixed(2);
+    $('cad').textContent=Math.round((state.crankAng%(Math.PI*2))*0+ (wheelSpin/gear)*60/(Math.PI*2));
+  }
+}
+
+/* =========================================================================
+   13. 启动
+   ========================================================================= */
+updateSky();
+renderer.compile(scene,camera);
+requestAnimationFrame(()=>{
+  $('loader').classList.add('gone');
+  setTimeout(()=>{ $('loader').style.display='none'; },700);
+  toast('🪿 鹅已上车 · 按 H 听它叫一声',2200);
+});
+animate();
+
+addEventListener('error',e=>{
+  const box=$('err'); box.style.display='block';
+  box.textContent='运行时错误：'+(e.message||e);
+});
+</script>
+
+<script>
+// CDN 加载失败的兜底提示
+setTimeout(()=>{
+  const l=document.getElementById('loader');
+  if(l && !l.classList.contains('gone')){
+    document.getElementById('err').style.display='block';
+    document.getElementById('err').textContent='Three.js 资源加载较慢或失败，请检查网络后刷新页面。';
+  }
+},12000);
+</script>
+</body>
+</html>

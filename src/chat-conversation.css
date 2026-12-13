@@ -210,6 +210,10 @@
   padding: 6px 8px;
 }
 
+.chat-thread .chat-message.assistant .chat-bubble:is(.html-preview-bubble, :has(.chat-html-preview)) {
+  width: min(960px, 100%);
+}
+
 .chat-thread .chat-bubble.tool-run-bubble {
   width: 100%;
   max-width: 100%;

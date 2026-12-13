@@ -11,6 +11,7 @@ import {
   collectInheritedHtmlPreviewStyleResources,
   deferHtmlPreviewFontStylesheets,
   getHtmlPreviewLayoutSettleDelays,
+  hasRenderableHtmlStructure,
   injectHtmlPreviewHead,
   isHtmlPreviewRootTag,
   isTavernInlinePlaceholder,
@@ -19,6 +20,7 @@ import {
   normalizeRedundantTavernQuotePairs,
   stabilizeHtmlPreviewMapViewport,
   stabilizeHtmlPreviewRuntimeCompatibility,
+  stabilizeHtmlPreviewViewportUnits,
   TAVERN_INLINE_PLACEHOLDER_PATTERN,
   unwrapTavernProseWrappers,
   unwrapPackedHtmlPreviewDocument,
@@ -508,4 +510,63 @@ async function openBirthLocationSelection() {
   await openBirthLocationSelection();
 
   assert.deepEqual(calls, ["manage"]);
+});
+
+test("unwraps sibling and duplicate prose wrappers despite unclosed CoT or inline custom tags", () => {
+  const cotWithUnclosedTags = [
+    '<div class="cot-wrapper"><details><summary>思考</summary><div class="cot-inner"><thinking>草稿里提到 <image> 与 <content> 标签</div></details></div>',
+    "<maintext>",
+    "第一段正文。",
+    "",
+    "第二段正文。",
+    "</maintext>",
+  ].join("\n");
+  const afterCot = unwrapTavernProseWrappers(cotWithUnclosedTags, proseStandardTags);
+  assert.doesNotMatch(afterCot, /<\/?maintext>/);
+  assert.match(afterCot, /第一段正文。\n\n第二段正文。/);
+
+  const duplicateContent = "</planning>\n<content>\n<content>\n第一段。\n\n**第二段粗体。**\n</content>";
+  const afterDuplicate = unwrapTavernProseWrappers(duplicateContent, proseStandardTags);
+  assert.doesNotMatch(afterDuplicate, /<\/?content>/);
+  assert.match(afterDuplicate, /第一段。\n\n\*\*第二段粗体。\*\*/);
+
+  const orphanInlineUser = "<Status_block>\n角色：把与<user>的约定记在备忘录里\n</Status_block>";
+  const afterOrphanUser = unwrapTavernProseWrappers(orphanInlineUser, proseStandardTags);
+  assert.doesNotMatch(afterOrphanUser, /<\/?Status_block>/);
+  assert.match(afterOrphanUser, /把与<user>的约定记在备忘录里/);
+
+  const truncatedContent = "<content>\n第一段未闭合。\n\n第二段未闭合。";
+  const afterTruncated = unwrapTavernProseWrappers(truncatedContent, proseStandardTags);
+  assert.doesNotMatch(afterTruncated, /<content>/);
+  assert.equal(afterTruncated.trim(), "第一段未闭合。\n\n第二段未闭合。");
+});
+
+test("distinguishes real HTML frontends from bare XML prose/status wrappers", () => {
+  assert.equal(hasRenderableHtmlStructure("<Status_block></status_block>", proseStandardTags), false);
+  assert.equal(hasRenderableHtmlStructure("<maintext>\n第一段\n\n第二段\n</maintext>", proseStandardTags), false);
+  assert.equal(hasRenderableHtmlStructure("<content>纯文本段落</content>", proseStandardTags), false);
+  assert.equal(hasRenderableHtmlStructure("<catsay><details>点评</details></catsay>", proseStandardTags), true);
+  assert.equal(hasRenderableHtmlStructure('<story class="card">前端面板</story>', proseStandardTags), true);
+  assert.equal(hasRenderableHtmlStructure("<story-panel>自定义组件</story-panel>", proseStandardTags), true);
+});
+
+test("converts stage viewport heights without inflating root or fixed layers", () => {
+  const source = [
+    "<style>",
+    "body { min-height: 100vh; height: 100vh; display: flex; align-items: center; }",
+    "/* 舞台容器 */ .map-stage { height: 100vh; max-height: 850px; }",
+    ".modal { height: 90vh; }",
+    "#bg { position: fixed; width: 100vw; height: 100vh; }",
+    "@keyframes float { 0% { transform: translateY(100vh); } }",
+    "</style>",
+    '<div style="min-height: 50dvh;"><script>const tpl = "height: 100vh; min-height: 100vh;";</script></div>',
+  ].join("\n");
+  const transformed = stabilizeHtmlPreviewViewportUnits(source);
+  assert.match(transformed, /body \{ min-height: var\(--TH-viewport-height\); height: 100vh;/);
+  assert.match(transformed, /\.map-stage \{ height: var\(--TH-viewport-height\); max-height: 850px; \}/);
+  assert.match(transformed, /\.modal \{ height: 90vh; \}/);
+  assert.match(transformed, /#bg \{ position: fixed; width: 100vw; height: 100vh; \}/);
+  assert.match(transformed, /translateY\(100vh\)/);
+  assert.match(transformed, /style="min-height: calc\(var\(--TH-viewport-height\) \* 0\.5\);"/);
+  assert.match(transformed, /const tpl = "height: 100vh; min-height: 100vh;";/);
 });

@@ -144,6 +144,53 @@ export function isHtmlPreviewRootTag(
     (blockRootTags.has(normalizedTagName) || !standardTags.has(normalizedTagName));
 }
 
+export function hasRenderableHtmlStructure(
+  content: string,
+  standardTags: ReadonlySet<string>,
+) {
+  const trimmed = content.trim();
+  if (!trimmed) return false;
+  if (/<!doctype\s+html\b/i.test(trimmed)) return true;
+
+  const tagPattern =
+    /<\s*(?:\/\s*)?([A-Za-z][\w:-]*)((?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?)\s*\/?>/g;
+  let hasHtmlSemantics = false;
+  let match: RegExpExecArray | null;
+  while ((match = tagPattern.exec(trimmed))) {
+    const tagName = match[1].toLowerCase();
+    const attributes = match[2] ?? "";
+    if (standardTags.has(tagName) || tagName.includes("-")) {
+      hasHtmlSemantics = true;
+      break;
+    }
+    if (
+      /\b(?:style|class|id|role|tabindex|contenteditable|draggable|hidden|open|data-[\w-]+|aria-[\w-]+|on[a-z]+)\s*(?:=|$|\s)/i.test(
+        attributes,
+      )
+    ) {
+      hasHtmlSemantics = true;
+      break;
+    }
+  }
+  if (!hasHtmlSemantics) return false;
+
+  if (/<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<style[\s>]/i.test(trimmed)) {
+    return true;
+  }
+  return /<[a-z][\w:-]*(?:\s[^>]*)?>[\s\S]*<\/[a-z][\w:-]*>/i.test(trimmed);
+}
+
+const STANDALONE_PROSE_BOUNDARY_TAGS = new Set([
+  "content",
+  "maintext",
+  "story",
+  "scenario",
+  "narrative",
+  "scene",
+  "scenetext",
+  "prose",
+]);
+
 export function unwrapTavernProseWrappers(content: string, standardTags: ReadonlySet<string>) {
   type Wrapper = {
     name: string;
@@ -180,18 +227,39 @@ export function unwrapTavernProseWrappers(content: string, standardTags: Readonl
     } else if (tag) {
       const name = tag.toLowerCase();
       if (isClosing) {
-        // Only balanced wrappers qualify. Mismatched/unfinished markup keeps
-        // its original HTML recovery behavior.
-        if (parent?.name === name) {
-          parent.closeStart = match.index;
-          parent.end = tokens.lastIndex;
-          stack.pop();
+        let matchIndex = -1;
+        for (let index = stack.length - 1; index >= 0; index -= 1) {
+          if (stack[index].name === name) {
+            matchIndex = index;
+            break;
+          }
+        }
+        if (matchIndex >= 0) {
+          const target = stack[matchIndex];
+          const unclosedInner = stack.slice(matchIndex + 1);
+          stack.length = matchIndex;
+          const remainingSource = unclosedInner.length > 0 ? content.slice(tokens.lastIndex) : "";
+          for (const inner of unclosedInner) {
+            target.prose ||= inner.prose;
+            if (target.name !== "content") {
+              if (!inner.transparent) {
+                target.transparent = false;
+              } else if (inner.name !== target.name) {
+                const escapedInner = inner.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                if (new RegExp(`<\\s*/\\s*${escapedInner}\\s*>`, "i").test(remainingSource)) {
+                  target.transparent = false;
+                }
+              }
+            }
+          }
+          target.closeStart = match.index;
+          target.end = tokens.lastIndex;
           const outer = stack[stack.length - 1];
           if (outer) {
-            outer.prose ||= parent.prose;
-            if (outer.name !== "content" && !parent.transparent) outer.transparent = false;
+            outer.prose ||= target.prose;
+            if (outer.name !== "content" && !target.transparent) outer.transparent = false;
           }
-        } else if (parent) {
+        } else if (parent && parent.name !== "content") {
           parent.transparent = false;
         }
       } else if (isTavernInlinePlaceholder(match[0], standardTags)) {
@@ -219,13 +287,42 @@ export function unwrapTavernProseWrappers(content: string, standardTags: Readonl
     }
     cursor = tokens.lastIndex;
   }
+  const tailParent = stack[stack.length - 1];
+  if (tailParent && content.slice(cursor).trim()) tailParent.prose = true;
+
+  const isStandaloneLineTag = (start: number, openEnd: number) =>
+    (start === 0 || content[start - 1] === "\n") &&
+    /^[ \t]*\r?\n/.test(content.slice(openEnd));
+  const hasUnwrappedSameNameDescendant = (wrapper: Wrapper): boolean =>
+    wrapper.children.some(
+      (child) =>
+        (child.name === wrapper.name && child.transparent && child.end >= 0 && child.prose) ||
+        (child.transparent && hasUnwrappedSameNameDescendant(child)),
+    );
+  const hasProseInSubtree = (wrapper: Wrapper): boolean =>
+    wrapper.prose || wrapper.children.some((child) => child.transparent && hasProseInSubtree(child));
+
   const removals: Array<[number, number]> = [];
   const collect = (wrapper: Wrapper) => {
-    if (!wrapper.transparent || wrapper.end < 0 || !wrapper.prose) return;
-    removals.push([wrapper.start, wrapper.openEnd], [wrapper.closeStart, wrapper.end]);
-    // Comments were invisible in HTML and must stay invisible when the body
-    // switches to Markdown. Comments inside code/real HTML remain untouched.
-    removals.push(...wrapper.comments);
+    if (!wrapper.transparent) return;
+    if (wrapper.end >= 0) {
+      if (!wrapper.prose) return;
+      removals.push([wrapper.start, wrapper.openEnd], [wrapper.closeStart, wrapper.end]);
+      // Comments were invisible in HTML and must stay invisible when the body
+      // switches to Markdown. Comments inside code/real HTML remain untouched.
+      removals.push(...wrapper.comments);
+      wrapper.children.forEach(collect);
+      return;
+    }
+    if (
+      hasUnwrappedSameNameDescendant(wrapper) ||
+      (STANDALONE_PROSE_BOUNDARY_TAGS.has(wrapper.name) &&
+        isStandaloneLineTag(wrapper.start, wrapper.openEnd) &&
+        hasProseInSubtree(wrapper))
+    ) {
+      removals.push([wrapper.start, wrapper.openEnd]);
+      removals.push(...wrapper.comments);
+    }
     wrapper.children.forEach(collect);
   };
   roots.forEach(collect);
@@ -323,6 +420,76 @@ export function mergeWhitespaceSeparatedHtmlPreviewSegments(
   });
 
   return merged;
+}
+
+export function stabilizeHtmlPreviewViewportUnits(content: string) {
+  const convertViewportUnits = (value: string) =>
+    value.replace(
+      /(\d+(?:\.\d+)?)(?:dvh|svh|lvh|vh)\b/gi,
+      (match, rawValue: string) => {
+        const percentage = Number(rawValue);
+        if (!Number.isFinite(percentage)) return match;
+        if (percentage === 100) return "var(--TH-viewport-height)";
+        return `calc(var(--TH-viewport-height) * ${percentage / 100})`;
+      },
+    );
+
+  const convertMinHeightDeclarations = (source: string) =>
+    source.replace(
+      /(min-height\s*:\s*)([^;{}<>"]*?\d+(?:\.\d+)?(?:dvh|svh|lvh|vh))(?=\s*(?:[;}]|["']|$))/gi,
+      (_match, prefix: string, value: string) => `${prefix}${convertViewportUnits(value)}`,
+    );
+
+  let stabilized = content.replace(
+    /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,
+    (_match, openTag: string, cssBody: string, closeTag: string) => {
+      let nextCss = convertMinHeightDeclarations(cssBody);
+      nextCss = nextCss.replace(
+        /([^{}]+)\{([^{}]*)\}/g,
+        (ruleMatch, rawSelector: string, declarations: string) => {
+          const selector = rawSelector.replace(/\/\*[\s\S]*?\*\//g, "").trim();
+          if (
+            !selector ||
+            selector.startsWith("@") ||
+            /^(?:from|to|\d+(?:\.\d+)?%)$/i.test(selector) ||
+            /^(?:html|body|:root)(?:\s*,\s*(?:html|body|:root))*$/i.test(selector) ||
+            /\bposition\s*:\s*fixed\b/i.test(declarations)
+          ) {
+            return ruleMatch;
+          }
+          const updatedDeclarations = declarations.replace(
+            /(?<![-\w])(height\s*:\s*)(100(?:dvh|svh|lvh|vh))(?=\s*(?:!important\s*)?(?:[;}]|$))/gi,
+            (_declMatch, prefix: string) => `${prefix}var(--TH-viewport-height)`,
+          );
+          return updatedDeclarations === declarations
+            ? ruleMatch
+            : `${rawSelector}{${updatedDeclarations}}`;
+        },
+      );
+      return `${openTag}${nextCss}${closeTag}`;
+    },
+  );
+
+  stabilized = stabilized.replace(
+    /<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|(<[A-Za-z][\w:-]*(?:[^<>"']|"[^"]*"|'[^']*')*>)/gi,
+    (match, openTag?: string) =>
+      openTag && /\bstyle\s*=/i.test(openTag) ? convertMinHeightDeclarations(openTag) : match,
+  );
+  stabilized = stabilized.replace(
+    /(\.style\.minHeight\s*=\s*(["']))([\s\S]*?)(\2)/gi,
+    (match, prefix: string, _quote: string, value: string, suffix: string) =>
+      /\d+(?:\.\d+)?(?:dvh|svh|lvh|vh)\b/i.test(value)
+        ? `${prefix}${convertViewportUnits(value)}${suffix}`
+        : match,
+  );
+  stabilized = stabilized.replace(
+    /(setProperty\s*\(\s*(["'])min-height\2\s*,\s*(["']))([\s\S]*?)(\3\s*\))/gi,
+    (match, prefix: string, _firstQuote: string, _secondQuote: string, value: string, suffix: string) =>
+      /\d+(?:\.\d+)?(?:dvh|svh|lvh|vh)\b/i.test(value)
+        ? `${prefix}${convertViewportUnits(value)}${suffix}`
+        : match,
+  );
+  return stabilized;
 }
 
 export function stabilizeHtmlPreviewRuntimeCompatibility(content: string) {

@@ -6185,6 +6185,13 @@ summary:focus-visible {
 .chat-rendered-content {
   display: grid;
   gap: 10px;
+  min-width: 0;
+}
+
+.chat-rendered-content > *,
+.chat-markdown > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .chat-tavern-context {
@@ -6595,6 +6602,8 @@ summary:focus-visible {
 }
 
 .mes_text {
+  min-width: 0;
+  max-width: 100%;
   font-family: var(--chat-message-font-family, inherit);
   font-size: var(--chat-message-font-size, 16px);
 }
@@ -6632,6 +6641,7 @@ summary:focus-visible {
 
 .chat-markdown .chat-text-part {
   margin: 0;
+  white-space: pre-wrap;
   font-size: 1em;
   line-height: inherit;
 }
