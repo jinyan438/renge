@@ -271,7 +271,27 @@ body.right-sidebar-resizing * {
   box-shadow: 0 5px 16px rgba(0, 102, 221, 0.08);
 }
 
+.pocket-unread {
+  display: inline-grid;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  place-items: center;
+  border-radius: 10px;
+  background: #e54048;
+  color: #fff;
+  box-shadow: 0 0 0 1.5px #fff;
+  font: 600 10px/1 "Segoe UI", sans-serif;
+}
+
+.right-tool-icon .pocket-unread {
+  position: absolute;
+  top: -5px;
+  right: -6px;
+}
+
 .right-tool-icon {
+  position: relative;
   display: grid;
   width: 34px;
   height: 34px;

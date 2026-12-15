@@ -53,6 +53,7 @@ export type PocketProactiveLevel = 0 | 1 | 2;
 export type PocketEmotionProfile = {
   personality?: Partial<PocketEmotionPersonality>;
   zodiac?: PocketZodiac;
+  cycleEnabled?: boolean;
   cycleStart?: string; // YYYY-MM-DD
   courage?: number; // 0~100
   sleepTime?: string; // HH:MM
@@ -82,6 +83,10 @@ export type PocketEmotionFear = {
 };
 
 export const POCKET_EMOTION_EVENT_LABELS = {
+  momentLike: "朋友圈点赞",
+  momentComment: "朋友圈评论",
+  transferReceived: "收下转账",
+  transferReturned: "退还转账",
   praise: "夸奖",
   hug: "亲近",
   miss: "想念",
@@ -600,6 +605,11 @@ export function applyPocketEmotionEvent(
   const { courage } = effectivePocketPersonality(profile, personalityText);
 
   const relation = { ...state.relation };
+  if (kind === "momentLike" || kind === "momentComment" || kind === "transferReceived" || kind === "transferReturned") {
+    const delta = kind === "transferReturned" ? -effectiveIntensity : effectiveIntensity;
+    relation.affection = round1(clamp(relation.affection + delta, 0, 100));
+    relation.security = round1(clamp(relation.security + delta * 1.2, 0, 100));
+  }
   if (kind === "praise" || kind === "hug" || kind === "comfort" || kind === "goodnight" || kind === "miss" || kind === "proud") {
     relation.affection = round1(clamp(relation.affection + 0.8 * effectiveIntensity * Math.max(0.15, (100 - relation.affection) / 25), 0, 100));
     relation.rapport = round1(clamp(relation.rapport + 0.6 * effectiveIntensity * Math.max(0.15, (100 - relation.rapport) / 25), 0, 100));
@@ -750,7 +760,7 @@ export function computePocketEmotionSnapshot(
   const { personality, zodiac, courage, sleepTime, wakeTime, proactiveLevel } = resolved;
   const baseState = emotionState ? decayEmotionState(emotionState, nowIso, sleepTime) : createDefaultEmotionState(nowIso, sleepTime);
   const zodiacMood = zodiac ? POCKET_ZODIAC_MOOD[zodiac] : undefined;
-  const cycle = computeCycleInfo(profile?.cycleStart, nowIso);
+  const cycle = computeCycleInfo(profile?.cycleEnabled === false ? undefined : profile?.cycleStart, nowIso);
   const nowDate = new Date(Number.isFinite(Date.parse(nowIso)) ? nowIso : Date.now());
   const bioHour = biologicalHour(nowDate, sleepTime);
   const mel = melatoninTarget(bioHour);
@@ -996,6 +1006,7 @@ export function normalizePocketEmotionProfile(value: unknown): PocketEmotionProf
   const zodiac = typeof value.zodiac === "string" && (POCKET_ZODIACS as readonly string[]).includes(value.zodiac)
     ? value.zodiac as PocketZodiac
     : undefined;
+  const cycleEnabled = typeof value.cycleEnabled === "boolean" ? value.cycleEnabled : undefined;
   const cycleStart = typeof value.cycleStart === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.cycleStart.trim())
     ? value.cycleStart.trim()
     : undefined;
@@ -1012,12 +1023,13 @@ export function normalizePocketEmotionProfile(value: unknown): PocketEmotionProf
     ? value.proactiveLevel
     : undefined;
 
-  if (!Object.keys(personality).length && !zodiac && !cycleStart && courage === undefined && !sleepTime && !wakeTime && proactiveLevel === undefined) {
+  if (!Object.keys(personality).length && !zodiac && !cycleStart && cycleEnabled === undefined && courage === undefined && !sleepTime && !wakeTime && proactiveLevel === undefined) {
     return undefined;
   }
   return {
     ...(Object.keys(personality).length ? { personality } : {}),
     ...(zodiac ? { zodiac } : {}),
+    ...(cycleEnabled !== undefined ? { cycleEnabled } : {}),
     ...(cycleStart ? { cycleStart } : {}),
     ...(courage !== undefined ? { courage } : {}),
     ...(sleepTime ? { sleepTime } : {}),

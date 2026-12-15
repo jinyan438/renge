@@ -3,7 +3,7 @@ import { jumpPocketCalendarClock, type PocketCalendarJump } from "./pocketCalend
 import { changedPocketLibraryContacts, changePocketFriendLibrary, mergePocketLibraryContacts } from "./pocketFriendLibrary.ts";
 import type { PocketContextSync } from "./pocketPhoneContext.ts";
 import { resolvePocketGroup } from "./pocketPhoneGroup.ts";
-import { getPocketConversations, pocketStorageKey, type PocketGroupMember, type PocketMessage, type PocketState } from "./pocketPhoneState.ts";
+import { getPocketConversations, pocketStorageKey, type PocketGroupMember, type PocketState } from "./pocketPhoneState.ts";
 import { readPocketSessionState, readRedSessionState, writePocketSessionState, writeRedSessionState } from "./pocketPhoneStorage.ts";
 import { recordPocketContextDeletions } from "./pocketPhoneSync.ts";
 import { ensurePocketWechatClock, stampPocketWechatTimes } from "./pocketWechatClock.ts";
@@ -16,7 +16,6 @@ export type PocketRunningTask = {
   ownerId: string;
   controller: AbortController;
   pendingSpeaker: PocketGroupMember | null;
-  stagedReplies: PocketMessage[];
   redTask?: RedTask;
 };
 
@@ -34,10 +33,14 @@ export type PocketGroupRoundProgress = {
   anchorMessageId: string;
   completedMemberIds: string[];
   hadReply: boolean;
+  roundId?: string;
 };
 
 export type PocketSessionRuntime = {
   tasks: Map<string, PocketRunningTask>;
+  visibleChat?: string;
+  lastProactiveKey?: string;
+  regenerationTargets: Map<string, string>;
   drafts: Record<string, string>;
   errors: Record<string, string>;
   groupRoundProgress: Record<string, PocketGroupRoundProgress>;
@@ -49,7 +52,6 @@ export type PocketSessionRuntime = {
 export type PocketRuntimeTaskContext = {
   signal: AbortSignal;
   setPendingSpeaker: (member: PocketGroupMember | null) => void;
-  setStagedReplies: (messages: PocketMessage[]) => void;
 };
 
 type RuntimeHostCallbacks = {
@@ -65,6 +67,7 @@ let runtimeHost: RuntimeHostCallbacks | null = null;
 function createSessionRuntime(): PocketSessionRuntime {
   return {
     tasks: new Map(),
+    regenerationTargets: new Map(),
     drafts: {},
     errors: {},
     groupRoundProgress: {},
@@ -198,7 +201,6 @@ export function runPocketTask(
     ownerId: options.ownerId || "",
     controller,
     pendingSpeaker: null,
-    stagedReplies: [],
     ...(options.redTask ? { redTask: options.redTask } : {}),
   };
   runtime.tasks.set(taskKey, task);
@@ -209,11 +211,6 @@ export function runPocketTask(
     setPendingSpeaker(member) {
       if (runtime.tasks.get(taskKey) !== task) return;
       task.pendingSpeaker = member;
-      notifyPocketRuntime(sessionId);
-    },
-    setStagedReplies(messages) {
-      if (runtime.tasks.get(taskKey) !== task) return;
-      task.stagedReplies = messages;
       notifyPocketRuntime(sessionId);
     },
   };

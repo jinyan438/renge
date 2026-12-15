@@ -236,6 +236,7 @@ import { pocketMomentContextAllowed, pocketMomentViewerIds } from "./pocketMomen
 import { reversePocketMessage } from "./pocketCharacterPhone";
 import { syncPocketPhoneFromContext } from "./pocketPhoneSync";
 import { syncPocketWechatClock } from "./pocketWechatClockSync";
+import { schedulePocketProactive } from "./pocketWechatDelivery";
 import { syncPocketCalendarContext } from "./pocketCalendarState";
 import {
   buildWorldBookPrompt,
@@ -14870,8 +14871,6 @@ export function App() {
     const roleplayCard = session?.mode === "roleplay"
       ? characterCards.find(card => card.id === session.roleplayCharacterCardId)
       : undefined;
-    // Earlier members' replies are staged until the whole round succeeds. They
-    // enter later members' requests in order, without persisting partial rounds.
     const reversed = !isPocketGroup(contact) && !!contact.syncedOwnerId;
     const contextContact = !isPocketGroup(contact) && reversed && contact.phoneOwner ? {
       ...contact, name: contact.phoneOwner.name, nickname: contact.phoneOwner.nickname, avatar: contact.phoneOwner.avatar,
@@ -14971,9 +14970,15 @@ export function App() {
     chatMessagesRef.current = chatMessages;
   }, [chatMessages]);
 
+  const pocketClockSession = useRef("");
   useEffect(() => {
     if (!appDataLoaded || !activeChatSessionId || chatStatus.status === "loading") return;
-    syncPocketWechatClock(activeChatSessionId, chatMessages);
+    const advanced = syncPocketWechatClock(activeChatSessionId, chatMessages);
+    // Hydration and session switches only calibrate the clock.
+    if (advanced && pocketClockSession.current === activeChatSessionId) {
+      schedulePocketProactive({ sessionId: activeChatSessionId, providers, activeProviderId, userProfile, onBuildConversation: buildPhoneConversation }, advanced);
+    }
+    pocketClockSession.current = activeChatSessionId;
   }, [appDataLoaded, activeChatSessionId, chatMessages, chatStatus.status]);
 
   const syncPhoneContextRef = useRef<PocketContextSync>(syncPhoneContext);

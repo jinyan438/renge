@@ -1,3 +1,5 @@
+import { applyPocketInteraction } from "./pocketPhoneInner.ts";
+import { pocketWechatNow } from "./pocketWechatClock.ts";
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import type { PocketConversation, PocketGroupMember, PocketMessage, PocketState } from "./pocketPhoneState";
 
@@ -92,7 +94,10 @@ export function settlePocketTransfer(state: PocketState, conversationId: string,
   const wallet = amount ? walletChange(state.wallet, `${action}:${messageId}`, amount, action === "returned" ? "refund" : "receive", action === "returned" ? "转账退还" : `收到${message.speaker?.name || conversation!.name}的转账`) : state.wallet;
   const receipt: PocketMessage[] = actor === "user" ? [{ id: crypto.randomUUID(), role: "user", content: `[${action === "received" ? "已收款" : "已退还转账"} ¥${formatPocketMoney(attachment.amount)} · 编号：${messageId}]`, createdAt: new Date().toISOString() }] : [];
   const update = <T extends PocketConversation>(item: T): T => item.id === conversationId ? { ...item, messages: [...item.messages.map(entry => entry.id === messageId ? { ...entry, attachment: updated, content: pocketAttachmentContent(updated, messageId) } : entry), ...receipt] } : item;
-  return { ...state, wallet, contacts: state.contacts.map(update), groups: state.groups.map(update) };
+  const next = { ...state, wallet, contacts: state.contacts.map(update), groups: state.groups.map(update) };
+  if (actor !== "user") return next;
+  const time = state.wechatClock ? pocketWechatNow(state.wechatClock) : receipt[0].createdAt;
+  return applyPocketInteraction(next, message.speaker?.id || conversationId, action === "received" ? "transferReceived" : "transferReturned", time);
 }
 
 // Preserve yuyuan's standalone tokens inside the existing validated texts array.

@@ -48,6 +48,11 @@ export function getPocketMessageIdentity(message: Pick<PocketContextMessage, "so
   };
 }
 
+function quotedContent(message: PocketContextMessage) {
+  const quote = message.extra?.pocketQuote;
+  return typeof quote === "string" && quote ? `[引用 ${quote}]\n${message.content}` : message.content;
+}
+
 export function formatPocketContextMessage(message: PocketContextMessage) {
   const identity = getPocketMessageIdentity(message);
   if (!identity) return message.content;
@@ -66,9 +71,9 @@ export function formatPocketContextMessage(message: PocketContextMessage) {
     const privacy = meta?.visibility === "private" ? "仅自己可见，其他人不知道这条动态" : meta?.visibility === "part" ? `部分可见，名单外的人看不到${Array.isArray(meta.audienceNames) && meta.audienceNames.length ? `；可见：${meta.audienceNames.join("、")}` : ""}` : "好友可见";
     return `【朋友圈 · ${sender}${time} · ${action}】\n${message.content}${meta?.kind === "post" ? `${meta.pic ? `\n[配图：${meta.pic}]` : ""}${meta.location ? `\n[位置：${meta.location}]` : ""}` : `\n对应动态：${meta?.postText || "(图片)"}`}\n【可见范围：${privacy}】`;
   }
-  if (identity.groupName) return `【微信群 · ${identity.groupName} · ${sender}${time}】\n${message.content}`;
+  if (identity.groupName) return `【微信群 · ${identity.groupName} · ${sender}${time}】\n${quotedContent(message)}`;
   const recipient = message.role === "user" ? identity.contactName : identity.userName;
-  return `【微信 · ${sender} → ${recipient}${time}】\n${message.content}`;
+  return `【微信 · ${sender} → ${recipient}${time}】\n${quotedContent(message)}`;
 }
 
 // Only this contact's own replies are assistant examples. Shared records are
@@ -79,8 +84,8 @@ export function buildPocketHistoryMessage(message: PocketContextMessage, contact
   if (identity?.kind === "inner-monologue") return { role: "user", content: formatPocketContextMessage(message) };
   if (identity?.contactId === contactId && !identity.app) return identity.groupName ? {
     role: message.role === "assistant" && identity.speakerId === groupSpeakerId ? "assistant" : "user",
-    content: JSON.stringify({ 发言者: message.role === "user" ? identity.userName : identity.contactName, 内容: message.content }),
-  } : { role: reverse ? message.role === "user" ? "assistant" : "user" : message.role, content: message.content };
+    content: JSON.stringify({ 发言者: message.role === "user" ? identity.userName : identity.contactName, 内容: quotedContent(message) }),
+  } : { role: reverse ? message.role === "user" ? "assistant" : "user" : message.role, content: quotedContent(message) };
   const label = identity?.app === "moments" ? "朋友圈背景资料" : identity?.app === "notes" ? "便签背景资料" : identity?.app === "xiaohongshu" ? "小红书背景资料" : identity ? "其他微信聊天背景资料" : "主会话背景资料";
   const speaker = identity ? (message.role === "user" ? identity.userName : identity.contactName) : speakerName;
   return {
@@ -121,13 +126,15 @@ export function syncPocketContext<T extends PocketContextMessage>(history: T[], 
     ...(message.innerMonologue ? { kind: "inner-monologue" as const, speakerId: message.speaker!.id } : {}),
   });
   const extraFor = (identity: PocketMessageIdentity, previous: Record<string, unknown> = {}) => {
-    const { pocketHormones: oldHormones, ...extra } = previous;
+    const { pocketHormones: oldHormones, pocketQuote: oldQuote, ...extra } = previous;
     const last = identity.speakerId ? latest.get(identity.speakerId) : undefined;
     const state = identity.speakerId ? states.get(identity.speakerId) : undefined;
     const hormones = identity.kind === "inner-monologue" && last?.key === key(identity.contactId, identity.messageId) ? state?.hormones || normalizePocketHormones(oldHormones) : undefined;
-    const time = nextByKey.get(key(identity.contactId, identity.messageId))?.message.wechatTime;
-    const moment = nextByKey.get(key(identity.contactId, identity.messageId))?.message.moment;
-    return { ...extra, pocketPhone: identity, ...(moment ? { pocketMoment: moment } : {}), ...(hormones ? { pocketHormones: hormones } : {}), ...(time ? { pocketWechatTime: time } : {}) };
+    const record = nextByKey.get(key(identity.contactId, identity.messageId))?.message;
+    const time = record?.wechatTime;
+    const moment = record?.moment;
+    const quote = record ? record.quote && `${record.quote.name}：${record.quote.text}` : oldQuote;
+    return { ...extra, pocketPhone: identity, ...(quote ? { pocketQuote: quote } : {}), ...(moment ? { pocketMoment: moment } : {}), ...(hormones ? { pocketHormones: hormones } : {}), ...(time ? { pocketWechatTime: time } : {}) };
   };
   const seen = new Set<string>();
   let changed = false;
@@ -165,7 +172,7 @@ export function syncPocketContext<T extends PocketContextMessage>(history: T[], 
 export function pocketContextRevision(history: PocketContextMessage[]) {
   const shared = history.filter(message => getPocketMessageIdentity(message) || message.source === "calendar");
   if (!shared.length) return "";
-  const value = JSON.stringify(shared.map(message => [message.id, message.role, message.content, message.extra?.pocketPhone, message.extra?.pocketHormones, message.extra?.pocketMoment]));
+  const value = JSON.stringify(shared.map(message => [message.id, message.role, message.content, message.extra?.pocketPhone, message.extra?.pocketHormones, message.extra?.pocketQuote, message.extra?.pocketMoment]));
   let first = 2166136261; let second = 5381;
   for (let index = 0; index < value.length; index++) {
     first = Math.imul(first ^ value.charCodeAt(index), 16777619);

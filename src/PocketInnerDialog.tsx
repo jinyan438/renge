@@ -1,6 +1,6 @@
 import { useState, type CSSProperties, type RefObject } from "react";
-import { Activity, Heart, RotateCcw, SlidersHorizontal, Sparkles, X } from "lucide-react";
-import { POCKET_HORMONES } from "./pocketPhoneInner";
+import { Activity, Heart, History, RotateCcw, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { POCKET_HORMONES, type PocketInnerEntry } from "./pocketPhoneInner";
 import { pocketDisplayName, safePocketAvatar, type PocketGroupMember } from "./pocketPhoneState";
 import {
   computePocketEmotionSnapshot,
@@ -61,18 +61,20 @@ function EmotionCurve({ points }: { points: PocketEmotionCurvePoint[] }) {
 
 export function PocketPhoneInner({
   person,
+  history,
   dialogRef,
   nowIso,
   onUpdateProfile,
   onClose,
 }: {
   person: PocketGroupMember;
+  history: (PocketInnerEntry & { group?: string })[];
   dialogRef: RefObject<HTMLDivElement | null>;
   nowIso?: string;
   onUpdateProfile?: (profile: PocketEmotionProfile | undefined) => void;
   onClose: () => void;
 }) {
-  const [view, setView] = useState<"state" | "profile">("state");
+  const [view, setView] = useState<"state" | "profile" | "history">("state");
   const state = person.innerState;
   const snapshot = computePocketEmotionSnapshot(
     state?.hormones || POCKET_HORMONE_REST,
@@ -80,9 +82,10 @@ export function PocketPhoneInner({
     person.emotionProfile,
     nowIso || state?.updatedAt,
     person.personality,
-    state?.updatedAt,
+    state?.emotion?.lastAt || state?.updatedAt,
   );
   const effective = effectivePocketPersonality(person.emotionProfile, person.personality);
+  const cycleEnabled = person.emotionProfile?.cycleEnabled ?? !!person.emotionProfile?.cycleStart;
   const inferred = inferTraitsFromPersonalityText(person.personality);
 
   const patchProfile = (patch: Partial<PocketEmotionProfile>) => {
@@ -110,19 +113,33 @@ export function PocketPhoneInner({
         <button type="button" aria-label="关闭内心独白" onClick={onClose}><X size={17} /></button>
       </header>
 
-      {onUpdateProfile && (
+      {(onUpdateProfile || history.length > 0) && (
         <div className="pocket-inner-tabs" role="tablist" aria-label="心绪面板">
           <button type="button" role="tab" aria-selected={view === "state"} className={view === "state" ? "is-active" : ""} onClick={() => setView("state")}>
             <Sparkles size={12} />此刻
           </button>
-          <button type="button" role="tab" aria-selected={view === "profile"} className={view === "profile" ? "is-active" : ""} onClick={() => setView("profile")}>
-            <SlidersHorizontal size={12} />底色
+          <button type="button" role="tab" aria-selected={view === "history"} className={view === "history" ? "is-active" : ""} onClick={() => setView("history")}>
+            <History size={12} />心路历程
           </button>
+          {onUpdateProfile && <button type="button" role="tab" aria-selected={view === "profile"} className={view === "profile" ? "is-active" : ""} onClick={() => setView("profile")}>
+            <SlidersHorizontal size={12} />底色
+          </button>}
         </div>
       )}
 
-      <div className="pocket-inner-scroll">
-        {view === "profile" && onUpdateProfile ? (
+      <div className="pocket-inner-scroll" key={view}>
+        {view === "history" ? (
+          <ol className="pocket-inner-history">
+            {!history.length && <li>还没有内心独白</li>}
+            {history.map(entry => {
+              const time = entry.wechatTime || entry.createdAt;
+              return <li key={entry.id}>
+                <time>{Number.isFinite(Date.parse(time)) && new Date(time).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}{entry.group && ` · ${entry.group}`}</time>
+                <p>{entry.content}</p>
+              </li>;
+            })}
+          </ol>
+        ) : view === "profile" && onUpdateProfile ? (
           <section className="pocket-emotion-profile">
             <div className="pocket-emotion-row">
               <label htmlFor="pocket-emotion-zodiac">星座</label>
@@ -210,6 +227,10 @@ export function PocketPhoneInner({
             </div>
 
             <div className="pocket-emotion-row">
+              <label htmlFor="pocket-cycle-enabled">生理周期</label>
+              <input id="pocket-cycle-enabled" type="checkbox" role="switch" checked={cycleEnabled} onChange={event => patchProfile({ cycleEnabled: event.target.checked })} />
+            </div>
+            {cycleEnabled && <div className="pocket-emotion-row">
               <label htmlFor="pocket-emotion-cycle">周期起始{snapshot.cycle.day > 0 ? ` · 第${snapshot.cycle.day}天` : ""}</label>
               <input
                 id="pocket-emotion-cycle"
@@ -217,7 +238,7 @@ export function PocketPhoneInner({
                 value={person.emotionProfile?.cycleStart || ""}
                 onChange={event => patchProfile({ cycleStart: event.target.value || undefined })}
               />
-            </div>
+            </div>}
 
             {person.emotionProfile && (
               <button type="button" className="pocket-emotion-reset" onClick={() => onUpdateProfile(undefined)}>
@@ -279,7 +300,7 @@ export function PocketPhoneInner({
                 {state && snapshot.elapsedMinutes >= 15 && <em>代谢 {formatElapsed(snapshot.elapsedMinutes)}</em>}
               </h4>
               {POCKET_HORMONES.map(item => {
-                const value = state?.hormones[item.key];
+                const value = state?.monologue ? state.hormones[item.key] : undefined;
                 const before = state?.previousHormones?.[item.key];
                 const delta = value !== undefined && before !== undefined ? Math.round((value - before) * 10) / 10 : 0;
                 return <div className="pocket-hormone" key={item.key} style={{ "--hormone-color": item.color } as CSSProperties}>

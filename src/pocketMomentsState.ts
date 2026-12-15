@@ -1,3 +1,4 @@
+import { applyPocketInteraction } from "./pocketPhoneInner.ts";
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import type { PocketContact, PocketGroupMember, PocketState } from "./pocketPhoneState.ts";
 import { safePocketImageUrl } from "./pocketWechatMedia.ts";
@@ -105,6 +106,18 @@ export function addPocketMomentComment(post: PocketMoment, actor: MomentActor, c
   if (!content.trim() || content.length > 2000) throw new Error("评论需为 1 至 2000 字。");
   if (replyTo?.id === actor.id) throw new Error("请选择其他人的评论回复。");
   return { ...post, comments: [...post.comments, { id: crypto.randomUUID(), person: { id: actor.id, name: actor.name, avatar: actor.avatar }, text: content.trim(), createdAt: new Date().toISOString(), wechatTime, ...(replyTo ? { replyTo: { id: replyTo.id, name: replyTo.name, avatar: replyTo.avatar } } : {}) }] };
+}
+
+export function applyPocketMomentFeedback(state: PocketState, before: PocketMoment, after: PocketMoment): PocketState {
+  const comment = after.comments.at(-1);
+  if (comment?.person.id === POCKET_MOMENTS_USER_ID && after.comments.length > before.comments.length) {
+    return applyPocketInteraction(state, comment.replyTo?.id || after.author.id, "momentComment", comment.wechatTime);
+  }
+  const like = after.likes.at(-1);
+  if (like?.person.id === POCKET_MOMENTS_USER_ID && after.likes.length > before.likes.length) {
+    return applyPocketInteraction(state, after.author.id, "momentLike", like.wechatTime);
+  }
+  return state;
 }
 
 export function pocketMomentsConversation(posts: PocketMoment[]): PocketContact {

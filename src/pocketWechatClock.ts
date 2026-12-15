@@ -115,8 +115,10 @@ export function ensurePocketWechatClock(state: PocketState, realNow = Date.now()
 export function stampPocketWechatTimes(state: PocketState): PocketState {
   const clock = state.wechatClock;
   if (!clock) return state;
+  const wechatTime = (createdAt: string) => pocketWechatNow(clock,
+    Number.isFinite(Date.parse(createdAt)) ? Date.parse(createdAt) : clock.storyRealTime ?? clock.initialRealTime);
   const stamp = <T extends { createdAt: string; wechatTime?: string }>(item: T): T => item.wechatTime ? item : {
-    ...item, wechatTime: pocketWechatNow(clock, Number.isFinite(Date.parse(item.createdAt)) ? Date.parse(item.createdAt) : clock.storyRealTime ?? clock.initialRealTime),
+    ...item, wechatTime: wechatTime(item.createdAt),
   };
   const stampConversation = <T extends { messages: PocketMessage[] }>(contact: T): T => {
     const messages = contact.messages.map(stamp);
@@ -126,7 +128,12 @@ export function stampPocketWechatTimes(state: PocketState): PocketState {
     const bills = wallet.bills.map(stamp);
     return bills.some((bill, index) => bill !== wallet.bills[index]) ? { ...wallet, bills } : wallet;
   };
-  const contacts = state.contacts.map(contact => contact.app === "xiaohongshu" ? contact : stampConversation(contact));
+  const contacts = state.contacts.map(contact => {
+    if (contact.app) return contact;
+    const stamped = stampConversation(contact);
+    if (stamped.wechatCreatedAt || stamped.messages.length) return stamped;
+    return { ...stamped, wechatCreatedAt: wechatTime(contact.createdAt) };
+  });
   const groups = state.groups.map(stampConversation); const wallet = stampWallet(state.wallet);
   let changed = wallet !== state.wallet || contacts.some((contact, index) => contact !== state.contacts[index]) || groups.some((group, index) => group !== state.groups[index]);
   const characterPhones = state.characterPhones ? Object.fromEntries(Object.entries(state.characterPhones).map(([id, phone]) => {

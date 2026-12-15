@@ -85,6 +85,8 @@ import {
 import type { AgentPersona } from "./types";
 import type { CharacterCard } from "./characterCardUtils";
 import type { PocketProvider } from "./pocketPhoneChat";
+import { pocketTotalUnread } from "./pocketPhoneState";
+import { readPocketSessionState, subscribePocketStorageUpdates } from "./pocketPhoneStorage";
 import { hasActivePocketTasks, subscribePocketRuntime } from "./pocketPhoneRuntime";
 import "./status-bar.css";
 
@@ -909,6 +911,13 @@ const StatusBarSidebarContent = memo(function StatusBarSidebarContent({
     } });
   }, [fileBrowserSource, document]);
   const [statusBarSection, setStatusBarSection] = useState<StatusBarEditorTabId>("protagonist");
+  const [phoneUnread, setPhoneUnread] = useState(0);
+  useEffect(() => {
+    setPhoneUnread(pocketTotalUnread(readPocketSessionState(chatSessionId)));
+    return subscribePocketStorageUpdates(detail => {
+      if (detail.kind === "phone" && detail.sessionId === chatSessionId) setPhoneUnread(pocketTotalUnread(detail.state));
+    });
+  }, [chatSessionId]);
   const [phoneTaskRunning, setPhoneTaskRunning] = useState(() => hasActivePocketTasks(chatSessionId));
   useEffect(() => {
     setPhoneTaskRunning(hasActivePocketTasks(chatSessionId));
@@ -2349,6 +2358,7 @@ const StatusBarSidebarContent = memo(function StatusBarSidebarContent({
                     <button
                       key={tool.id}
                       aria-label={tool.label}
+                      aria-description={tool.id === "phone" && phoneUnread ? `${phoneUnread} 条微信未读` : undefined}
                       onClick={() => {
                         if (tool.id === "computer") pcConnection.onOpen();
                         if (tool.id === "browser") setBrowserInitialized(true);
@@ -2358,6 +2368,7 @@ const StatusBarSidebarContent = memo(function StatusBarSidebarContent({
                     >
                       <span className="right-tool-icon" aria-hidden="true">
                         <ToolIcon size={17} />
+                        {tool.id === "phone" && phoneUnread > 0 && <b className="pocket-unread">{phoneUnread > 99 ? "99+" : phoneUnread}</b>}
                       </span>
                       <span className="right-tool-copy">
                         <strong>{tool.label}</strong>

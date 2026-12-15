@@ -1,11 +1,13 @@
 import { normalizePocketPromptOverrides, renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import { normalizePocketInnerHistory, normalizePocketInnerState, type PocketInnerEntry, type PocketInnerState } from "./pocketPhoneInner.ts";
 import { normalizePocketEmotionProfile, type PocketEmotionProfile } from "./pocketEmotionEngine.ts";
-import { normalizePocketAttachment, normalizePocketWallet, type PocketAttachment, type PocketWallet } from "./pocketWechatMedia.ts";
+import { normalizePocketAttachment, normalizePocketWallet, safePocketImageUrl, type PocketAttachment, type PocketWallet } from "./pocketWechatMedia.ts";
 import { normalizePocketWechatClock, type PocketWechatClock } from "./pocketWechatClock.ts";
 import { normalizePocketNotes, pocketNotesConversation, type PocketNote } from "./pocketNotesState.ts";
 import { normalizePocketMoments, pocketMomentsConversation, type PocketMoment, type PocketMomentContext } from "./pocketMomentsState.ts";
 
+export type PocketQuote = { id: string; name: string; text: string };
+export type PocketFavorite = PocketQuote & { createdAt: string; chat: string; imageUrl?: string };
 export type PocketMessage = {
   id: string;
   role: "user" | "assistant";
@@ -14,6 +16,10 @@ export type PocketMessage = {
   wechatTime?: string;
   replyContextMessageId?: string;
   generated?: true;
+  roundId?: string;
+  unread?: true;
+  recalled?: true;
+  quote?: PocketQuote;
   speaker?: Pick<PocketContact, "id" | "name" | "avatar">;
   attachment?: PocketAttachment;
   moment?: PocketMomentContext;
@@ -27,6 +33,8 @@ export type PocketContact = {
   personality: string;
   greeting: string;
   sourceLabel: string;
+  wechatCreatedAt?: string;
+  proactive?: { lastAt: string; count: number };
   sourceCharacterCardId?: string;
   sourceXiaohongshuActorId?: string;
   messages: PocketMessage[];
@@ -43,7 +51,7 @@ export type PocketContact = {
 };
 
 export type PocketPhoneOwner = Pick<PocketContact, "id" | "name" | "nickname" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile"> & { userName?: string };
-export type PocketCharacterPhone = { contacts: PocketContact[]; groups: PocketGroup[]; wallet: PocketWallet; notes?: PocketNote[]; userInnerState?: PocketInnerState; userInnerHistory?: PocketInnerEntry[] };
+export type PocketCharacterPhone = { favorites?: PocketFavorite[]; contacts: PocketContact[]; groups: PocketGroup[]; wallet: PocketWallet; notes?: PocketNote[]; userInnerState?: PocketInnerState; userInnerHistory?: PocketInnerEntry[] };
 
 export type PocketGroupMember = Pick<PocketContact, "id" | "name" | "nickname" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile">;
 export function pocketDisplayName(person: { name: string; nickname?: string }) { return person.nickname?.trim() || person.name; }
@@ -81,7 +89,7 @@ export type PocketSettings = {
   promptOverrides?: PocketPromptOverrides;
 };
 export type PocketContextDeletion = { contactId: string; messageId: string };
-export type PocketState = { version: 1; contacts: PocketContact[]; groups: PocketGroup[]; settings: PocketSettings; wallet: PocketWallet; notes?: PocketNote[]; moments?: PocketMoment[]; momentCovers?: Record<string, string>; deletedContextMessages: PocketContextDeletion[]; characterPhones?: Record<string, PocketCharacterPhone>; wechatClock?: PocketWechatClock };
+export type PocketState = { version: 1; favorites?: PocketFavorite[]; contacts: PocketContact[]; groups: PocketGroup[]; settings: PocketSettings; wallet: PocketWallet; notes?: PocketNote[]; moments?: PocketMoment[]; momentCovers?: Record<string, string>; deletedContextMessages: PocketContextDeletion[]; characterPhones?: Record<string, PocketCharacterPhone>; wechatClock?: PocketWechatClock };
 export type PocketGenerationMode = "reply" | "proactive";
 export type PocketRequestMessage = Pick<PocketMessage, "role" | "content"> | { role: "system"; content: string };
 
@@ -109,6 +117,11 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 function text(value: unknown) { return typeof value === "string" ? value : ""; }
 
+function normalizeQuote(value: unknown): PocketQuote | undefined {
+  if (!record(value) || !text(value.id) || !text(value.name) || !text(value.text).trim()) return;
+  return { id: text(value.id), name: text(value.name), text: text(value.text) };
+}
+
 function normalizeMessages(value: unknown, group = false): PocketMessage[] {
   const ids = new Set<string>();
   return (Array.isArray(value) ? value : []).flatMap(message => {
@@ -118,11 +131,16 @@ function normalizeMessages(value: unknown, group = false): PocketMessage[] {
     if (group && message.role === "assistant" && !speaker) return [];
     ids.add(text(message.id));
     const attachment = normalizePocketAttachment(message.attachment);
+    const quote = normalizeQuote(message.quote);
     return [{ id: text(message.id), role: message.role, content: text(message.content), createdAt: text(message.createdAt),
       ...(text(message.wechatTime) && Number.isFinite(Date.parse(text(message.wechatTime))) ? { wechatTime: text(message.wechatTime) } : {}),
       ...(typeof message.replyContextMessageId === "string" ? { replyContextMessageId: message.replyContextMessageId } : {}),
       // Older simulated user replies kept their generation marker when mirrored.
       ...(message.generated === true || message.role === "user" && typeof message.replyContextMessageId === "string" ? { generated: true as const } : {}),
+      ...(text(message.roundId) ? { roundId: text(message.roundId) } : {}),
+      ...(message.unread === true && message.role === "assistant" ? { unread: true as const } : {}),
+      ...(message.recalled === true ? { recalled: true as const } : {}),
+      ...(quote ? { quote } : {}),
       ...(speaker ? { speaker } : {}),
       ...(attachment ? { attachment } : {}),
     }];
@@ -141,6 +159,12 @@ export function safePocketAvatar(value: unknown) {
 export function normalizePocketState(value: unknown): PocketState {
   const state = emptyPocketState();
   if (!record(value) || value.version !== 1) return state;
+  if (Array.isArray(value.favorites)) state.favorites = value.favorites.flatMap(item => {
+    const quote = normalizeQuote(item);
+    if (!quote || !record(item)) return [];
+    const imageUrl = safePocketImageUrl(item.imageUrl);
+    return [{ ...quote, chat: text(item.chat), createdAt: text(item.createdAt), ...(imageUrl ? { imageUrl } : {}) }];
+  });
   if (Array.isArray(value.moments)) state.moments = normalizePocketMoments(value.moments);
   if (record(value.momentCovers)) state.momentCovers = Object.fromEntries(Object.entries(value.momentCovers).filter(([, url]) => typeof url === "string" && /^(data:image\/(?:png|jpeg|webp|gif);base64,|\/api\/app-data\/assets\/|https?:\/\/)/i.test(url))) as Record<string, string>;
   state.wallet = normalizePocketWallet(value.wallet);
@@ -180,6 +204,9 @@ export function normalizePocketState(value: unknown): PocketState {
       ...(text(contact.sourceXiaohongshuActorId) ? { sourceXiaohongshuActorId: text(contact.sourceXiaohongshuActorId) } : {}),
       ...(Array.isArray(contact.contextCharacterCardIds) ? { contextCharacterCardIds: contact.contextCharacterCardIds.filter((id): id is string => typeof id === "string" && !!id) } : {}),
       messages, createdAt: text(contact.createdAt),
+      ...(Number.isFinite(Date.parse(text(contact.wechatCreatedAt))) ? { wechatCreatedAt: text(contact.wechatCreatedAt) } : {}),
+      ...(record(contact.proactive) && Number.isFinite(Date.parse(text(contact.proactive.lastAt))) && typeof contact.proactive.count === "number" && Number.isSafeInteger(contact.proactive.count) && contact.proactive.count > 0
+        ? { proactive: { lastAt: text(contact.proactive.lastAt), count: contact.proactive.count } } : {}),
       ...(innerState ? { innerState } : {}), ...(innerHistory.length ? { innerHistory } : {}), ...(emotionProfile ? { emotionProfile } : {}),
     });
   }
@@ -211,9 +238,9 @@ export function normalizePocketState(value: unknown): PocketState {
     const usedIds = new Set([...state.contacts, ...state.groups].map(contact => contact.id));
     for (const [ownerId, phone] of Object.entries(value.characterPhones)) {
       if (!record(phone) || !state.contacts.some(contact => contact.id === ownerId)) continue;
-      const normalized = normalizePocketState({ version: 1, contacts: phone.contacts, groups: phone.groups, wallet: phone.wallet });
+      const normalized = normalizePocketState({ version: 1, contacts: phone.contacts, groups: phone.groups, wallet: phone.wallet, favorites: phone.favorites });
       const unique = <T extends PocketConversation>(items: T[]) => items.filter(item => { if (usedIds.has(item.id)) return false; usedIds.add(item.id); return true; });
-      state.characterPhones[ownerId] = { contacts: unique(normalized.contacts), groups: unique(normalized.groups), wallet: normalized.wallet, notes: normalizePocketNotes(phone.notes),
+      state.characterPhones[ownerId] = { contacts: unique(normalized.contacts), groups: unique(normalized.groups), wallet: normalized.wallet, favorites: normalized.favorites, notes: normalizePocketNotes(phone.notes),
         userInnerState: normalizePocketInnerState(phone.userInnerState), userInnerHistory: normalizePocketInnerHistory(phone.userInnerHistory, safePocketAvatar) };
     }
   }
@@ -232,7 +259,15 @@ export function getPocketPendingMessages(contact: { messages: PocketMessage[]; r
   const covered = typeof marker === "string"
     ? contact.messages.findIndex(message => message.id === marker)
     : latestAssistant;
-  return contact.messages.filter((message, index) => message.role === "user" && index > covered);
+  return contact.messages.filter((message, index) => message.role === "user" && !message.recalled && index > covered);
+}
+
+export function pocketUnreadCount(conversation: PocketConversation) {
+  return conversation.messages.reduce((sum, message) => sum + (message.role === "assistant" && message.unread ? 1 : 0), 0);
+}
+
+export function pocketTotalUnread(state: PocketState) {
+  return [...state.contacts, ...state.groups].reduce((sum, chat) => sum + pocketUnreadCount(chat), 0);
 }
 
 export function getPocketGenerationMode(contact: Pick<PocketContact, "messages">): PocketGenerationMode {

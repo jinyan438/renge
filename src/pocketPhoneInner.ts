@@ -27,7 +27,7 @@ export const POCKET_HORMONES = [
 ] as const;
 export type PocketHormones = Record<typeof POCKET_HORMONES[number]["key"], number>;
 export type PocketInnerState = { monologue: string; hormones: PocketHormones; previousHormones?: PocketHormones; emotion?: PocketEmotionState; updatedAt: string };
-export type PocketInnerEntry = { id: string; content: string; createdAt: string; speaker: Pick<PocketGroupMember, "id" | "name" | "avatar"> };
+export type PocketInnerEntry = { id: string; roundId?: string; wechatTime?: string; content: string; createdAt: string; speaker: Pick<PocketGroupMember, "id" | "name" | "avatar"> };
 export type PocketInnerTurn = { texts: string[]; speak: boolean; innerState: PocketInnerState };
 export type PocketContextRecord = PocketMessage & { innerMonologue?: true };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -37,11 +37,12 @@ export function normalizePocketHormones(value: unknown): PocketHormones | undefi
   return Object.fromEntries(POCKET_HORMONES.map(({ key }) => [key, Math.round((value[key] as number) * 10) / 10])) as PocketHormones;
 }
 export function normalizePocketInnerState(value: unknown): PocketInnerState | undefined {
-  if (!object(value) || typeof value.monologue !== "string" || !value.monologue.trim()) return;
+  if (!object(value) || typeof value.monologue !== "string") return;
   const hormones = normalizePocketHormones(value.hormones);
   if (!hormones) return;
   const previousHormones = normalizePocketHormones(value.previousHormones);
   const emotion = normalizePocketEmotionState(value.emotion);
+  if (!value.monologue.trim() && !emotion) return;
   return { monologue: value.monologue.trim().slice(0, 1600), hormones, updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : "", ...(previousHormones ? { previousHormones } : {}), ...(emotion ? { emotion } : {}) };
 }
 export function normalizePocketInnerHistory(value: unknown, avatar: (value: unknown) => string): PocketInnerEntry[] {
@@ -49,7 +50,10 @@ export function normalizePocketInnerHistory(value: unknown, avatar: (value: unkn
   return (Array.isArray(value) ? value : []).flatMap(entry => {
     if (!object(entry) || typeof entry.id !== "string" || !entry.id || seen.has(entry.id) || typeof entry.content !== "string" || !entry.content.trim() || !object(entry.speaker) || typeof entry.speaker.id !== "string" || !entry.speaker.id || typeof entry.speaker.name !== "string" || !entry.speaker.name.trim()) return [];
     seen.add(entry.id);
-    return [{ id: entry.id, content: entry.content.trim().slice(0, 1600), createdAt: typeof entry.createdAt === "string" ? entry.createdAt : "", speaker: { id: entry.speaker.id, name: entry.speaker.name.trim().slice(0, 30), avatar: avatar(entry.speaker.avatar) } }];
+    return [{ id: entry.id,
+      ...(typeof entry.roundId === "string" ? { roundId: entry.roundId } : {}),
+      ...(typeof entry.wechatTime === "string" && Number.isFinite(Date.parse(entry.wechatTime)) ? { wechatTime: entry.wechatTime } : {}),
+      content: entry.content.trim().slice(0, 1600), createdAt: typeof entry.createdAt === "string" ? entry.createdAt : "", speaker: { id: entry.speaker.id, name: entry.speaker.name.trim().slice(0, 30), avatar: avatar(entry.speaker.avatar) } }];
   });
 }
 
@@ -100,7 +104,7 @@ function parseWechatPayload(value: unknown, previous: PocketInnerState | undefin
   if (!object(value) || group && typeof value.speak !== "boolean" || !Array.isArray(value.texts) || value.texts.length > 4 || value.texts.some(text => typeof text !== "string" || !text.trim()) || (!group || value.speak) && !value.texts.length || group && value.speak === false && value.texts.length) throw new PocketWechatFormatError("微信消息格式有误，请重试。");
   const hormones = modelHormones(value.hormones);
   if (!hormones || typeof value.innerMonologue !== "string" || !value.innerMonologue.trim()) throw new PocketWechatFormatError("这次缺少内心独白或完整的 9 项激素状态，请重试。");
-  return { texts: value.texts.map(text => (text as string).trim()), speak: !group || value.speak === true, innerState: { monologue: value.innerMonologue.trim().slice(0, 1600), hormones, updatedAt: new Date().toISOString(), ...(previous ? { previousHormones: previous.hormones } : {}) } };
+  return { texts: value.texts.map(text => (text as string).trim()), speak: !group || value.speak === true, innerState: { monologue: value.innerMonologue.trim().slice(0, 1600), hormones, updatedAt: new Date().toISOString(), ...(previous?.monologue ? { previousHormones: previous.hormones } : {}) } };
 }
 
 export function parsePocketWechatTurn(raw: string, previous?: PocketInnerState, group = false): PocketInnerTurn {
@@ -118,7 +122,7 @@ export function pocketWechatOutputInstruction(group = false, prompts?: PocketPro
 }
 
 export function pocketHormoneUpdatePrompt(state?: PocketInnerState, prompts?: PocketPromptOverrides) {
-  return renderPocketPrompt("wechat.hormones", prompts, { baseline: state ? `本人的最新激素状态（本轮唯一更新基线，不使用更早值）：${JSON.stringify(state.hormones)}` : "本人尚无激素状态：依据人设、当前背景和本次交流生成 9 项初始绝对值，不预设所有角色相同，不将格式示例当作初始值。" });
+  return renderPocketPrompt("wechat.hormones", prompts, { baseline: state?.monologue ? `本人的最新激素状态（本轮唯一更新基线，不使用更早值）：${JSON.stringify(state.hormones)}` : "本人尚无激素状态：依据人设、当前背景和本次交流生成 9 项初始绝对值，不预设所有角色相同，不将格式示例当作初始值。" });
 }
 
 export function pocketEmotionPrompt(
@@ -135,7 +139,7 @@ export function pocketEmotionPrompt(
     const hit = classifyPocketEmotionEvent(text);
     if (hit) emotionState = applyPocketEmotionEvent(emotionState, hit.kind, hit.intensity, hit.why, nowIso, context?.profile, context?.personalityText);
   }
-  const snapshot = computePocketEmotionSnapshot(hormones, emotionState, context?.profile, nowIso, context?.personalityText, state?.updatedAt);
+  const snapshot = computePocketEmotionSnapshot(hormones, emotionState, context?.profile, nowIso, context?.personalityText, state?.emotion?.lastAt || state?.updatedAt);
   return renderPocketPrompt("wechat.emotion", prompts, { emotion: formatPocketEmotionPromptContext(snapshot) });
 }
 
@@ -159,9 +163,29 @@ export function getPocketContextRecords(conversation: PocketConversation): Pocke
   return [...conversation.messages, ...(conversation.innerHistory || []).map(entry => ({ id: `inner:${entry.id}`, role: "assistant" as const, content: entry.content, createdAt: entry.createdAt, speaker: entry.speaker, innerMonologue: true as const }))];
 }
 
-export function applyPocketInnerTurns(state: PocketState, conversationId: string, turns: { speaker: PocketGroupMember; innerState: PocketInnerState }[], messages: PocketMessage[], replyContextMessageId: string): PocketState {
+// A social event can precede the first generated monologue. Resting values
+// allow a snapshot without inventing a thought or a model hormone baseline.
+export function applyPocketInteraction(state: PocketState, personId: string, kind: "momentLike" | "momentComment" | "transferReceived" | "transferReturned", nowIso: string): PocketState {
+  const person = state.contacts.find(contact => contact.id === personId) || state.groups.flatMap(group => group.members).find(member => member.id === personId);
+  if (!person || "syncedOwnerId" in person && person.syncedOwnerId) return state;
+  const { sleepTime } = effectivePocketPersonality(person.emotionProfile, person.personality);
+  const previous = person.innerState?.emotion;
+  const base = previous ? decayEmotionState(previous, nowIso, sleepTime) : createDefaultEmotionState(nowIso, sleepTime);
+  const intensity = kind === "momentLike" ? 0.5 : kind === "transferReturned" ? 0.6 : 1;
+  const emotion = applyPocketEmotionEvent(base, kind, intensity, "", nowIso, person.emotionProfile, person.personality);
+  const innerState = { ...(person.innerState || { monologue: "", hormones: POCKET_HORMONE_REST, updatedAt: nowIso }), emotion };
+  const update = <T extends PocketGroupMember>(actor: T) => actor.id === personId ? { ...actor, innerState } : actor;
+  return { ...state, contacts: state.contacts.map(update), groups: state.groups.map(group => ({ ...group, members: group.members.map(update) })) };
+}
+
+export function applyPocketInnerTurns(state: PocketState, conversationId: string, turns: { speaker: PocketGroupMember; innerState: PocketInnerState }[], messages: PocketMessage[], replyContextMessageId: string, roundId?: string): PocketState {
   const states = new Map(turns.map(turn => [turn.speaker.id, turn.innerState]));
-  const entries = turns.map(turn => ({ id: crypto.randomUUID(), content: turn.innerState.monologue, createdAt: turn.innerState.updatedAt, speaker: { id: turn.speaker.id, name: turn.speaker.nickname || turn.speaker.name, avatar: turn.speaker.avatar } }));
+  const entries = turns.map(({ speaker, innerState }) => ({
+    id: crypto.randomUUID(), content: innerState.monologue, createdAt: innerState.updatedAt,
+    ...(roundId ? { roundId } : {}),
+    ...(innerState.emotion?.lastAt ? { wechatTime: innerState.emotion.lastAt } : {}),
+    speaker: { id: speaker.id, name: speaker.nickname || speaker.name, avatar: speaker.avatar },
+  }));
   return { ...state,
     contacts: state.contacts.map(contact => ({ ...contact, ...(states.has(contact.id) ? { innerState: states.get(contact.id)! } : {}), ...(contact.id === conversationId ? { messages: [...contact.messages, ...messages], innerHistory: [...(contact.innerHistory || []), ...entries] } : {}) })),
     groups: state.groups.map(group => ({ ...group, members: group.members.map(member => states.has(member.id) ? { ...member, innerState: states.get(member.id)! } : member), ...(group.id === conversationId ? { messages: [...group.messages, ...messages], innerHistory: [...(group.innerHistory || []), ...entries], replyContextMessageId } : {}) })),

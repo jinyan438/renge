@@ -279,7 +279,7 @@ export function PocketXiaohongshu({ sessionId, nickname, bio, avatar, roles, pro
   }
   function submitComment(event: FormEvent) {
     event.preventDefault(); if (!note || !commentText.trim()) return;
-    const comment: RedComment = { id: crypto.randomUUID(), noteId: note.id, actorId: "self", author: nickname, avatar: selfAvatar, content: `${replyTarget && replyTarget.parentId ? `回复 ${replyTarget.author}：` : ""}${commentText.trim()}`, time: "刚刚", createdAt: new Date().toISOString(), location: "", likes: 0, ...(replyTarget ? { parentId: replyTarget.parentId || replyTarget.id, replyToId: replyTarget.id } : {}) };
+    const comment: RedComment = { id: crypto.randomUUID(), noteId: note.id, actorId: "self", generated: false, author: nickname, avatar: selfAvatar, content: `${replyTarget && replyTarget.parentId ? `回复 ${replyTarget.author}：` : ""}${commentText.trim()}`, time: "刚刚", createdAt: new Date().toISOString(), location: "", likes: 0, ...(replyTarget ? { parentId: replyTarget.parentId || replyTarget.id, replyToId: replyTarget.id } : {}) };
     update(previous => ({ ...previous, comments: [...previous.comments, comment], pendingReplies: [...previous.pendingReplies, comment.id] }));
     if (comment.parentId) setExpanded(previous => [...new Set([...previous, comment.parentId!])]);
     else setCommentSort("latest");
