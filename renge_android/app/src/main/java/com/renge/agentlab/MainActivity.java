@@ -60,6 +60,7 @@ public class MainActivity extends Activity {
     private AndroidBrowserHost androidBrowserHost;
     private BackgroundRuntimeService backgroundRuntimeService;
     private AndroidWorkspaceBridge androidWorkspaceBridge;
+    private PhoneUseBridge phoneUse;
     private ValueCallback<Uri[]> fileChooserCallback;
     private BroadcastReceiver downloadCompleteReceiver;
     private View customFullscreenView;
@@ -87,6 +88,7 @@ public class MainActivity extends Activity {
             BackgroundRuntimeService.LocalBinder localBinder =
                     (BackgroundRuntimeService.LocalBinder) binder;
             backgroundRuntimeService = localBinder.getService();
+            phoneUse = new PhoneUseBridge(MainActivity.this, backgroundRuntimeService);
             backgroundRuntimeService.setAppInBackground(activityPaused);
             try {
                 loadAppPage(backgroundRuntimeService.getServerUrl());
@@ -97,6 +99,8 @@ public class MainActivity extends Activity {
 
         @Override
         public void onServiceDisconnected(ComponentName name) {
+            if (phoneUse != null) phoneUse.close();
+            phoneUse = null;
             backgroundRuntimeService = null;
             appPageLoaded = false;
         }
@@ -188,8 +192,15 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                if (phoneUse != null) phoneUse.close();
+                super.onPageStarted(view, url, icon);
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                if (phoneUse != null) phoneUse.attach(view, url);
                 if (androidWorkspaceBridge != null) {
                     androidWorkspaceBridge.injectApi();
                 }
@@ -457,6 +468,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && phoneUse != null) phoneUse.refreshAfterResume();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         activityPaused = false;
@@ -488,6 +505,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         backgroundWebViewHandler.removeCallbacksAndMessages(null);
+        if (phoneUse != null) phoneUse.close();
+        phoneUse = null;
         hideCustomFullscreenView();
         if (downloadCompleteReceiver != null) {
             try {

@@ -25,6 +25,8 @@ public class BackgroundRuntimeService extends Service {
     private static final String TAG = "RengeBackground";
     private static final String NOTIFICATION_CHANNEL_ID = "conversation_generation";
     private static final int NOTIFICATION_ID = 5191;
+    private static final String STOP_PHONE_USE = "com.renge.agentlab.STOP_PHONE_USE";
+    private Runnable phoneUseStop;
     private static final long FOREGROUND_RELEASE_DELAY_MS = 15000L;
 
     public final class LocalBinder extends Binder {
@@ -72,7 +74,28 @@ public class BackgroundRuntimeService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && STOP_PHONE_USE.equals(intent.getAction()) && phoneUseStop != null) {
+            phoneUseStop.run();
+        }
         return START_NOT_STICKY;
+    }
+
+    boolean canShowPhoneUseNotification() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null || !manager.areNotificationsEnabled()) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
+        NotificationChannel channel = manager.getNotificationChannel(NOTIFICATION_CHANNEL_ID);
+        return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+    }
+
+    void setPhoneUseStop(Runnable stop) {
+        phoneUseStop = stop;
+        if (foreground) {
+            getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, buildNotification());
+        } else if (stop != null) {
+            enterForegroundExecutionMode();
+        }
+        if (stop == null) leaveForegroundGenerationMode();
     }
 
     @Override
@@ -125,7 +148,7 @@ public class BackgroundRuntimeService extends Service {
     }
 
     private void enterForegroundExecutionMode() {
-        if ((activeGenerationRequests.get() == 0 && !appInBackground) || foreground) return;
+        if ((activeGenerationRequests.get() == 0 && !appInBackground && phoneUseStop == null) || foreground) return;
         Notification notification = buildNotification();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
@@ -141,7 +164,7 @@ public class BackgroundRuntimeService extends Service {
     }
 
     private void leaveForegroundGenerationMode() {
-        if (activeGenerationRequests.get() != 0 || appInBackground) return;
+        if (activeGenerationRequests.get() != 0 || appInBackground || phoneUseStop != null) return;
         releasePowerLocks();
         if (foreground) {
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -181,10 +204,20 @@ public class BackgroundRuntimeService extends Service {
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
                 : new Notification.Builder(this);
+        if (phoneUseStop != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+            }
+            PendingIntent stop = PendingIntent.getService(this, 1,
+                    new Intent(this, BackgroundRuntimeService.class).setAction(STOP_PHONE_USE),
+                    pendingIntentFlags);
+            builder.setDeleteIntent(stop);
+            builder.addAction(new Notification.Action.Builder(null, getString(R.string.phone_use_stop), stop).build());
+        }
         return builder
                 .setSmallIcon(R.drawable.ic_stat_renge)
-                .setContentTitle(getString(R.string.background_generation_title))
-                .setContentText(getString(R.string.background_generation_message))
+                .setContentTitle(getString(phoneUseStop != null ? R.string.phone_use_active : R.string.background_generation_title))
+                .setContentText(phoneUseStop != null ? null : getString(R.string.background_generation_message))
                 .setContentIntent(contentIntent)
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .setOngoing(true)
@@ -235,6 +268,7 @@ public class BackgroundRuntimeService extends Service {
 
     @Override
     public void onDestroy() {
+        if (phoneUseStop != null) phoneUseStop.run();
         mainHandler.removeCallbacksAndMessages(null);
         releasePowerLocks();
         if (localWebServer != null) {

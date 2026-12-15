@@ -1,6 +1,7 @@
 import React, { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { installAndroidBackgroundTimerShim } from "./androidBackgroundRuntime";
+import { installPhoneUseBridge } from "./phoneUseRuntime";
 import { AppErrorBoundary } from "./AppErrorBoundary";
 import "./index.css";
 import "./styles.css";
@@ -9,6 +10,7 @@ import "./workspace-desktop.css";
 import "./chat-conversation.css";
 
 installAndroidBackgroundTimerShim();
+installPhoneUseBridge();
 
 const App = lazy(() => import("./App").then((module) => ({ default: module.App })));
 

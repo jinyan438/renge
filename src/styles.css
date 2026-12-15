@@ -2264,6 +2264,8 @@ summary:focus-visible {
 
 .llm-context-source-copy {
   display: grid;
+  flex: 1;
+  cursor: pointer;
   min-width: 0;
   gap: 3px;
 }
@@ -2281,6 +2283,12 @@ summary:focus-visible {
 
 .llm-context-source-row .tool-toggle {
   flex: 0 0 auto;
+}
+
+.llm-context-source-row .phone-use-setup {
+  padding: 4px;
+  margin-left: auto;
+  font-size: 12px;
 }
 
 .llm-setting-copy h3 {

@@ -27,6 +27,7 @@
     "test:pi-worker": "node test/runPiWorkerRegression.mjs",
     "test:shell": "node --test test/shellSessions.test.mjs test/piShellRuntime.test.mjs && node test/shellOutputBrowser.test.mjs",
     "test:computer-use": "node --experimental-strip-types --test test/computerUse.test.mjs test/sessionRuntime.test.mjs && npm run build && node test/computerUseSteeringBrowser.test.mjs && node test/computerUseSteeringBrowser.test.mjs --desktop",
+    "test:phone-use": "node --experimental-strip-types --test test/phoneUse.test.mjs test/llmContextSettings.test.mjs test/androidPiServerContract.test.mjs && npm run build && node test/phoneUseBrowser.test.mjs",
     "test:desktop-windows": "node test/desktopWindowsBrowser.test.mjs && node test/desktopDialogsBrowser.test.mjs && node test/desktopFocusBrowser.test.mjs && node test/htmlPreviewDesktopBrowser.test.mjs && node test/tavernVisualDecorationsDesktop.test.mjs",
     "test:desktop-focus": "node test/desktopFocusBrowser.test.mjs",
     "test:desktop-notifications": "npm run build && node test/desktopNotificationsBrowser.test.mjs",

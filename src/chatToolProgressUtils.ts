@@ -1,4 +1,5 @@
 import { normalizeTextFileWritePath } from "./fileBrowserUtils.ts";
+import { phoneActionTitles } from "./phoneUseRuntime.ts";
 
 export type ChatToolProgressLink = {
   label: string;
@@ -219,6 +220,7 @@ export const toolActionTitleMap: ReadonlyArray<readonly [string, string]> = [
   ["键盘输入文本", "键盘输入"],
   ["发送电脑按键", "电脑按键"],
   ["等待电脑画面", "操控等待"],
+  ...phoneActionTitles,
   ["列出文件", "列出文件"],
   ["预览电脑图片", "预览图片"],
   ["读取二进制文件", "读取二进制"],
@@ -494,6 +496,7 @@ export function parseToolProgressContent(content: string): ChatToolProgressBlock
     getBrowserResultTitle(firstLine) ||
     getTerminalResultTitle(firstLine) ||
     getComputerUseResultTitle(firstLine);
+  if (firstLine.startsWith("手机操作完成：")) title = firstLine.slice("手机操作完成：".length);
   if (/^列出 \d+ 个条目。?$/.test(firstLine)) title = "列出文件";
   else if (/^找到 \d+ 条结果。?$/.test(firstLine)) title = "搜索结果";
   else if (firstLine.startsWith("已生成图片预览：")) title = "预览图片";

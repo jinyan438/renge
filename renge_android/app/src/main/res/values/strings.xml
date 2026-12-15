@@ -1,5 +1,9 @@
 <resources>
     <string name="app_name">Renge Agent</string>
+    <string name="phone_use_name">Renge 手机操控</string>
+    <string name="phone_use_description">经你逐轮确认后，AI 可读取屏幕、截图、打开应用、点击、滑动和输入。界面内容会发给当前模型。可随时从通知栏停止。</string>
+    <string name="phone_use_active">AI 正在操控手机</string>
+    <string name="phone_use_stop">停止操控</string>
     <string name="background_generation_channel">后台会话</string>
     <string name="background_generation_channel_description">保持正在生成的会话连接</string>
     <string name="background_generation_title">Renge 正在后台运行</string>

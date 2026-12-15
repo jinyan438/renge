@@ -16,6 +16,7 @@ test("uses tool-rich defaults outside roleplay and lean defaults for roleplay", 
     browserTools: true,
     terminalTools: true,
     computerUseTools: true,
+    phoneUseTools: false,
     mcpTools: true,
   });
   assert.deepEqual(settings.roleplay, {
@@ -24,6 +25,7 @@ test("uses tool-rich defaults outside roleplay and lean defaults for roleplay", 
     browserTools: false,
     terminalTools: false,
     computerUseTools: false,
+    phoneUseTools: false,
     mcpTools: false,
     fileMemory: false,
   });
