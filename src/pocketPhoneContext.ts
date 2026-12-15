@@ -1,5 +1,5 @@
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
-import { DEFAULT_POCKET_AVATAR, buildPocketConversation, getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketSpeakerName, safePocketAvatar, type PocketContextDeletion, type PocketConversation, type PocketGroupMember, type PocketGenerationMode, type PocketRequestMessage } from "./pocketPhoneState";
+import { DEFAULT_POCKET_AVATAR, buildPocketConversation, getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketSpeakerName, safePocketAvatar, type PocketContextDeletion, type PocketConversation, type PocketGroupMember, type PocketGenerationMode, type PocketRequestMessage, type PocketState } from "./pocketPhoneState";
 import { buildWorldBookPromptPlacements, insertWorldBookPromptAtDepth, type WorldBook } from "./worldbookUtils";
 import { buildSharedRedConversation } from "./pocketXiaohongshuContext";
 import { getPocketContextRecords, normalizePocketHormones, pocketInnerGenerationPrompt, type PocketInnerState, type PocketContextRecord } from "./pocketPhoneInner";
@@ -7,6 +7,7 @@ import { computePocketEmotionSnapshot } from "./pocketEmotionEngine";
 import { pocketMediaPrompt } from "./pocketWechatMedia";
 import { formatPocketWechatTime } from "./pocketWechatClock";
 import type { PocketCalendarJump } from "./pocketCalendarState";
+import { pocketMomentContextAllowed, pocketMomentViewerIds, POCKET_MOMENTS_USER_ID } from "./pocketMomentsState";
 
 export type PocketContextMessage = {
   id: string;
@@ -171,6 +172,174 @@ export function pocketContextRevision(history: PocketContextMessage[]) {
     second = Math.imul(second, 33) ^ value.charCodeAt(index);
   }
   return `${(first >>> 0).toString(36)}-${(second >>> 0).toString(36)}`;
+}
+
+export type PocketHistoryFilterOptions = {
+  speaker?: PocketGroupMember;
+  state?: PocketState;
+  excludedMessageIds?: Iterable<string>;
+  maxActiveMessages?: number;
+  maxBackgroundMessages?: number;
+  maxBackgroundChars?: number;
+};
+
+/**
+ * Enforce code-level epistemic isolation (hiding other characters' inner
+ * monologues, private notes, and non-participating WeChat threads) and bound
+ * background context with a sliding window while preserving active/pending turns.
+ */
+export function filterPocketConversationHistory<T extends PocketContextMessage>(
+  messages: readonly T[],
+  contact: PocketConversation,
+  options: PocketHistoryFilterOptions = {},
+): T[] {
+  const excludedSet = new Set(options.excludedMessageIds || []);
+  const momentViewers = pocketMomentViewerIds(contact, options.speaker);
+  const state = options.state;
+  const group = isPocketGroup(contact);
+
+  const primaryActorTokens: string[] = group
+    ? options.speaker ? [options.speaker.id] : []
+    : contact.app === "moments"
+      ? momentViewers
+      : contact.app === "xiaohongshu"
+        ? (contact.allowedActorIds || [])
+        : contact.app === "notes"
+          ? [contact.phoneOwner?.id || contact.id.replace(/^notes:/, "")]
+          : contact.id.startsWith("generate:")
+            ? [contact.phoneOwner?.id || contact.id.slice("generate:".length)]
+            : contact.syncedOwnerId
+              ? [contact.syncedOwnerId, POCKET_MOMENTS_USER_ID]
+              : [contact.id];
+
+  const allowedActorIds = new Set(primaryActorTokens.filter(Boolean));
+  if (state) {
+    for (const person of state.contacts) {
+      if (
+        allowedActorIds.has(person.id) ||
+        (person.sourceXiaohongshuActorId && allowedActorIds.has(person.sourceXiaohongshuActorId)) ||
+        allowedActorIds.has(`contact:${person.id}`)
+      ) {
+        allowedActorIds.add(person.id);
+      }
+    }
+  }
+
+  const innerActorIds = new Set<string>(
+    group
+      ? (options.speaker ? [options.speaker.id] : [])
+      : contact.app === "moments" || contact.app === "xiaohongshu" || contact.id.startsWith("generate:")
+        ? []
+        : contact.app === "notes"
+          ? [contact.phoneOwner?.id || contact.id.replace(/^notes:/, "")].filter(Boolean)
+          : [contact.id],
+  );
+
+  const participatingConversationIds = new Set<string>([contact.id, ...allowedActorIds]);
+  if (state) {
+    if (allowedActorIds.has(POCKET_MOMENTS_USER_ID)) {
+      for (const person of state.contacts) participatingConversationIds.add(person.id);
+      for (const grp of state.groups) participatingConversationIds.add(grp.id);
+    }
+    for (const grp of state.groups) {
+      if (grp.members.some(member => allowedActorIds.has(member.id))) {
+        participatingConversationIds.add(grp.id);
+      }
+    }
+    for (const [ownerId, phone] of Object.entries(state.characterPhones || {})) {
+      if (allowedActorIds.has(ownerId)) {
+        participatingConversationIds.add(ownerId);
+        for (const person of phone.contacts) participatingConversationIds.add(person.id);
+        for (const grp of phone.groups) participatingConversationIds.add(grp.id);
+      }
+      for (const person of phone.contacts) {
+        if (allowedActorIds.has(person.id)) participatingConversationIds.add(person.id);
+      }
+      for (const grp of phone.groups) {
+        if (grp.members.some(member => allowedActorIds.has(member.id))) {
+          participatingConversationIds.add(grp.id);
+        }
+      }
+    }
+  }
+
+  const surviving = messages.filter((message) => {
+    if (!pocketMomentContextAllowed(message, momentViewers)) return false;
+    const identity = getPocketMessageIdentity(message);
+    if (!identity) return true;
+    if (identity.contactId === contact.id && excludedSet.has(identity.messageId)) return false;
+
+    if (identity.kind === "inner-monologue") {
+      if (!identity.speakerId || !innerActorIds.has(identity.speakerId)) return false;
+      if (!group && !contact.app && contact.id === identity.contactId) {
+        const isSyncedOwnerContext = Boolean(contact.syncedOwnerId);
+        const isSyncedOwnerRecord = Boolean(identity.phoneOwnerId && identity.contactId === identity.phoneOwnerId);
+        if (isSyncedOwnerContext !== isSyncedOwnerRecord) return false;
+      }
+      return true;
+    }
+
+    if (identity.app === "notes") {
+      const noteOwnerId = identity.phoneOwnerId || identity.contactId.replace(/^notes:/, "");
+      return allowedActorIds.has(noteOwnerId);
+    }
+
+    if (identity.app === "moments" || identity.app === "xiaohongshu") {
+      return true;
+    }
+
+    return (
+      participatingConversationIds.has(identity.contactId) ||
+      Boolean(identity.speakerId && allowedActorIds.has(identity.speakerId)) ||
+      Boolean(identity.phoneOwnerId && allowedActorIds.has(identity.phoneOwnerId))
+    );
+  });
+
+  const maxActiveMessages = Math.max(1, options.maxActiveMessages ?? 80);
+  const maxBackgroundMessages = Math.max(12, options.maxBackgroundMessages ?? 60);
+  const maxBackgroundChars = Math.max(2000, options.maxBackgroundChars ?? 36000);
+  const pendingIds = new Set(getPocketPendingMessages(contact).map(item => item.id));
+
+  const keepIndices = new Set<number>();
+  const activeIndices: number[] = [];
+  const innerIndices: number[] = [];
+  let latestCalendarIndex = -1;
+  const backgroundIndices: number[] = [];
+
+  surviving.forEach((message, index) => {
+    const identity = getPocketMessageIdentity(message);
+    if (identity?.kind === "inner-monologue") {
+      innerIndices.push(index);
+      return;
+    }
+    if (identity?.contactId === contact.id && (group || !contact.app)) {
+      activeIndices.push(index);
+      if (pendingIds.has(identity.messageId)) keepIndices.add(index);
+      return;
+    }
+    if (message.source === "calendar") {
+      latestCalendarIndex = index;
+    }
+    backgroundIndices.push(index);
+  });
+
+  for (const index of activeIndices.slice(-maxActiveMessages)) keepIndices.add(index);
+  for (const index of innerIndices.slice(-6)) keepIndices.add(index);
+  if (latestCalendarIndex >= 0) keepIndices.add(latestCalendarIndex);
+
+  let backgroundCount = 0;
+  let backgroundChars = 0;
+  for (let i = backgroundIndices.length - 1; i >= 0; i -= 1) {
+    const index = backgroundIndices[i];
+    const len = surviving[index].content.length;
+    if (backgroundCount >= maxBackgroundMessages) break;
+    if (backgroundCount >= 12 && backgroundChars + len > maxBackgroundChars) break;
+    keepIndices.add(index);
+    backgroundCount += 1;
+    backgroundChars += len;
+  }
+
+  return surviving.filter((_, index) => keepIndices.has(index));
 }
 
 export function buildSharedPocketConversation(contact: PocketConversation, user: { nickname: string; bio: string }, history: PocketRequestMessage[], books: WorldBook[], activeBookIds: string[], mode: PocketGenerationMode = "reply", speaker?: PocketGroupMember, prompts?: PocketPromptOverrides, nowIso?: string): PocketRequestMessage[] {

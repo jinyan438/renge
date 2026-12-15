@@ -51,6 +51,7 @@ export function buildRedTaskContact(state: RedState, nickname: string, roles: Re
   contact.name = role?.name || "小红书社区";
   contact.sourceCharacterCardId = role?.sourceCharacterCardId;
   contact.contextCharacterCardIds = [...new Set(roles.flatMap(role => role.sourceCharacterCardId || []))];
+  contact.allowedActorIds = [...new Set(roles.map(role => role.id.startsWith("contact:") ? role.id.slice("contact:".length) : role.id))];
   contact.personality = [
     renderPocketPrompt("red.people", prompts, { user: nickname, roles: JSON.stringify(index),
       community: JSON.stringify(community.map(actor => ({ id: actor.id, name: actor.name, nickname: redActorNickname(actor), personality: expand(actor.personality, actor.name), profile: actor.profile }))),

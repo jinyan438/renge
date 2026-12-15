@@ -33,6 +33,7 @@ export type PocketContact = {
   createdAt: string;
   app?: "xiaohongshu" | "notes" | "moments";
   momentViewerIds?: string[];
+  allowedActorIds?: string[];
   contextCharacterCardIds?: string[];
   innerState?: PocketInnerState;
   innerHistory?: PocketInnerEntry[];

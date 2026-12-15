@@ -1,5 +1,6 @@
 import { normalizePocketState, type PocketContact, type PocketState } from "./pocketPhoneState.ts";
 import { pocketFriendName, pocketFriendProfile, type PocketFriendProfile } from "./pocketFriendGeneration.ts";
+import { dispatchPocketStorageUpdate, isPocketPersistentStoreReady, markPocketGlobalPending } from "./pocketPhoneStorage.ts";
 
 export const POCKET_FRIEND_LIBRARY_KEY = "renge_pocket_friend_library_v1";
 const CHANGED = "renge-pocket-friend-library-changed";
@@ -8,6 +9,7 @@ type LibraryStorage = Pick<Storage, "getItem" | "setItem" | "key" | "length">;
 export type PocketLibraryCharacter = PocketFriendProfile & { id: string; createdAt: string; updatedAt: string };
 export type PocketFriendLibrary = { characters: PocketLibraryCharacter[]; storageWarning: string };
 let unsavedLibrary: PocketFriendLibrary | undefined;
+let hydratedLibrary: PocketLibraryCharacter[] | undefined;
 
 export function pocketLibraryContacts(state: PocketState) {
   return [...state.contacts, ...Object.values(state.characterPhones || {}).flatMap(phone => phone.contacts)].filter(person => !person.syncedOwnerId && !person.app);
@@ -61,11 +63,37 @@ export function readPocketFriendLibrary(storage: LibraryStorage, currentPhoneKey
   } catch { return { characters: [], storageWarning: "角色库读取失败，原数据已保留。请保留当前页面。" }; }
 }
 
+export function hydratePocketFriendLibrary(characters: unknown): PocketLibraryCharacter[] {
+  let normalized: PocketLibraryCharacter[] = [];
+  if (Array.isArray(characters)) {
+    try {
+      normalized = parseLibrary(JSON.stringify({ version: 1, characters }));
+    } catch {
+      normalized = [];
+    }
+  }
+  hydratedLibrary = normalized;
+  unsavedLibrary = undefined;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(POCKET_FRIEND_LIBRARY_KEY, JSON.stringify({ version: 1, characters: normalized }));
+    }
+  } catch {
+    // Authoritative copy remains in RengeAppData.
+  }
+  return normalized;
+}
+
 export function loadPocketFriendLibrary(currentPhoneKey: string): PocketFriendLibrary {
+  if (hydratedLibrary && isPocketPersistentStoreReady()) return { characters: hydratedLibrary, storageWarning: "" };
   if (unsavedLibrary) return unsavedLibrary;
   let result;
   try { result = readPocketFriendLibrary(localStorage, currentPhoneKey); }
   catch { result = { characters: [], storageWarning: WARNING }; }
+  if (result.storageWarning && isPocketPersistentStoreReady()) {
+    hydratedLibrary ??= result.characters;
+    return { characters: hydratedLibrary, storageWarning: "" };
+  }
   if (result.storageWarning) unsavedLibrary = result;
   return result;
 }
@@ -75,11 +103,19 @@ export function changePocketFriendLibrary(currentPhoneKey: string, change: (char
   // Preserve malformed persisted data instead of overwriting it with an empty list.
   if (previous.storageWarning.includes("读取失败")) return previous;
   const characters = change(previous.characters);
+  hydratedLibrary = characters;
   let result;
   try { result = writePocketFriendLibrary(localStorage, characters); }
   catch { result = { characters, storageWarning: WARNING }; }
+  if (result.storageWarning && isPocketPersistentStoreReady()) {
+    result = { characters, storageWarning: "" };
+  }
   unsavedLibrary = result.storageWarning ? result : undefined;
-  window.dispatchEvent(new CustomEvent<PocketFriendLibrary>(CHANGED, { detail: result }));
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent<PocketFriendLibrary>(CHANGED, { detail: result }));
+  }
+  markPocketGlobalPending("library");
+  dispatchPocketStorageUpdate({ kind: "library", characters });
   return result;
 }
 

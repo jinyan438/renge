@@ -223,9 +223,14 @@ import {
   type ChatPresetPrompt,
   type FavoriteChatPresetPrompt,
 } from "./presetUtils";
-import { buildPocketHistoryMessage, buildSharedPocketConversation, formatPocketContextMessage, getPocketMessageIdentity, pocketContextRevision, syncPocketContext, type PocketContextSync, type PocketConversationBuilder } from "./pocketPhoneContext";
-import { isPocketGroup, pocketStorageKey } from "./pocketPhoneState";
-import { redStorageKey } from "./pocketXiaohongshuState";
+import { buildPocketHistoryMessage, buildSharedPocketConversation, filterPocketConversationHistory, formatPocketContextMessage, getPocketMessageIdentity, pocketContextRevision, syncPocketContext, type PocketContextSync, type PocketConversationBuilder } from "./pocketPhoneContext";
+import { isPocketGroup, normalizePocketState, pocketStorageKey, type PocketState } from "./pocketPhoneState";
+import { normalizeRedState, type RedState } from "./pocketXiaohongshuState";
+import type { PocketPromptOverrides } from "./pocketPhonePrompts";
+import { hydrateGlobalPocketPrompts, loadGlobalPocketPrompts, POCKET_PROMPTS_STORAGE_KEY } from "./pocketPhonePromptStorage";
+import { hydratePocketFriendLibrary, loadPocketFriendLibrary, POCKET_FRIEND_LIBRARY_KEY, type PocketLibraryCharacter } from "./pocketFriendLibrary";
+import { capturePocketPendingRevisions, clearPocketPendingRevisions, clearPocketSessionStorage, hasPocketGlobalPending, hydratePocketSessionStates, readPocketSessionState, subscribePocketStorageUpdates } from "./pocketPhoneStorage";
+import { clearPocketPhoneRuntimeSession, registerPocketRuntimeHost } from "./pocketPhoneRuntime";
 import { pocketCardSources, pocketWorldBookSources, type PocketFriendContextBuilder } from "./pocketFriendGeneration";
 import { pocketMomentContextAllowed, pocketMomentViewerIds } from "./pocketMomentsState";
 import { reversePocketMessage } from "./pocketCharacterPhone";
@@ -1006,6 +1011,8 @@ type ChatSession = {
   scriptVariables: Record<string, unknown>;
   tavernMetadata: Record<string, unknown>;
   statusBar: StatusBarState;
+  pocketPhone?: PocketState;
+  pocketXiaohongshu?: RedState;
   createdAt: string;
   updatedAt: string;
 };
@@ -1221,6 +1228,9 @@ type RengeAppData = {
   skills?: SkillProfile[];
   extensions?: InstalledExtension[];
   pcConnection?: PcConnectionData;
+  pocketPromptOverrides?: PocketPromptOverrides;
+  pocketFriendLibrary?: PocketLibraryCharacter[];
+  pocketTimelineDefaultCollapsed?: boolean;
   updatedAt?: string;
 };
 
@@ -1785,6 +1795,7 @@ const EXTENSION_SETTINGS_PENDING_STORAGE_KEY = "renge_sillytavern_extension_sett
 const PC_SERVER_URL_STORAGE_KEY = "renge_pc_server_url";
 const PC_WORKSPACE_PATH_STORAGE_KEY = "renge_pc_workspace_path";
 const PC_WORKSPACE_NAME_STORAGE_KEY = "renge_pc_workspace_name";
+const POCKET_TIMELINE_COLLAPSED_STORAGE_KEY = "renge_pocket_timeline_collapsed";
 const DEFAULT_WORKSPACE_KEY = "default";
 const DEFAULT_WORKSPACE_NAME = "默认工作区";
 const TEMPORARY_WORKSPACE_HANDLE: TemporaryWorkspaceHandle = {
@@ -3213,6 +3224,12 @@ function normalizeChatSession(rawValue: unknown, fallbackMode: ChatMode = loadCh
     ...(Object.keys(characterWorldBookOverrides).length > 0
       ? { characterWorldBookOverrides }
       : {}),
+    ...(isObjectRecord(rawSession.pocketPhone)
+      ? { pocketPhone: normalizePocketState(rawSession.pocketPhone) }
+      : {}),
+    ...(isObjectRecord(rawSession.pocketXiaohongshu)
+      ? { pocketXiaohongshu: normalizeRedState(rawSession.pocketXiaohongshu) }
+      : {}),
     createdAt:
       typeof rawSession.createdAt === "string"
         ? rawSession.createdAt
@@ -3565,12 +3582,14 @@ async function savePersistentAppData(
       if (coalescedPendingAppDataSave === slot) {
         coalescedPendingAppDataSave = null;
       }
+      const capturedPocketRevisions = capturePocketPendingRevisions();
       const ok = await executePersistentAppDataSave(
         slot.data,
         slot.characterCardsStored,
         false,
         slot.omitCharacterCards,
       );
+      if (ok) clearPocketPendingRevisions(capturedPocketRevisions);
       slot.resolve(ok);
     });
     persistentAppDataSaveQueue = operation.then(
@@ -3581,9 +3600,12 @@ async function savePersistentAppData(
   }
 
   coalescedPendingAppDataSave = null;
-  const operation = persistentAppDataSaveQueue.then(() =>
-    executePersistentAppDataSave(data, characterCardsStored, true, omitCharacterCards),
-  );
+  const capturedPocketRevisions = capturePocketPendingRevisions();
+  const operation = persistentAppDataSaveQueue.then(async () => {
+    const ok = await executePersistentAppDataSave(data, characterCardsStored, true, omitCharacterCards);
+    if (ok) clearPocketPendingRevisions(capturedPocketRevisions);
+    return ok;
+  });
   persistentAppDataSaveQueue = operation.then(
     () => undefined,
     () => undefined,
@@ -3847,6 +3869,22 @@ function persistAppDataToLocalStores(
   setLocalStorageJsonSafely(MCP_SERVERS_STORAGE_KEY, data.mcpServers ?? []);
   setLocalStorageJsonSafely(SKILLS_STORAGE_KEY, data.skills ?? []);
   setLocalStorageJsonSafely(EXTENSIONS_STORAGE_KEY, data.extensions ?? []);
+  setLocalStorageValueSafely(
+    POCKET_TIMELINE_COLLAPSED_STORAGE_KEY,
+    String(data.pocketTimelineDefaultCollapsed ?? false),
+  );
+  if (data.pocketPromptOverrides !== undefined) {
+    setLocalStorageJsonSafely(POCKET_PROMPTS_STORAGE_KEY, {
+      version: 1,
+      prompts: data.pocketPromptOverrides,
+    });
+  }
+  if (data.pocketFriendLibrary !== undefined) {
+    setLocalStorageJsonSafely(POCKET_FRIEND_LIBRARY_KEY, {
+      version: 1,
+      characters: data.pocketFriendLibrary,
+    });
+  }
   return characterCardsStored;
 }
 
@@ -4398,10 +4436,17 @@ type RenderedChatToolOnlyGroup = {
   completed: boolean;
 };
 
+type RenderedChatPocketCluster = {
+  kind: "pocketCluster";
+  id: string;
+  segments: Array<{ kind: "segment" } & RenderedChatSegment>;
+};
+
 type RenderedChatItem =
   | ({ kind: "segment" } & RenderedChatSegment)
   | RenderedChatToolGroup
-  | RenderedChatToolOnlyGroup;
+  | RenderedChatToolOnlyGroup
+  | RenderedChatPocketCluster;
 
 type ChatContentPart =
   | { type: "text"; content: string }
@@ -5776,7 +5821,28 @@ function getRenderedChatItems(
   }
 
   flushToolOnlyGroup();
-  return groupedItems;
+
+  const finalItems: RenderedChatItem[] = [];
+  let pocketSegments: Array<{ kind: "segment" } & RenderedChatSegment> = [];
+  const flushPocketCluster = () => {
+    if (!pocketSegments.length) return;
+    finalItems.push({
+      kind: "pocketCluster",
+      id: `pocket-cluster-${pocketSegments[0].id}`,
+      segments: pocketSegments,
+    });
+    pocketSegments = [];
+  };
+  for (const item of groupedItems) {
+    if (item.kind === "segment" && getPocketMessageIdentity(item.message)) {
+      pocketSegments.push(item);
+      continue;
+    }
+    flushPocketCluster();
+    finalItems.push(item);
+  }
+  flushPocketCluster();
+  return finalItems;
 }
 
 // While a tool-only run is the newest visible item, its outer fold stays open so
@@ -13822,6 +13888,18 @@ export function App() {
   const [extensionRuntimeStates, setExtensionRuntimeStates] = useState<
     Record<string, ExtensionRuntimeState>
   >({});
+  const [pocketPromptOverrides, setPocketPromptOverrides] = useState<PocketPromptOverrides>({});
+  const [pocketFriendLibrary, setPocketFriendLibrary] = useState<PocketLibraryCharacter[]>([]);
+  const [pocketTimelineDefaultCollapsed, setPocketTimelineDefaultCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(POCKET_TIMELINE_COLLAPSED_STORAGE_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [pocketClusterExpandedOverrides, setPocketClusterExpandedOverrides] = useState<
+    Record<string, boolean>
+  >({});
   // Keep the live composer draft outside App state. App owns a very large tree,
   // so the textarea and its enabled state must not re-render it while typing.
   const [composerModelMenuSection, setComposerModelMenuSection] =
@@ -14801,14 +14879,14 @@ export function App() {
       messages: contact.messages.map(reversePocketMessage),
     } : contact;
     const staged: ChatMessage[] = syncPocketContext(getMessagesForSession(sessionId), null, [contextContact], reversed ? contact.name : user.nickname);
-    const excludedIds = new Set(excludedMessageIds);
-    const momentViewers = pocketMomentViewerIds(contact, speaker);
-    const history = staged.filter(message => pocketMomentContextAllowed(message, momentViewers)).filter(message => {
-      const identity = getPocketMessageIdentity(message);
-      return !identity || identity.contactId !== contact.id || !excludedIds.has(identity.messageId);
-    }).filter(message =>
+    const visibleStaged = staged.filter(message =>
       !isTavernHiddenMessage(message) && (message.content.trim() || message.attachments?.length),
-    ).map(message => {
+    );
+    const history = filterPocketConversationHistory(visibleStaged, contact, {
+      speaker,
+      state: readPocketSessionState(sessionId),
+      excludedMessageIds,
+    }).map(message => {
       if (getPocketMessageIdentity(message)) return buildPocketHistoryMessage(message, contact.id, "助手", speaker?.id, reversed);
       const content = getChatApiMessageText(buildChatMessageForApi(message, personas, userProfile, undefined));
       const name = getTavernMessageName(message) || (message.role === "user"
@@ -14830,6 +14908,7 @@ export function App() {
   useEffect(() => {
     activeChatSessionIdRef.current = activeChatSessionId;
     setChatChoiceDrafts({});
+    setPocketClusterExpandedOverrides({});
   }, [activeChatSessionId]);
 
   useEffect(() => {
@@ -14896,6 +14975,44 @@ export function App() {
     if (!appDataLoaded || !activeChatSessionId || chatStatus.status === "loading") return;
     syncPocketWechatClock(activeChatSessionId, chatMessages);
   }, [appDataLoaded, activeChatSessionId, chatMessages, chatStatus.status]);
+
+  const syncPhoneContextRef = useRef<PocketContextSync>(syncPhoneContext);
+  syncPhoneContextRef.current = syncPhoneContext;
+  const userProfileNicknameRef = useRef(userProfile.nickname);
+  userProfileNicknameRef.current = userProfile.nickname;
+  useEffect(() => {
+    registerPocketRuntimeHost({
+      syncContext: (...args) => syncPhoneContextRef.current(...args),
+      getUserNickname: () => userProfileNicknameRef.current,
+    });
+    return () => registerPocketRuntimeHost(null);
+  }, []);
+
+  useEffect(() => {
+    return subscribePocketStorageUpdates((detail) => {
+      if (detail.kind === "prompts") {
+        setPocketPromptOverrides(detail.prompts);
+        return;
+      }
+      if (detail.kind === "library") {
+        setPocketFriendLibrary(detail.characters);
+        return;
+      }
+      const nextSessions = chatSessionsRef.current.map((session) => {
+        if (session.id !== detail.sessionId) return session;
+        if (detail.kind === "phone") {
+          if (session.pocketPhone === detail.state) return session;
+          return { ...session, pocketPhone: detail.state };
+        }
+        if (session.pocketXiaohongshu === detail.state) return session;
+        return { ...session, pocketXiaohongshu: detail.state };
+      });
+      if (nextSessions.some((session, index) => session !== chatSessionsRef.current[index])) {
+        chatSessionsRef.current = nextSessions;
+        setChatSessions(nextSessions);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     chatSessionsRef.current = chatSessions;
@@ -16317,9 +16434,12 @@ export function App() {
       skills,
       extensions,
       pcConnection: appDataPcConnection,
+      pocketPromptOverrides,
+      pocketFriendLibrary,
+      pocketTimelineDefaultCollapsed,
       updatedAt: snapshotUpdatedAt,
     };
-  }, [activeCharacterCardId, activeChatPresetId, activePersonaId, activeProviderId, activeSystemPromptId, activeSystemPromptIds, activeWorldBookIds, appDataPcConnection, characterCards, characterTranslationAdditionalPrompt, characterTranslationPromptEnabled, chatChoiceToolsEnabled, chatDialogueRewriteEnabled, chatHeartbeatReminderVisible, chatHtmlRenderEnabled, chatMode, chatMultiBubbleEnabled, chatPersonalization, chatPresetEnabled, chatPresets, chatReasoningVisible, chatRenderedEditingEnabled, chatSender, contextCompressionSettings, extensions, favoriteChatPresetPrompts, llmContextSettings, llmFullAccessEnabled, llmPushNotificationsEnabled, mcpServers, multiAgentAutoStopEnabled, multiAgentModelConfigs, multiAgentPersonaIds, multiAgentPrimaryPersonaId, multiAgentRounds, multiAgentStopCondition, multiAgentSubPersonaIds, multiAgentWorkflow, personas, providers, chatSessions, regexScripts, skills, statusBarPresets, systemPrompts, tavernGlobalVariables, tavernScripts, tavernExtensionSettings, tavernSettingsStore, userProfile, userProfiles, activeUserProfileId, worldBooks]);
+  }, [activeCharacterCardId, activeChatPresetId, activePersonaId, activeProviderId, activeSystemPromptId, activeSystemPromptIds, activeWorldBookIds, appDataPcConnection, characterCards, characterTranslationAdditionalPrompt, characterTranslationPromptEnabled, chatChoiceToolsEnabled, chatDialogueRewriteEnabled, chatHeartbeatReminderVisible, chatHtmlRenderEnabled, chatMode, chatMultiBubbleEnabled, chatPersonalization, chatPresetEnabled, chatPresets, chatReasoningVisible, chatRenderedEditingEnabled, chatSender, contextCompressionSettings, extensions, favoriteChatPresetPrompts, llmContextSettings, llmFullAccessEnabled, llmPushNotificationsEnabled, mcpServers, multiAgentAutoStopEnabled, multiAgentModelConfigs, multiAgentPersonaIds, multiAgentPrimaryPersonaId, multiAgentRounds, multiAgentStopCondition, multiAgentSubPersonaIds, multiAgentWorkflow, personas, pocketFriendLibrary, pocketPromptOverrides, pocketTimelineDefaultCollapsed, providers, chatSessions, regexScripts, skills, statusBarPresets, systemPrompts, tavernGlobalVariables, tavernScripts, tavernExtensionSettings, tavernSettingsStore, userProfile, userProfiles, activeUserProfileId, worldBooks]);
 
   flushTavernPersistenceRef.current = async () => {
     if (!appDataLoaded || appDataPersistenceSuspendedRef.current) {
@@ -16405,9 +16525,36 @@ export function App() {
             )
           : loadChatSessions(storedChatMode);
       const restoredSessionId = restoreActiveChatSessionId(normalizedChatSessions);
+      const { migratedPhones, migratedReds } = hydratePocketSessionStates(
+        normalizedChatSessions,
+        persistentResult.available,
+      );
+      const pocketSessionsMigrated = migratedPhones.size > 0 || migratedReds.size > 0;
+      if (pocketSessionsMigrated) {
+        normalizedChatSessions = normalizedChatSessions.map((session) => {
+          const migratedPhone = migratedPhones.get(session.id);
+          const migratedRed = migratedReds.get(session.id);
+          if (!migratedPhone && !migratedRed) return session;
+          return {
+            ...session,
+            ...(migratedPhone ? { pocketPhone: migratedPhone } : {}),
+            ...(migratedRed ? { pocketXiaohongshu: migratedRed } : {}),
+          };
+        });
+      }
       const restoredSession = normalizedChatSessions.find(
         (session) => session.id === restoredSessionId,
       );
+      const nextPocketPromptOverrides = !hasPocketGlobalPending("prompts") && persistentData?.pocketPromptOverrides !== undefined
+        ? hydrateGlobalPocketPrompts(persistentData.pocketPromptOverrides)
+        : loadGlobalPocketPrompts(pocketStorageKey(restoredSessionId)).prompts;
+      const nextPocketFriendLibrary = !hasPocketGlobalPending("library") && Array.isArray(persistentData?.pocketFriendLibrary)
+        ? hydratePocketFriendLibrary(persistentData.pocketFriendLibrary)
+        : loadPocketFriendLibrary(pocketStorageKey(restoredSessionId)).characters;
+      const nextPocketTimelineDefaultCollapsed =
+        typeof persistentData?.pocketTimelineDefaultCollapsed === "boolean"
+          ? persistentData.pocketTimelineDefaultCollapsed
+          : localStorage.getItem(POCKET_TIMELINE_COLLAPSED_STORAGE_KEY) === "true";
       const normalizedSystemPrompts = mergeBuiltInSystemPrompts(
         persistentData?.systemPrompts && persistentData.systemPrompts.length > 0
           ? persistentData.systemPrompts.map(normalizeSystemPromptProfile)
@@ -16852,6 +16999,9 @@ export function App() {
       setSkills(nextSkills);
       setActiveSkillId(nextSkills[0]?.id ?? "");
       setExtensions(nextExtensions);
+      setPocketPromptOverrides(nextPocketPromptOverrides);
+      setPocketFriendLibrary(nextPocketFriendLibrary);
+      setPocketTimelineDefaultCollapsed(nextPocketTimelineDefaultCollapsed);
       setChatSessions(normalizedChatSessions);
       activeChatSessionIdRef.current = restoredSessionId;
       chatMessagesRef.current = restoredSession?.messages ?? [];
@@ -24119,8 +24269,8 @@ export function App() {
         Object.entries(usage).filter(([key]) => !key.startsWith(`${sessionId}\u0000`)),
       ),
     );
-    removeLocalStorageValueSafely(pocketStorageKey(sessionId));
-    removeLocalStorageValueSafely(redStorageKey(sessionId));
+    clearPocketPhoneRuntimeSession(sessionId);
+    clearPocketSessionStorage(sessionId);
     for (const previewKey of Array.from(htmlPreviewMeasuredHeights.keys())) {
       if (previewKey.startsWith(`${sessionId}-`)) {
         htmlPreviewMeasuredHeights.delete(previewKey);
@@ -34495,7 +34645,7 @@ export function App() {
   const getChatItemRenderDeps = (item: RenderedChatItem, renderedItemIndex: number) => {
     const segments = item.kind === "toolOnlyGroup"
       ? item.toolGroups.flatMap((toolGroup) => toolGroup.segments)
-      : item.kind === "toolGroup" ? item.segments : [item];
+      : item.kind === "toolGroup" || item.kind === "pocketCluster" ? item.segments : [item];
     const isNewestVisibleItem = renderedItemIndex === lastVisibleChatItemIndex;
     const isIncompleteToolItem =
       (item.kind === "toolOnlyGroup" || item.kind === "toolGroup") && !item.completed;
@@ -34503,6 +34653,9 @@ export function App() {
       chatItemRenderContext,
       isNewestVisibleItem,
       isNewestVisibleItem || isIncompleteToolItem ? chatGenerationState !== "idle" : false,
+      ...(item.kind === "pocketCluster"
+        ? [pocketTimelineDefaultCollapsed, pocketClusterExpandedOverrides[item.id]]
+        : []),
     ];
     for (const { message, segment, segmentIndex } of segments) {
       const messageIndex = chatMessageIndexById.get(message.id) ?? -1;
@@ -39783,11 +39936,9 @@ export function App() {
     setPiCompactionPending(false);
     setTavernRuntimeLogs([]);
     setTavernRuntimeResetRevision((revision) => revision + 1);
+    clearPocketPhoneRuntimeSession(sessionId);
+    clearPocketSessionStorage(sessionId);
     const localErrors: string[] = [];
-    for (const key of [pocketStorageKey(sessionId), redStorageKey(sessionId)]) {
-      try { localStorage.removeItem(key); }
-      catch { localErrors.push("手机数据清理失败"); }
-    }
     setSessionChatStatus(sessionId, {
       status: "success",
       message: roleplayCard && currentSession.mode === "roleplay"
@@ -40596,9 +40747,26 @@ export function App() {
                     )
                     : item.kind === "toolGroup"
                       ? item.segments.map((segment) => ({ kind: "segment" as const, ...segment }))
+                    : item.kind === "pocketCluster"
+                      ? item.segments
                     : [item];
 
-                return renderedSegments.map((
+                const isPocketCluster = item.kind === "pocketCluster";
+                const showPocketClusterCard = isPocketCluster && (
+                  item.segments.length >= 2 ||
+                  pocketTimelineDefaultCollapsed ||
+                  item.id in pocketClusterExpandedOverrides
+                );
+                const hasEditingPocketSegment = isPocketCluster && item.segments.some(
+                  (segment) => editingChatMessage?.messageId === segment.message.id,
+                );
+                const isPocketClusterExpanded = !showPocketClusterCard ||
+                  hasEditingPocketSegment ||
+                  (item.id in pocketClusterExpandedOverrides
+                    ? pocketClusterExpandedOverrides[item.id]
+                    : !pocketTimelineDefaultCollapsed);
+
+                const renderSegmentsList = () => renderedSegments.map((
                   { id, message, segment, segmentIndex },
                   renderedSegmentIndex,
                 ) => {
@@ -40971,6 +41139,75 @@ export function App() {
                   </article>
                 );
                 });
+
+                if (!showPocketClusterCard || !isPocketCluster) {
+                  return renderSegmentsList();
+                }
+
+                const appCounts = new Map<string, number>();
+                for (const seg of item.segments) {
+                  const id = getPocketMessageIdentity(seg.message);
+                  const label = id?.app === "moments"
+                    ? "朋友圈"
+                    : id?.app === "notes"
+                      ? "便签"
+                      : id?.app === "xiaohongshu"
+                        ? "小红书"
+                        : id?.kind === "inner-monologue"
+                          ? "心绪"
+                          : "微信";
+                  appCounts.set(label, (appCounts.get(label) ?? 0) + 1);
+                }
+                const summaryParts = Array.from(appCounts.entries()).map(([label, count]) => `${label} ${count}`);
+                const latestPreview = (item.segments.at(-1)?.message.content ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+
+                return (
+                  <section
+                    className={`chat-pocket-cluster${isPocketClusterExpanded ? " is-expanded" : " is-collapsed"}`}
+                    data-pocket-cluster-id={item.id}
+                    aria-label="手机动态记录"
+                  >
+                    <header className="chat-pocket-cluster-header">
+                      <button
+                        type="button"
+                        className="chat-pocket-cluster-toggle"
+                        aria-expanded={isPocketClusterExpanded}
+                        onClick={() =>
+                          setPocketClusterExpandedOverrides((prev) => ({
+                            ...prev,
+                            [item.id]: !isPocketClusterExpanded,
+                          }))
+                        }
+                      >
+                        <ChevronRight size={14} className="chat-pocket-cluster-chevron" aria-hidden="true" />
+                        <span className="chat-pocket-cluster-title">手机动态</span>
+                        <span className="chat-pocket-cluster-meta">
+                          共 {item.segments.length} 条 · {summaryParts.join(" · ")}
+                        </span>
+                        {!isPocketClusterExpanded && latestPreview && (
+                          <span className="chat-pocket-cluster-preview">{latestPreview}</span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className={`chat-pocket-cluster-default-btn${pocketTimelineDefaultCollapsed ? " is-active" : ""}`}
+                        aria-pressed={pocketTimelineDefaultCollapsed}
+                        title={pocketTimelineDefaultCollapsed ? "当前默认折叠手机动态，点击改为默认展开" : "点击设为默认折叠手机动态"}
+                        onClick={() => {
+                          setPocketTimelineDefaultCollapsed((prev) => !prev);
+                          setPocketClusterExpandedOverrides({});
+                        }}
+                      >
+                        {pocketTimelineDefaultCollapsed ? "默认已折叠" : "默认折叠"}
+                      </button>
+                    </header>
+                    {isPocketClusterExpanded && (
+                      <div className="chat-pocket-cluster-body">
+                        {renderSegmentsList()}
+                      </div>
+                    )}
+                  </section>
+                );
                 }} />;
               })
             )}

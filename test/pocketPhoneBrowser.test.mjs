@@ -578,14 +578,15 @@ try {
   groupPhase = "invalid";
   await send("下一轮群聊");
   await phone.getByText("月岛的群聊回复格式有误，请重试。", { exact: true }).waitFor();
-  assert.equal(await phone.locator(".pocket-message.assistant").count(), 3);
-  assert.equal(await page.locator(".chat-message").filter({ hasText: "invalid：奶糖的群消息" }).count(), 0);
+  assert.equal(await phone.locator(".pocket-message.assistant").count(), 4);
+  assert.equal(await page.locator(".chat-message").filter({ hasText: "invalid：奶糖的群消息" }).count(), 1);
   groupPhase = "retry";
   await phone.getByRole("button", { name: "重试回复", exact: true }).click();
   await phone.getByText("retry：月岛的群消息", { exact: true }).waitFor();
   await phone.getByRole("button", { name: "发送消息", exact: true }).waitFor();
   assert.equal(await phone.locator(".pocket-message.user").count(), 3);
-  assert.equal(await phone.getByText("retry：奶糖的群消息", { exact: true }).count(), 1);
+  assert.equal(await phone.getByText("invalid：奶糖的群消息", { exact: true }).count(), 1);
+  assert.equal(await phone.getByText("retry：奶糖的群消息", { exact: true }).count(), 0);
   groupPhase = "proactive";
   await generate();
   await phone.getByText("proactive：月岛的群消息", { exact: true }).waitFor();

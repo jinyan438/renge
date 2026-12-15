@@ -1,10 +1,11 @@
 import { getPocketMessageIdentity, type PocketContextMessage } from "./pocketPhoneContext";
-import { emptyPocketState, getPocketConversations, normalizePocketState, pocketStorageKey, type PocketContextDeletion, type PocketConversation, type PocketGroupMember, type PocketState } from "./pocketPhoneState";
+import { emptyPocketState, getPocketConversations, type PocketContextDeletion, type PocketConversation, type PocketGroupMember, type PocketState } from "./pocketPhoneState";
 import { applyRedContextChanges } from "./pocketXiaohongshuContext";
-import { normalizeRedState, RED_CONTEXT_ID, redStorageKey } from "./pocketXiaohongshuState";
+import { RED_CONTEXT_ID } from "./pocketXiaohongshuState";
 import { getPocketContextRecords } from "./pocketPhoneInner";
 import { applyPocketNoteChanges, pocketNotesContextId } from "./pocketNotesState";
 import { applyPocketMomentChanges, pocketMomentsConversation, POCKET_MOMENTS_ID, type PocketMoment } from "./pocketMomentsState";
+import { readPocketSessionState, readRedSessionState, writePocketSessionState, writeRedSessionState } from "./pocketPhoneStorage";
 
 export type PocketContextChange = { contactId: string; messageId: string; content: string | null };
 const messageKey = (contactId: string, messageId: string) => JSON.stringify([contactId, messageId]);
@@ -146,16 +147,13 @@ export function syncPocketPhoneFromContext<T extends PocketContextMessage>(sessi
   let storageWarning = "";
   let reconciled = next;
   try {
-    const key = pocketStorageKey(sessionId);
-    const saved = localStorage.getItem(key);
-    const state = saved ? normalizePocketState(JSON.parse(saved)) : emptyPocketState();
+    const state = readPocketSessionState(sessionId);
     const updated = applyPocketContextChanges(state, changes);
     if (updated.moments !== state.moments) reconciled = reconcilePocketMomentsContext(next, state.moments || [], updated.moments || []);
-    if (updated !== state) localStorage.setItem(key, JSON.stringify(updated));
-    const redKey = redStorageKey(sessionId);
-    const redState = normalizeRedState(JSON.parse(localStorage.getItem(redKey) || "null"));
+    if (updated !== state) storageWarning = writePocketSessionState(sessionId, updated) || storageWarning;
+    const redState = readRedSessionState(sessionId);
     const redUpdated = applyRedContextChanges(redState, changes);
-    if (redUpdated !== redState) localStorage.setItem(redKey, JSON.stringify(redUpdated));
+    if (redUpdated !== redState) storageWarning = writeRedSessionState(sessionId, redUpdated) || storageWarning;
   } catch {
     storageWarning = "手机存储空间不足或不可用，这次改动暂未保存。请保留当前页面。";
   }

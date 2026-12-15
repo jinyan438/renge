@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, ChevronRight, Image as ImageIcon, MapPin, Mic, Wallet, X } from "lucide-react";
 import { formatPocketMoney, normalizePocketAttachment, parsePocketMoney, type PocketAttachment } from "./pocketWechatMedia";
 import { isPocketGroup, pocketDisplayName, type PocketConversation, type PocketMessage } from "./pocketPhoneState";
+import { persistPocketPhotoDataUrl } from "./pocketPhoneStorage";
 import { PocketWechatVoiceGlyph } from "./PocketWechatVoiceGlyph";
 import { PocketWechatLocation } from "./PocketWechatLocation";
 
@@ -37,7 +38,7 @@ export async function readPocketPhoto(file: File): Promise<string> {
     context.fillStyle = "white"; context.fillRect(0, 0, canvas.width, canvas.height); context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     const url = canvas.toDataURL("image/jpeg", .75);
     if (url.length > 500000) throw new Error("图片内容过大，请选择更小的图片。");
-    return url;
+    return await persistPocketPhotoDataUrl(url);
   } finally { bitmap.close(); }
 }
 

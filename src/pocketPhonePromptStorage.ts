@@ -1,4 +1,5 @@
 import { normalizePocketPromptOverrides, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
+import { dispatchPocketStorageUpdate, isPocketPersistentStoreReady, markPocketGlobalPending } from "./pocketPhoneStorage.ts";
 
 export const POCKET_PROMPTS_STORAGE_KEY = "renge_pocket_prompts_v1";
 const PHONE_STORAGE_PREFIX = "renge_pocket_phone_v1:";
@@ -7,6 +8,7 @@ const STORAGE_WARNING = "手机提示词存储不可用，改动暂未保存。�
 type PromptStorage = Pick<Storage, "getItem" | "setItem" | "key" | "length">;
 export type PocketPromptSettings = { prompts: PocketPromptOverrides; storageWarning: string };
 let unsavedSettings: PocketPromptSettings | undefined;
+let hydratedPrompts: PocketPromptOverrides | undefined;
 
 function parseGlobalSettings(raw: string): PocketPromptOverrides {
   const value = JSON.parse(raw);
@@ -42,21 +44,48 @@ export function readPocketPromptSettings(storage: PromptStorage, currentPhoneKey
   } catch { return { prompts, storageWarning: "手机提示词读取失败，暂时使用已读取的设置。请保留当前页面。" }; }
 }
 
+export function hydrateGlobalPocketPrompts(prompts: unknown): PocketPromptOverrides {
+  hydratedPrompts = normalizePocketPromptOverrides(prompts);
+  unsavedSettings = undefined;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(POCKET_PROMPTS_STORAGE_KEY, JSON.stringify({ version: 1, prompts: hydratedPrompts }));
+    }
+  } catch {
+    // Authoritative copy remains in RengeAppData.
+  }
+  return hydratedPrompts;
+}
+
 export function loadGlobalPocketPrompts(currentPhoneKey: string): PocketPromptSettings {
+  if (hydratedPrompts && isPocketPersistentStoreReady()) return { prompts: hydratedPrompts, storageWarning: "" };
   if (unsavedSettings) return unsavedSettings;
   let settings: PocketPromptSettings;
   try { settings = readPocketPromptSettings(localStorage, currentPhoneKey); }
   catch { settings = { prompts: {}, storageWarning: STORAGE_WARNING }; }
+  if (settings.storageWarning && isPocketPersistentStoreReady()) {
+    hydratedPrompts ??= settings.prompts;
+    return { prompts: hydratedPrompts, storageWarning: "" };
+  }
   if (settings.storageWarning) unsavedSettings = settings;
   return settings;
 }
 
 export function saveGlobalPocketPrompts(prompts: PocketPromptOverrides): PocketPromptSettings {
+  const normalized = normalizePocketPromptOverrides(prompts);
+  hydratedPrompts = normalized;
   let settings: PocketPromptSettings;
-  try { settings = writePocketPromptSettings(localStorage, prompts); }
-  catch { settings = { prompts: normalizePocketPromptOverrides(prompts), storageWarning: STORAGE_WARNING }; }
+  try { settings = writePocketPromptSettings(localStorage, normalized); }
+  catch { settings = { prompts: normalized, storageWarning: STORAGE_WARNING }; }
+  if (settings.storageWarning && isPocketPersistentStoreReady()) {
+    settings = { prompts: normalized, storageWarning: "" };
+  }
   unsavedSettings = settings.storageWarning ? settings : undefined;
-  window.dispatchEvent(new CustomEvent<PocketPromptSettings>(PROMPTS_CHANGED, { detail: settings }));
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent<PocketPromptSettings>(PROMPTS_CHANGED, { detail: settings }));
+  }
+  markPocketGlobalPending("prompts");
+  dispatchPocketStorageUpdate({ kind: "prompts", prompts: normalized });
   return settings;
 }
 

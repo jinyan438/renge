@@ -1,4 +1,4 @@
-import { normalizePocketState, pocketStorageKey } from "./pocketPhoneState.ts";
+import { hasPocketSessionState, readPocketSessionState, writePocketSessionState } from "./pocketPhoneStorage.ts";
 import { ensurePocketWechatClock, stampPocketWechatTimes, updatePocketStoryClock, type PocketStoryMessage, type PocketWechatClock } from "./pocketWechatClock.ts";
 
 const CLOCK_CHANGED = "renge:pocket-wechat-clock-changed";
@@ -10,14 +10,15 @@ export function syncPocketWechatClock(sessionId: string, messages: PocketStoryMe
   if (!sessionId) return;
   let clock: PocketWechatClock | undefined; let storageWarning = "";
   try {
-    const key = pocketStorageKey(sessionId); const saved = localStorage.getItem(key);
-    if (!saved) return; // The independent calendar starts on first phone use.
-    const state = normalizePocketState(JSON.parse(saved));
+    if (!hasPocketSessionState(sessionId)) return; // The independent calendar starts on first phone use.
+    const state = readPocketSessionState(sessionId);
     const initialized = ensurePocketWechatClock(state, realNow);
     clock = updatePocketStoryClock(initialized.wechatClock!, messages, realNow);
     const next = stampPocketWechatTimes(clock === initialized.wechatClock ? initialized : { ...initialized, wechatClock: clock });
     if (next === state) return;
-    localStorage.setItem(key, JSON.stringify(next));
+    storageWarning = writePocketSessionState(sessionId, next, {
+      warningMessage: "手机存储空间不足或不可用，微信时间暂未保存。请保留当前页面。",
+    });
   } catch {
     storageWarning = "手机存储空间不足或不可用，微信时间暂未保存。请保留当前页面。";
   }

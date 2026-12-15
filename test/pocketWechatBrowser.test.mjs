@@ -109,7 +109,7 @@ try {
   await dialog.locator('input[type="file"]').setInputFiles("public/touxiang/1.png");
   await dialog.locator(".pocket-wx-photo-preview").waitFor();
   await dialog.getByRole("button", { name: "发送", exact: true }).click();
-  assert.match((await read()).contacts[0].messages.at(-1).attachment.url, /^data:image\/jpeg;base64,/);
+  assert.match((await read()).contacts[0].messages.at(-1).attachment.url, /^\/api\/app-data\/assets\/pocket-[\w.-]+$/);
   dialog = await attachment("语音");
   await dialog.getByLabel("语音时长", { exact: true }).fill("5");
   await dialog.getByLabel("语音内容", { exact: true }).fill("今天一起吃蛋糕吧");

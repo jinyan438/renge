@@ -42,6 +42,8 @@ import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -1146,6 +1148,14 @@ public class LocalWebServer {
             serveSessionImage(request, output);
             return;
         }
+        if ("/api/app-data/assets".equals(request.path)) {
+            if (!"POST".equals(request.method)) {
+                sendJson(output, 405, jsonError("Method not allowed"));
+                return;
+            }
+            handleUploadAppDataAsset(request, output);
+            return;
+        }
         if (request.path.startsWith("/api/app-data/assets/")) {
             if (!"GET".equals(request.method)) {
                 sendJson(output, 405, jsonError("Method not allowed"));
@@ -1338,6 +1348,59 @@ public class LocalWebServer {
         }
 
         sendJson(output, 405, jsonError("Method not allowed"));
+    }
+
+    private void handleUploadAppDataAsset(Request request, OutputStream output) throws IOException, JSONException {
+        JSONObject body = parseJson(request.body);
+        String dataUrl = body.optString("dataUrl", "").trim();
+        Matcher matcher = Pattern.compile("^data:(image/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\\s]+)$", Pattern.CASE_INSENSITIVE).matcher(dataUrl);
+        if (!matcher.matches()) {
+            sendJson(output, 400, jsonError("仅支持 PNG、JPEG、WebP 或 GIF Base64 图片。"));
+            return;
+        }
+        byte[] bytes;
+        try {
+            bytes = Base64.decode(matcher.group(2).replaceAll("\\s+", ""), Base64.DEFAULT);
+        } catch (IllegalArgumentException error) {
+            sendJson(output, 400, jsonError("图片 Base64 格式无效。"));
+            return;
+        }
+        if (bytes.length == 0) {
+            sendJson(output, 400, jsonError("图片内容不能为空。"));
+            return;
+        }
+        if (bytes.length > 8 * 1024 * 1024) {
+            sendJson(output, 413, jsonError("图片大小不能超过 8 MB。"));
+            return;
+        }
+        String mime = matcher.group(1).toLowerCase(Locale.US);
+        String extension = "image/jpeg".equals(mime) ? ".jpg" : "image/webp".equals(mime) ? ".webp" : "image/gif".equals(mime) ? ".gif" : ".png";
+        String hash;
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte value : digest) hex.append(String.format(Locale.US, "%02x", value));
+            hash = hex.substring(0, 32);
+        } catch (NoSuchAlgorithmException error) {
+            throw new IOException("SHA-256 unavailable", error);
+        }
+        String fileName = "pocket-" + hash + extension;
+        if (!appDataAssetsDirectory.exists() && !appDataAssetsDirectory.mkdirs()) {
+            throw new IOException("无法创建图片资源目录。");
+        }
+        File targetFile = new File(appDataAssetsDirectory, fileName);
+        if (!targetFile.exists()) {
+            AtomicFile atomic = new AtomicFile(targetFile);
+            FileOutputStream stream = atomic.startWrite();
+            try {
+                stream.write(bytes);
+                atomic.finishWrite(stream);
+            } catch (IOException error) {
+                atomic.failWrite(stream);
+                throw error;
+            }
+        }
+        sendJson(output, 200, new JSONObject().put("url", "/api/app-data/assets/" + fileName));
     }
 
     private void serveAppDataAsset(String requestPath, OutputStream output) throws IOException {

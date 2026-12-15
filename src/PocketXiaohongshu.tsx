@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Flag, Heart, History, ImagePlus, ListFilter, MessageCircle, MoreHorizontal, Music2, PencilLine, Plus, Search, Smile, Sparkles, Square, Star, Users, VolumeX, X } from "lucide-react";
 import { DEFAULT_POCKET_AVATAR, DEFAULT_POCKET_USER_AVATAR } from "./pocketPhoneState";
-import { emptyRedState, normalizeRedState, redActorNickname, redStorageKey, safeRedImage, toggleRedItem, type RedActor, type RedComment, type RedNote, type RedState } from "./pocketXiaohongshuState";
+import { RED_CONTEXT_ID, redActorNickname, safeRedImage, toggleRedItem, type RedActor, type RedComment, type RedNote, type RedState } from "./pocketXiaohongshuState";
 import { PocketXiaohongshuPerson } from "./PocketXiaohongshuPerson";
 import { appendGeneratedRedFeed, appendGeneratedRedReplies, buildRedTaskContact, getRedRoleChoices, selectedRedRoles, syncRedRoleAvatars, type RedRole, type RedTask } from "./pocketXiaohongshuGeneration";
 import { applyRedContextChanges, clearRedContent, redContextConversation } from "./pocketXiaohongshuContext";
@@ -9,6 +9,8 @@ import { subscribePocketContextChanges } from "./pocketPhoneSync";
 import { requestPocketReply, type PocketProvider } from "./pocketPhoneChat";
 import type { PocketContextSync, PocketConversationBuilder } from "./pocketPhoneContext";
 import type { PocketPromptOverrides } from "./pocketPhonePrompts";
+import { persistPocketPhotoDataUrl, readRedSessionState, subscribePocketStorageUpdates } from "./pocketPhoneStorage";
+import { abortPocketTask, commitRedRootState, getPocketSessionRuntime, runPocketTask, subscribePocketRuntime, updatePocketXhsRuntime } from "./pocketPhoneRuntime";
 import "./pocket-xiaohongshu.css";
 
 type View = "feed" | "search" | "profile" | "messages" | "history" | "market";
@@ -43,27 +45,35 @@ async function readPhoto(file: File): Promise<string> {
   const canvas = document.createElement("canvas"); canvas.width = Math.max(1, Math.round(picture.width * scale)); canvas.height = Math.max(1, Math.round(picture.height * scale));
   const context = canvas.getContext("2d"); if (!context) throw new Error("图片处理失败");
   context.fillStyle = "#ffffff"; context.fillRect(0, 0, canvas.width, canvas.height); context.drawImage(picture, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", .78);
+  return persistPocketPhotoDataUrl(canvas.toDataURL("image/jpeg", .78));
 }
 
+const XHS_TASK_KEY = "xhs:generate";
+
 export function PocketXiaohongshu({ sessionId, nickname, bio, avatar, roles, provider, modelId, promptOverrides, onBuildConversation, onSyncContext, onSettings, onExit, onMessage }: Props) {
-  const storageKey = redStorageKey(sessionId);
-  const [state, setState] = useState<RedState>(() => {
-    try { return normalizeRedState(JSON.parse(localStorage.getItem(storageKey) || "null")); } catch { return emptyRedState(); }
-  });
+  const [state, setState] = useState<RedState>(() => readRedSessionState(sessionId));
   const stateRef = useRef(state);
+  const [, setRuntimeTick] = useState(0);
+  const runtime = getPocketSessionRuntime(sessionId);
   const roleChoices = getRedRoleChoices(roles, state.actors).filter(role => role.name !== nickname);
   const generationRoles = selectedRedRoles(state, roles).filter(role => role.name !== nickname);
-  const controllerRef = useRef<AbortController | null>(null);
-  const contentRevisionRef = useRef(0);
   const mountedRef = useRef(true);
-  const [generation, setGeneration] = useState<RedTask | null>(null);
-  const [failure, setFailure] = useState<{ task: RedTask; message: string } | null>(null);
-  const [failedReplyIds, setFailedReplyIds] = useState<string[]>([]);
+  const generation = runtime.tasks.get(XHS_TASK_KEY)?.redTask ?? null;
+  const failure = runtime.xhs.failure;
+  const failedReplyIds = runtime.xhs.failedReplyIds;
+  const generationTopic = runtime.xhs.generationTopic;
+  const draftTitle = runtime.xhs.draftTitle;
+  const draftContent = runtime.xhs.draftContent;
+  const draftImages = runtime.xhs.draftImages;
+  const setFailure = (next: { task: RedTask; message: string } | null) => updatePocketXhsRuntime(sessionId, prev => ({ ...prev, failure: next }));
+  const setFailedReplyIds = (change: string[] | ((previous: string[]) => string[])) => updatePocketXhsRuntime(sessionId, prev => ({ ...prev, failedReplyIds: typeof change === "function" ? change(prev.failedReplyIds) : change }));
+  const setGenerationTopic = (value: string) => updatePocketXhsRuntime(sessionId, prev => ({ ...prev, generationTopic: value }));
+  const setDraftTitle = (value: string) => updatePocketXhsRuntime(sessionId, prev => ({ ...prev, draftTitle: value }));
+  const setDraftContent = (value: string) => updatePocketXhsRuntime(sessionId, prev => ({ ...prev, draftContent: value }));
+  const setDraftImages = (change: string[] | ((previous: string[]) => string[])) => updatePocketXhsRuntime(sessionId, prev => ({ ...prev, draftImages: typeof change === "function" ? change(prev.draftImages) : change }));
   const [view, setView] = useState<View>("feed");
   const [topTab, setTopTab] = useState("发现");
   const [category, setCategory] = useState("推荐");
-  const [generationTopic, setGenerationTopic] = useState("");
   const [categoryPicker, setCategoryPicker] = useState(false);
   const [noteId, setNoteId] = useState("");
   const [personId, setPersonId] = useState("");
@@ -78,9 +88,6 @@ export function PocketXiaohongshu({ sessionId, nickname, bio, avatar, roles, pro
   const [replyTarget, setReplyTarget] = useState<RedComment | null>(null);
   const [expanded, setExpanded] = useState<string[]>([]);
   const [commentSort, setCommentSort] = useState<"default" | "latest">("default");
-  const [draftTitle, setDraftTitle] = useState("");
-  const [draftContent, setDraftContent] = useState("");
-  const [draftImages, setDraftImages] = useState<string[]>([]);
   const [loadingPhotos, setLoadingPhotos] = useState(false);
   const [publishError, setPublishError] = useState("");
   const [storageWarning, setStorageWarning] = useState("");
@@ -101,26 +108,37 @@ export function PocketXiaohongshu({ sessionId, nickname, bio, avatar, roles, pro
   const countComments = (item: RedNote) => state.comments.filter(comment => comment.noteId === item.id).length;
 
   function update(change: (previous: RedState) => RedState) {
-    const previous = stateRef.current;
-    const next = change(previous); stateRef.current = next; setState(next);
-    onSyncContext(sessionId, [redContextConversation(previous)], [redContextConversation(next)], nickname, next.deletedContextMessages);
-    try { localStorage.setItem(storageKey, JSON.stringify(next)); setStorageWarning(""); }
-    catch { setStorageWarning("手机存储空间不足，这次改动暂未保存，请保留当前页面。"); }
+    const next = commitRedRootState(sessionId, change, { nickname, syncContext: onSyncContext });
+    stateRef.current = next;
+    setState(next);
+    setStorageWarning(getPocketSessionRuntime(sessionId).storageWarning);
   }
   function notify(message: string) {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast(message); toastTimer.current = setTimeout(() => setToast(""), 2400);
   }
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
+  useEffect(() => subscribePocketRuntime(sessionId, () => setRuntimeTick(tick => tick + 1)), [sessionId]);
+  useEffect(() => subscribePocketStorageUpdates(detail => {
+    if (detail.kind !== "red" || detail.sessionId !== sessionId || detail.state === stateRef.current) return;
+    stateRef.current = detail.state;
+    setState(detail.state);
+    setStorageWarning(getPocketSessionRuntime(sessionId).storageWarning);
+  }), [sessionId]);
   useEffect(() => {
     mountedRef.current = true;
-    onSyncContext(sessionId, null, [redContextConversation(stateRef.current)], nickname, stateRef.current.deletedContextMessages);
-    return () => { mountedRef.current = false; controllerRef.current?.abort(); };
+    const latest = readRedSessionState(sessionId);
+    stateRef.current = latest;
+    setState(latest);
+    onSyncContext(sessionId, null, [redContextConversation(latest)], nickname, latest.deletedContextMessages);
+    return () => { mountedRef.current = false; };
   }, [sessionId]);
   useEffect(() => subscribePocketContextChanges(sessionId, (changes, warning) => {
+    if (changes.some(change => change.contactId === RED_CONTEXT_ID)) {
+      abortPocketTask(sessionId, XHS_TASK_KEY, new Error("相关笔记或评论已修改，请重试生成。"));
+    }
     const next = applyRedContextChanges(stateRef.current, changes);
     if (next === stateRef.current) return;
-    controllerRef.current?.abort(new Error("相关笔记或评论已修改，请重试生成。"));
     stateRef.current = next; setState(next); setStorageWarning(warning);
     if (!next.notes.some(note => note.id === noteId)) setNoteId("");
   }), [sessionId, noteId]);
@@ -133,9 +151,14 @@ export function PocketXiaohongshu({ sessionId, nickname, bio, avatar, roles, pro
     if (next !== stateRef.current) update(() => next);
   }, [roleSettingsKey]);
   const generationContextKey = JSON.stringify([provider?.id, modelId, generationRoles, promptOverrides]);
-  useEffect(() => { controllerRef.current?.abort(new Error("模型或角色设定已变化，请重试生成。")); }, [generationContextKey]);
+  const prevGenerationContextKeyRef = useRef(generationContextKey);
   useEffect(() => {
-    if (controllerRef.current) return;
+    if (prevGenerationContextKeyRef.current === generationContextKey) return;
+    prevGenerationContextKeyRef.current = generationContextKey;
+    abortPocketTask(sessionId, XHS_TASK_KEY, new Error("模型或角色设定已变化，请重试生成。"));
+  }, [generationContextKey, sessionId]);
+  useEffect(() => {
+    if (runtime.tasks.has(XHS_TASK_KEY)) return;
     const id = state.pendingReplies.find(id => !failedReplyIds.includes(id));
     const comment = state.comments.find(comment => comment.id === id);
     if (comment) void generate({ kind: "reply", noteId: comment.noteId, commentId: comment.id });
@@ -160,34 +183,52 @@ export function PocketXiaohongshu({ sessionId, nickname, bio, avatar, roles, pro
   }, [sheet]);
 
   async function generate(task: RedTask) {
-    if (controllerRef.current) return;
-    const revision = contentRevisionRef.current;
-    const controller = new AbortController(); controllerRef.current = controller;
-    setGeneration(task); setFailure(null);
+    const activeRuntime = getPocketSessionRuntime(sessionId);
+    if (activeRuntime.tasks.has(XHS_TASK_KEY)) return;
+    const revision = activeRuntime.xhs.contentRevision;
+    const snapshot = readRedSessionState(sessionId);
+    const activeRoles = roles;
+    const activeGenerationRoles = generationRoles;
+    const activeNickname = nickname;
+    const activeBio = bio;
+    const activeProvider = provider;
+    const activeModelId = modelId;
+    const activePrompts = promptOverrides;
+    const contact = buildRedTaskContact(snapshot, activeNickname, activeGenerationRoles, task, activeRoles, activePrompts);
+    const request = onBuildConversation(sessionId, contact, { nickname: activeNickname, bio: activeBio }, "proactive", undefined, undefined, activePrompts);
+    setFailure(null);
     if (task.kind === "reply") setFailedReplyIds(previous => previous.filter(id => id !== task.commentId));
-    const timeout = setTimeout(() => controller.abort(new Error("等待有点久，请重试生成。")), 120000);
-    try {
-      const snapshot = stateRef.current;
-      const contact = buildRedTaskContact(snapshot, nickname, generationRoles, task, roles, promptOverrides);
-      const request = onBuildConversation(sessionId, contact, { nickname, bio }, "proactive", undefined, undefined, promptOverrides);
-      const reply = await requestPocketReply(provider, modelId, request, controller.signal, task.kind === "feed" ? 6144 : 2048);
-      controller.signal.throwIfAborted();
-      if (!mountedRef.current || revision !== contentRevisionRef.current) return;
-      update(previous => task.kind === "feed" ? appendGeneratedRedFeed(previous, reply, generationRoles, nickname, Math.random, roles) : appendGeneratedRedReplies(previous, reply, generationRoles, nickname, task, Math.random, roles));
-      if (task.kind === "feed") { setTopTab("发现"); setCategory(task.topic?.trim() ? "推荐" : task.category || "推荐"); navigate("feed"); feedRef.current?.scrollTo(0, 0); notify("新笔记已生成"); }
-      else {
-        const target = stateRef.current.comments.find(comment => comment.id === task.commentId);
-        if (target) setExpanded(previous => [...new Set([...previous, target.parentId || target.id])]);
+    runPocketTask(sessionId, XHS_TASK_KEY, { redTask: task }, async ({ signal }) => {
+      const timeout = setTimeout(() => abortPocketTask(sessionId, XHS_TASK_KEY, new Error("等待有点久，请重试生成。")), 120000);
+      try {
+        const reply = await requestPocketReply(activeProvider, activeModelId, request, signal, task.kind === "feed" ? 6144 : 2048);
+        signal.throwIfAborted();
+        if (revision !== getPocketSessionRuntime(sessionId).xhs.contentRevision) return;
+        const next = commitRedRootState(
+          sessionId,
+          previous => task.kind === "feed"
+            ? appendGeneratedRedFeed(previous, reply, activeGenerationRoles, activeNickname, Math.random, activeRoles)
+            : appendGeneratedRedReplies(previous, reply, activeGenerationRoles, activeNickname, task, Math.random, activeRoles),
+          { nickname: activeNickname, syncContext: onSyncContext },
+        );
+        if (!mountedRef.current) return;
+        stateRef.current = next;
+        setState(next);
+        if (task.kind === "feed") { setTopTab("发现"); setCategory(task.topic?.trim() ? "推荐" : task.category || "推荐"); navigate("feed"); feedRef.current?.scrollTo(0, 0); notify("新笔记已生成"); }
+        else {
+          const target = next.comments.find(comment => comment.id === task.commentId);
+          if (target) setExpanded(previous => [...new Set([...previous, target.parentId || target.id])]);
+        }
+      } catch (error) {
+        const currentState = readRedSessionState(sessionId);
+        if (revision === getPocketSessionRuntime(sessionId).xhs.contentRevision && (task.kind === "feed" || currentState.comments.some(comment => comment.id === task.commentId))) {
+          setFailure({ task, message: error instanceof Error ? error.message : "生成失败，请重试。" });
+          if (task.kind === "reply") setFailedReplyIds(previous => [...new Set([...previous, task.commentId])]);
+        }
+      } finally {
+        clearTimeout(timeout);
       }
-    } catch (error) {
-      if (mountedRef.current && revision === contentRevisionRef.current && (task.kind === "feed" || stateRef.current.comments.some(comment => comment.id === task.commentId))) {
-        setFailure({ task, message: error instanceof Error ? error.message : "生成失败，请重试。" });
-        if (task.kind === "reply") setFailedReplyIds(previous => [...new Set([...previous, task.commentId])]);
-      }
-    } finally {
-      clearTimeout(timeout);
-      if (controllerRef.current === controller) { controllerRef.current = null; if (mountedRef.current) setGeneration(null); }
-    }
+    });
   }
 
   function navigate(next: View) { setPersonId(""); personOriginsRef.current = []; noteReturnPersonRef.current = ""; setNoteId(""); setView(next); setCategoryPicker(false); feedScroll.current = 0; }
@@ -209,19 +250,17 @@ export function PocketXiaohongshu({ sessionId, nickname, bio, avatar, roles, pro
     else setNoteId("");
   }
   function clearAll() {
-    contentRevisionRef.current++;
-    controllerRef.current?.abort(); controllerRef.current = null;
-    setGeneration(null); setFailure(null); setFailedReplyIds([]);
+    updatePocketXhsRuntime(sessionId, prev => ({ ...prev, contentRevision: prev.contentRevision + 1, failure: null, failedReplyIds: [], generationTopic: "", draftTitle: "", draftContent: "", draftImages: [] }));
+    abortPocketTask(sessionId, XHS_TASK_KEY);
     if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast(""); setNoteId(""); setSheet(null); setReplyTarget(null); setCommentText(""); setExpanded([]);
     setPersonId(""); personOriginsRef.current = []; noteReturnPersonRef.current = "";
-    setQuery(""); setSearchTerm(""); setDraftTitle(""); setDraftContent(""); setDraftImages([]); setPublishError("");
-    setGenerationTopic("");
+    setQuery(""); setSearchTerm(""); setPublishError("");
     setProfileTab("笔记"); setTopTab("发现"); setCategory("推荐"); setCategoryPicker(false); feedScroll.current = 0;
     update(clearRedContent);
   }
   function selectRole(id: string) {
-    controllerRef.current?.abort(new Error("生成角色已变化，请重试生成。"));
+    abortPocketTask(sessionId, XHS_TASK_KEY, new Error("生成角色已变化，请重试生成。"));
     setFailure(null); setFailedReplyIds([]);
     update(previous => ({ ...previous, selectedRoleIds: toggleRedItem(previous.selectedRoleIds, id) }));
   }
@@ -318,7 +357,7 @@ export function PocketXiaohongshu({ sessionId, nickname, bio, avatar, roles, pro
   return <div className="xhs-app" aria-label="小红书">
     <div className="xhs-main" inert={sheet ? true : undefined}>
       {storageWarning && <p className="xhs-storage-warning" role="alert">{storageWarning}</p>}
-      {generation && <div className="xhs-generation-status" role="status"><Sparkles /><span>{generation.kind === "feed" ? "正在生成新笔记…" : "正在生成评论回复…"}</span><button type="button" aria-label="停止小红书生成" onClick={() => controllerRef.current?.abort(new Error("已停止生成，点击重试继续。"))}><Square /></button></div>}
+      {generation && <div className="xhs-generation-status" role="status"><Sparkles /><span>{generation.kind === "feed" ? "正在生成新笔记…" : "正在生成评论回复…"}</span><button type="button" aria-label="停止小红书生成" onClick={() => abortPocketTask(sessionId, XHS_TASK_KEY, new Error("已停止生成，点击重试继续。"))}><Square /></button></div>}
       {failure && <div className="xhs-generation-error" role="alert"><p>{failure.message}</p><button type="button" disabled={!!generation} onClick={() => void generate(failure.task)}>重试生成</button><button type="button" onClick={onSettings}>手机设置</button></div>}
       {!failure && failedReplyIds.some(id => state.pendingReplies.includes(id)) && <div className="xhs-generation-error"><p>有评论暂未收到回复</p><button type="button" disabled={!!generation} onClick={() => { const pending = state.comments.find(comment => failedReplyIds.includes(comment.id) && state.pendingReplies.includes(comment.id)); if (pending) void generate({ kind: "reply", noteId: pending.noteId, commentId: pending.id }); }}>重试回复</button></div>}
       {person ? <PocketXiaohongshuPerson key={person.id} actor={person} notes={visible.filter(item => item.authorId === person.id)} followed={state.followed.includes(redActorNickname(person))} onBack={backFromPerson} onFollow={() => follow(redActorNickname(person))} onMessage={() => onMessage(person)} onPersonality={() => setSheet("person")} renderNotes={renderCards} /> : note ? <>

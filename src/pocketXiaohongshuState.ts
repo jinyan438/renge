@@ -1,4 +1,4 @@
-import { POCKET_AVATARS, safePocketAvatar, type PocketContextDeletion } from "./pocketPhoneState";
+import { POCKET_AVATARS, safePocketAvatar, type PocketContextDeletion } from "./pocketPhoneState.ts";
 
 export const RED_PROFILE_TONES = ["ocean", "forest", "sunset", "violet"] as const;
 export type RedActorProfile = { handle: string; bio: string; gender: string; age: number; location: string; following: number; followers: number; receivedLikes: number; background: typeof RED_PROFILE_TONES[number] };

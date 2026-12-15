@@ -85,6 +85,7 @@ import {
 import type { AgentPersona } from "./types";
 import type { CharacterCard } from "./characterCardUtils";
 import type { PocketProvider } from "./pocketPhoneChat";
+import { hasActivePocketTasks, subscribePocketRuntime } from "./pocketPhoneRuntime";
 import "./status-bar.css";
 
 const PocketPhone = memo(lazy(() =>
@@ -908,6 +909,13 @@ const StatusBarSidebarContent = memo(function StatusBarSidebarContent({
     } });
   }, [fileBrowserSource, document]);
   const [statusBarSection, setStatusBarSection] = useState<StatusBarEditorTabId>("protagonist");
+  const [phoneTaskRunning, setPhoneTaskRunning] = useState(() => hasActivePocketTasks(chatSessionId));
+  useEffect(() => {
+    setPhoneTaskRunning(hasActivePocketTasks(chatSessionId));
+    return subscribePocketRuntime(chatSessionId, () => {
+      setPhoneTaskRunning(hasActivePocketTasks(chatSessionId));
+    });
+  }, [chatSessionId]);
   const [selectedImportantCharacterId, setSelectedImportantCharacterId] = useState("");
   const selectedImportantCharacter =
     rootState.importantCharacters.find(
@@ -2353,6 +2361,9 @@ const StatusBarSidebarContent = memo(function StatusBarSidebarContent({
                       </span>
                       <span className="right-tool-copy">
                         <strong>{tool.label}</strong>
+                        {tool.id === "phone" && phoneTaskRunning && (
+                          <small className="right-tool-active-badge">后台生成中…</small>
+                        )}
                       </span>
                       <span className={tool.available ? "is-available" : undefined}>
                         {tool.available ? <ChevronRight size={15} aria-hidden="true" /> : "待实现"}

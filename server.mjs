@@ -2868,6 +2868,52 @@ async function handleApi(request, response, pathname, dataFilePath, piHost, temp
       return;
     }
 
+    if (pathname === "/api/app-data/assets") {
+      if (request.method !== "POST") {
+        sendJson(response, 405, { error: "Method not allowed" });
+        return;
+      }
+      const body = await readJsonBody(request, 16 * 1024 * 1024);
+      const dataUrl = typeof body.dataUrl === "string" ? body.dataUrl.trim() : "";
+      const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
+      if (!match) {
+        sendJson(response, 400, { error: "仅支持 PNG、JPEG、WebP 或 GIF Base64 图片。" });
+        return;
+      }
+      const bytes = Buffer.from(match[2].replace(/\s+/g, ""), "base64");
+      if (bytes.length === 0) {
+        sendJson(response, 400, { error: "图片内容不能为空。" });
+        return;
+      }
+      if (bytes.length > 8 * 1024 * 1024) {
+        sendJson(response, 413, { error: "图片大小不能超过 8 MB。" });
+        return;
+      }
+      const mime = match[1].toLowerCase();
+      const extension = mime === "image/jpeg" ? ".jpg" : mime === "image/webp" ? ".webp" : mime === "image/gif" ? ".gif" : ".png";
+      const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 32);
+      const fileName = `pocket-${hash}${extension}`;
+      const assetsRoot = join(dirname(dataFilePath), "app-data-assets");
+      await mkdir(assetsRoot, { recursive: true });
+      const rootStat = await lstat(assetsRoot);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+        throw new Error("图片资源目录无效。");
+      }
+      const targetPath = join(assetsRoot, fileName);
+      const existing = await stat(targetPath).catch(() => null);
+      if (!existing) {
+        const stagingPath = `${targetPath}.tmp-${process.pid}-${globalThis.crypto.randomUUID()}`;
+        try {
+          await writeFile(stagingPath, bytes);
+          await rename(stagingPath, targetPath);
+        } finally {
+          await rm(stagingPath, { force: true }).catch(() => undefined);
+        }
+      }
+      sendJson(response, 200, { url: `/api/app-data/assets/${fileName}` });
+      return;
+    }
+
     if (pathname.startsWith("/api/app-data/assets/")) {
       if (request.method !== "GET") {
         sendJson(response, 405, { error: "Method not allowed" });

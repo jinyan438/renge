@@ -946,3 +946,104 @@
 .chat-pasted-text-attachment button:hover {
   background: #454649;
 }
+
+.chat-pocket-cluster {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid rgba(120, 134, 160, 0.22);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.chat-pocket-cluster.is-collapsed {
+  padding: 4px 8px;
+}
+
+.chat-pocket-cluster-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chat-pocket-cluster-toggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-pocket-cluster-toggle:hover {
+  background: rgba(83, 127, 243, 0.07);
+}
+
+.chat-pocket-cluster-chevron {
+  flex: 0 0 auto;
+  color: var(--conversation-muted, #7886a0);
+  transition: transform 0.16s ease;
+}
+
+.chat-pocket-cluster.is-expanded .chat-pocket-cluster-chevron {
+  transform: rotate(90deg);
+}
+
+.chat-pocket-cluster-title {
+  flex: 0 0 auto;
+  font-weight: 600;
+  color: #364152;
+}
+
+.chat-pocket-cluster-meta {
+  flex: 0 0 auto;
+  color: var(--conversation-muted, #7886a0);
+  font-size: 11px;
+}
+
+.chat-pocket-cluster-preview {
+  overflow: hidden;
+  color: #667085;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-pocket-cluster-default-btn {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid rgba(120, 134, 160, 0.28);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--conversation-muted, #7886a0);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.chat-pocket-cluster-default-btn:hover,
+.chat-pocket-cluster-default-btn.is-active {
+  border-color: rgba(83, 127, 243, 0.45);
+  color: var(--conversation-accent, #537ff3);
+  background: rgba(83, 127, 243, 0.08);
+}
+
+.chat-pocket-cluster-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
