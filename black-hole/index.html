@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#030304" />
+  <meta name="description" content="卡冈图雅：基于 WebGL2 与史瓦西零测地线积分的实时黑洞引力透镜可视化。" />
+  <title>卡冈图雅 · Gargantua — 实时黑洞引力透镜</title>
+  <link rel="stylesheet" href="black-hole.css" />
+</head>
+<body>
+  <div id="app">
+    <div id="stage">
+      <canvas id="gl" aria-label="卡冈图雅黑洞实时渲染画布，可拖拽旋转、滚轮缩放"></canvas>
+      <div class="stage-shade" aria-hidden="true"></div>
+    </div>
+
+    <!-- 画面上的品牌、工具条与遥测 -->
+    <div id="ui" class="ui-layer">
+      <header class="brand">
+        <div class="brand-kicker">RELATIVISTIC OBSERVATORY <span>·</span> Nº 01</div>
+        <div class="brand-title">
+          <h1>卡冈图雅</h1>
+          <span class="brand-latin">GARGANTUA</span>
+        </div>
+        <p class="brand-sub">广义相对论光线追踪 · 实时引力透镜与吸积盘预览</p>
+      </header>
+
+      <section class="hud-stack" aria-label="视图工具与实时数据">
+        <div class="toolbar" role="toolbar" aria-label="视图工具">
+          <button type="button" id="btnPause" class="tool-button" title="冻结 / 恢复时间（空格）" aria-label="冻结时间">
+            <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="3.4" height="14" rx="1"/><rect x="13.6" y="5" width="3.4" height="14" rx="1"/></svg>
+            <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l11-6.8a.8.8 0 0 0 0-1.4l-11-6.8A.8.8 0 0 0 8 5.2z"/></svg>
+          </button>
+          <button type="button" id="btnResetView" class="tool-button" title="复位视角（R / 双击画面）" aria-label="复位视角">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.3-5.4"/><path d="M4.2 4.8v4.4h4.4"/></svg>
+          </button>
+          <button type="button" id="btnSave" class="tool-button" title="保存当前画面为 PNG" aria-label="保存当前画面为 PNG">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.2A2.2 2.2 0 0 1 6.2 6h2l1.1-1.6h5.4L15.8 6h2A2.2 2.2 0 0 1 20 8.2v8.6A2.2 2.2 0 0 1 17.8 19H6.2A2.2 2.2 0 0 1 4 16.8V8.2z"/><circle cx="12" cy="12.4" r="3.1"/></svg>
+          </button>
+          <button type="button" id="btnFullscreen" class="tool-button" title="全屏" aria-label="全屏">
+            <svg class="icon-expand" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5"/><path d="M15 4h5v5"/><path d="M20 15v5h-5"/><path d="M4 15v5h5"/></svg>
+            <svg class="icon-collapse" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4"/><path d="M20 9h-5V4"/><path d="M15 20v-5h5"/><path d="M9 20v-5H4"/></svg>
+          </button>
+          <button type="button" id="btnHideUI" class="tool-button" title="隐藏界面（H）" aria-label="隐藏界面">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.8 12s3.4-6 9.2-6 9.2 6 9.2 6-3.4 6-9.2 6-9.2-6-9.2-6z"/><circle cx="12" cy="12" r="2.6"/><path d="M4 4l16 16"/></svg>
+          </button>
+        </div>
+
+        <dl class="telemetry" aria-label="实时观测数据">
+          <div><dt>观测距离</dt><dd id="statDistance">18.0 Rs</dd></div>
+          <div><dt>观测仰角</dt><dd id="statElevation">7.0°</dd></div>
+          <div><dt>渲染像素</dt><dd id="statResolution">—</dd></div>
+          <div><dt>实时帧率</dt><dd id="statFps">— FPS</dd></div>
+        </dl>
+      </section>
+
+      <div class="hint-bar" aria-hidden="true">
+        <span><kbd>拖拽</kbd>环绕</span>
+        <span><kbd>滚轮</kbd>缩放</span>
+        <span><kbd>双击</kbd>复位</span>
+      </div>
+    </div>
+
+    <button type="button" id="panelToggle" class="panel-toggle" aria-controls="panel" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9"/><path d="M17 7h3"/><circle cx="15" cy="7" r="2.1"/><path d="M4 17h3"/><path d="M11 17h9"/><circle cx="9" cy="17" r="2.1"/></svg>
+      <span>参数</span>
+    </button>
+
+    <!-- 右侧参数面板（窄屏下为抽屉） -->
+    <aside id="panel" class="panel ui-layer" aria-label="黑洞参数面板">
+      <div class="panel-head">
+        <div>
+          <div class="panel-eyebrow">OBSERVATION CONSOLE</div>
+          <h2>观测参数</h2>
+        </div>
+        <button type="button" id="panelClose" class="panel-close" title="收起参数面板" aria-label="收起参数面板">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="panel-body" id="panelBody">
+        <section class="panel-section presets-section">
+          <div class="section-head">
+            <div class="section-title"><span class="section-index">00</span><h3>观测范式</h3></div>
+            <span class="section-en">PRESETS</span>
+          </div>
+          <div id="presetGrid" class="preset-grid" role="group" aria-label="观测范式预设"></div>
+        </section>
+
+        <div id="controlGroups"></div>
+
+        <section class="panel-section panel-foot">
+          <p class="model-note">
+            每一帧都在积分史瓦西时空中的零测地线：光线被黑洞弯曲，吸积盘远侧因此在阴影上下投出两道透镜弧，背景星光被拉成爱因斯坦环。
+          </p>
+          <p class="model-note model-note--dim">电影《星际穿越》为观感弱化了多普勒集束；本预览默认靠近电影，可自行拉高参数观察真实的相对论增亮。</p>
+          <button type="button" id="btnResetAll" class="ghost-button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 0 2.3-5.4"/><path d="M4.2 4.8v4.4h4.4"/></svg>
+            恢复卡冈图雅默认
+          </button>
+        </section>
+      </div>
+    </aside>
+
+    <div id="scrim" class="scrim" aria-hidden="true"></div>
+
+    <button type="button" id="btnShowUI" class="restore-ui" hidden title="显示界面（H）">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.8 12s3.4-6 9.2-6 9.2 6 9.2 6-3.4 6-9.2 6-9.2-6-9.2-6z"/><circle cx="12" cy="12" r="2.6"/></svg>
+      <span>显示界面</span>
+    </button>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <div id="loader" class="loader" role="status" aria-live="polite">
+      <div class="loader-core">
+        <div class="loader-ring" aria-hidden="true"><span></span></div>
+        <div class="loader-kicker">GARGANTUA</div>
+        <div class="loader-title">正在弯曲时空</div>
+        <div class="loader-sub" id="loaderSub">积分光线测地线 · 构建透镜星空</div>
+      </div>
+    </div>
+
+    <div id="errorBox" class="error-box" hidden role="alert">
+      <div class="error-card">
+        <div class="error-kicker">RENDERER OFFLINE</div>
+        <h2>无法启动 WebGL2 渲染</h2>
+        <p id="errorMessage">当前浏览器或显卡环境未能创建 WebGL2 上下文。</p>
+        <pre id="errorDetail"></pre>
+        <div class="error-actions">
+          <button type="button" class="ghost-button" onclick="location.reload()">重新加载</button>
+        </div>
+        <p class="error-tip">请尝试使用最新版 Chrome / Edge / Firefox / Safari，并在浏览器设置中开启硬件加速。</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="shaders.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
