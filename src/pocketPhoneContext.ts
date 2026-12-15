@@ -56,13 +56,13 @@ function quotedContent(message: PocketContextMessage) {
 export function formatPocketContextMessage(message: PocketContextMessage) {
   const identity = getPocketMessageIdentity(message);
   if (!identity) return message.content;
-  if (identity.kind === "inner-monologue") {
-    const hormones = normalizePocketHormones(message.extra?.pocketHormones);
-    return `【微信 · ${identity.contactName} · 内心独白】\n${message.content}${hormones ? `\n【最新激素状态】\n${JSON.stringify(hormones)}` : ""}`;
-  }
-  const sender = message.role === "user" ? identity.userName : identity.contactName;
   const time = typeof message.extra?.pocketWechatTime === "string" && Number.isFinite(Date.parse(message.extra.pocketWechatTime))
     ? ` · ${formatPocketWechatTime(message.extra.pocketWechatTime)}` : "";
+  if (identity.kind === "inner-monologue") {
+    const hormones = normalizePocketHormones(message.extra?.pocketHormones);
+    return `【微信 · ${identity.contactName}${identity.groupName ? ` · ${identity.groupName}` : ""} · 内心独白${time}】\n${message.content}${hormones ? `\n【最新激素状态】\n${JSON.stringify(hormones)}` : ""}`;
+  }
+  const sender = message.role === "user" ? identity.userName : identity.contactName;
   if (identity.app === "xiaohongshu") return `【小红书 · ${sender}】\n${message.content}`;
   if (identity.app === "notes") return `【便签 · ${identity.contactName}${time}】\n${message.content}`;
   if (identity.app === "moments") {
@@ -310,6 +310,7 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
   const keepIndices = new Set<number>();
   const activeIndices: number[] = [];
   const innerIndices: number[] = [];
+  let lastChatThought = -1;
   let latestCalendarIndex = -1;
   const backgroundIndices: number[] = [];
 
@@ -317,6 +318,7 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
     const identity = getPocketMessageIdentity(message);
     if (identity?.kind === "inner-monologue") {
       innerIndices.push(index);
+      if (identity.contactId === contact.id) lastChatThought = index;
       return;
     }
     if (identity?.contactId === contact.id && (group || !contact.app)) {
@@ -331,7 +333,10 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
   });
 
   for (const index of activeIndices.slice(-maxActiveMessages)) keepIndices.add(index);
-  for (const index of innerIndices.slice(-6)) keepIndices.add(index);
+  // Keep this thread's latest private thought even after many other group turns.
+  // Only select from already visible records, including on regeneration.
+  if (lastChatThought >= 0) keepIndices.add(lastChatThought);
+  for (const index of innerIndices.filter(index => index !== lastChatThought).slice(lastChatThought >= 0 ? -5 : -6)) keepIndices.add(index);
   if (latestCalendarIndex >= 0) keepIndices.add(latestCalendarIndex);
 
   let backgroundCount = 0;
@@ -395,7 +400,7 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
     contact.phoneOwner ? renderPocketPrompt("character.identity", prompts, { owner: contact.phoneOwner.name, ownerNickname: pocketDisplayName(contact.phoneOwner), char: characterName, personality: contact.phoneOwner.personality.replace(/\{\{char\}\}/gi, contact.phoneOwner.name).replace(/\{\{user\}\}/gi, contact.phoneOwner.userName || "真实用户"), identityRule: !group && contact.syncedOwnerId ? "当前联系人是真实用户，记录由用户手机实时同步；只按用户资料和已发生的聊天模拟其微信回复，不编造新的经历、重大决定或行为。" : "只以当前联系人或群成员身份回复手机主人，不代替真实用户发言。" }) : "",
     placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,
     renderPocketPrompt("wechat.style", prompts, { char: characterName,
-      mode: renderPocketPrompt(mode === "proactive" ? "wechat.proactive" : "wechat.reply", prompts),
+      mode: renderPocketPrompt(`wechat.${mode}`, prompts),
       pending: pending.length ? `本次待回复消息的任务索引（引用已有消息，不是新增聊天）：${JSON.stringify(pending.map(message => message.content))}。生成期间后发的消息可能排在上一条回复之前，请按这个索引回应。` : "",
     }),
     group ? renderPocketPrompt("wechat.groupRules", prompts) : "",

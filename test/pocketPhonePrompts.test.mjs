@@ -103,6 +103,7 @@ test("every editable application template reaches the matching generation contex
   const roles = [{ id: owner.id, name: owner.name, personality: owner.personality, avatar: owner.avatar }];
   const calls = prompts => [
     ...buildSharedPocketConversation(owner, user, [], [], [], "reply", undefined, prompts),
+    ...buildSharedPocketConversation(owner, user, [], [], [], "continue", undefined, prompts),
     ...buildSharedPocketConversation({ ...owner, phoneOwner: { ...owner, userName: user.nickname } }, user, [], [], [], "proactive", undefined, prompts),
     ...buildSharedPocketConversation(group, user, [], [], [], "proactive", owner, prompts),
     ...buildSharedPocketConversation(pocketNotesConversation(owner, []), user, [], [], [], "reply", undefined, prompts),

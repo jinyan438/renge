@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildPocketHistoryMessage, buildSharedPocketConversation, formatPocketContextMessage, getPocketMessageIdentity, pocketContextRevision, syncPocketContext } from "../src/pocketPhoneContext.ts";
+import { buildPocketHistoryMessage, buildSharedPocketConversation, filterPocketConversationHistory, formatPocketContextMessage, getPocketMessageIdentity, pocketContextRevision, syncPocketContext } from "../src/pocketPhoneContext.ts";
 import { normalizeWorldBook } from "../src/worldbookUtils.ts";
 
 const main = (id, content = id) => ({ id, role: "user", content, createdAt: "2026-10-07T12:00:00Z" });
@@ -88,6 +88,32 @@ test("proactive generation adds a request-only task, without inventing or mutati
   const replying = buildSharedPocketConversation(friend, { nickname: "林风", bio: "" }, history, [], [], "reply");
   assert.equal(replying.length, history.length + 1);
   assert.match(replying[0].content, /用户连续发送的、尚未回复的消息/);
+});
+
+test("manual continuation preserves the same filtered history as a reply without a second opening task", () => {
+  const person = contact("奶糖", [message("我在花店门口等你"), message("好，我这就过去", "assistant")]);
+  const thought = (id, name, time) => ({ id, speaker: { id: name, name }, content: id, createdAt: time, wechatTime: time });
+  const time = new Date(2025, 6, 25, 5, 25).toISOString();
+  person.innerHistory = [thought("知道在哪儿碰面了", person.id, time)];
+  const group = { id: "home", name: "邻居群", members: [person], messages: [], innerHistory: [
+    ...Array.from({ length: 8 }, (_, index) => thought("群里心事" + index, person.id, time)),
+    thought("别人的心事", "邻居", time),
+  ] };
+  const shared = syncPocketContext([], null, [person, group], "小月");
+  const visible = filterPocketConversationHistory(shared, person);
+  const history = visible.map(item => buildPocketHistoryMessage(item, person.id));
+  assert.equal(history.filter(item => item.content.includes("内心独白")).length, 6);
+  assert.ok(history.some(item => item.content.includes("知道在哪儿碰面了") && /内心独白.*05:25/.test(item.content)));
+  assert.ok(history.some(item => item.content.includes("邻居群") && item.content.includes("群里心事7")));
+  assert.doesNotMatch(JSON.stringify(history), /别人的心事/);
+  const request = mode => buildSharedPocketConversation(person, { nickname: "小月", bio: "" }, history, [], [], mode);
+  const follow = request("continue");
+  assert.deepEqual(follow.slice(1), request("reply").slice(1));
+  assert.deepEqual(follow.slice(1), history);
+  assert.match(follow[0].content, /本次是接着说/);
+  assert.doesNotMatch(JSON.stringify(follow), /本次是主动发消息|主动发来一条自然的微信消息|待回复消息的任务索引/);
+  const excluded = filterPocketConversationHistory(shared, person, { excludedMessageIds: ["inner:知道在哪儿碰面了"] });
+  assert.doesNotMatch(JSON.stringify(excluded), /知道在哪儿碰面了/);
 });
 
 test("WeChat receives complete shared history and enabled matching worldbooks in entry and depth order", () => {

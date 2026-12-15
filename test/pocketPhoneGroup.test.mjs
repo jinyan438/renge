@@ -57,7 +57,7 @@ test("group rounds cover only their snapshot, including quiet rounds and message
   group.messages.push(msg("during"), ...replies); group.replyContextMessageId = "two";
   assert.deepEqual(getPocketPendingMessages(group).map(message => message.id), ["during"]);
   group.replyContextMessageId = "during"; // All members may choose silence.
-  assert.equal(getPocketGenerationMode(group), "proactive");
+  assert.equal(getPocketGenerationMode(group), "continue");
 });
 
 test("group records mirror named speakers in injection order, cross-chat references and deletion remain isolated", () => {

@@ -1,7 +1,8 @@
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import { buildProviderReasoningDisableRequest, shouldUseResponsesApiForLocalQwen } from "./reasoningUtils";
 import { extractResponsesApiOutput, type ProviderApiType } from "./responsesApiUtils.mjs";
-import type { PocketRequestMessage } from "./pocketPhoneState";
+import type { PocketGenerationMode, PocketRequestMessage } from "./pocketPhoneState";
+import { formatPocketWechatTime } from "./pocketWechatClock";
 import { parsePocketWechatTurn, pocketHormoneUpdatePrompt, pocketWechatOutputInstruction, PocketWechatFormatError, type PocketInnerState, type PocketInnerTurn } from "./pocketPhoneInner";
 
 export type PocketProvider = {
@@ -52,12 +53,26 @@ export async function requestPocketReply(provider: PocketProvider | undefined, m
   return reply;
 }
 
-export async function requestPocketWechatTurn(provider: PocketProvider | undefined, modelId: string, messages: PocketRequestMessage[], signal: AbortSignal, previous?: PocketInnerState, group = false, prompts?: PocketPromptOverrides): Promise<PocketInnerTurn> {
+type WechatTurnContext = { mode: PocketGenerationMode; nowIso: string; lastWechatTime?: string };
+
+function describeWechatTurn(context?: WechatTurnContext) {
+  if (!context) return "";
+  const { mode, nowIso, lastWechatTime } = context;
+  const previous = lastWechatTime ? `本轮前最后一条角色消息的微信时间为${formatPocketWechatTime(lastWechatTime)}，` : "";
+  const task = {
+    reply: "回应本轮待回复的消息。",
+    continue: "对方没有发新消息，接着刚才的对话往下说，不重新开场。",
+    proactive: "结合当前情境主动联系对方。",
+  }[mode];
+  return `${previous}当前微信时间为${formatPocketWechatTime(nowIso)}。${task}\n`;
+}
+
+export async function requestPocketWechatTurn(provider: PocketProvider | undefined, modelId: string, messages: PocketRequestMessage[], signal: AbortSignal, previous?: PocketInnerState, group = false, prompts?: PocketPromptOverrides, context?: WechatTurnContext): Promise<PocketInnerTurn> {
   // Historical replies are plain chat messages. Repeat the wire format after
   // that history so the model does not imitate their old output format.
   const instruction = pocketWechatOutputInstruction(group, prompts);
   const hormoneUpdate = pocketHormoneUpdatePrompt(previous, prompts);
-  const request: PocketRequestMessage[] = [...messages, { role: "user", content: renderPocketPrompt("wechat.task", prompts, { hormones: hormoneUpdate, output: instruction }) }];
+  const request: PocketRequestMessage[] = [...messages, { role: "user", content: renderPocketPrompt("wechat.task", prompts, { hormones: hormoneUpdate, turn: describeWechatTurn(context), output: instruction }) }];
   const raw = await requestPocketReply(provider, modelId, request, signal, 4096);
   try { return parsePocketWechatTurn(raw, previous, group); }
   catch (error) {

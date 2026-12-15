@@ -124,6 +124,7 @@ export function PocketPhone(props: PocketPhoneProps) {
   const activeContact = conversations.find(contact => contact.id === contactId);
   const unread = pocketTotalUnread(state);
   const activeTask = activeContact ? runtime.tasks.get(activeContact.id) : undefined;
+  const receiveTitle = activeContact && { reply: "生成回复", continue: "让对方接着说", proactive: "让对方主动发消息" }[getPocketGenerationMode(activeContact)];
   const pendingSpeaker = activeTask?.pendingSpeaker || null;
   const retryTarget = activeContact && runtime.regenerationTargets.get(activeContact.id);
   const retryRegeneration = !!retryTarget && retryTarget === activeContact?.messages.at(-1)?.id;
@@ -665,7 +666,7 @@ export function PocketPhone(props: PocketPhoneProps) {
                   ) : (
                     <button className={`pocket-send${draft.trim() ? "" : " is-receive"}`} type="submit" aria-label="发送消息"
                       aria-description={draft.trim() ? undefined : "收回复"}
-                      title={draft.trim() ? "发送消息" : getPocketGenerationMode(activeContact) === "reply" ? "生成回复" : "让对方主动发消息"}>
+                      title={draft.trim() ? "发送消息" : receiveTitle}>
                       {draft.trim() ? <Send size={17} /> : "收回复"}
                     </button>
                   )}

@@ -11,7 +11,7 @@ test("new phones have no invented contacts or conversations", () => {
   assert.notEqual(pocketStorageKey("one"), pocketStorageKey("two"));
 });
 
-test("empty and answered chats generate proactively; unsent replies include queued messages even when a prior reply arrives later", () => {
+test("empty chats initiate, answered chats continue, and messages sent during generation still need replies", () => {
   const contact = makePocketContact({ ...draft, greeting: "" });
   assert.equal(getPocketGenerationMode(contact), "proactive");
   const item = (id, role, extra = {}) => ({ id, role, content: id, createdAt: "2026-10-07T14:00:00Z", ...extra });
@@ -23,8 +23,10 @@ test("empty and answered chats generate proactively; unsent replies include queu
   assert.equal(restored.messages.at(-1).replyContextMessageId, "two");
   assert.equal(getPocketGenerationMode(restored), "reply");
   restored.messages.push(item("reply-to-all", "assistant", { replyContextMessageId: "reply-to-two" }));
-  assert.equal(getPocketGenerationMode(restored), "proactive");
-  assert.equal(getPocketGenerationMode({ messages: [item("old-user", "user"), item("old-reply", "assistant")] }), "proactive");
+  assert.equal(getPocketGenerationMode(restored), "continue");
+  assert.equal(getPocketGenerationMode({ messages: [item("old-user", "user"), item("old-reply", "assistant")] }), "continue");
+  assert.equal(getPocketGenerationMode({ messages: [item("first-nudge", "assistant", { generated: true })] }), "continue");
+  assert.equal(getPocketGenerationMode({ messages: [item("withdrawn", "user", { recalled: true })] }), "proactive");
   assert.equal(getPocketGenerationMode({ messages: [item("during-start", "user"), item("first-proactive", "assistant", { replyContextMessageId: "" })] }), "reply");
 });
 

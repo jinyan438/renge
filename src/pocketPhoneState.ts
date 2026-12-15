@@ -90,7 +90,7 @@ export type PocketSettings = {
 };
 export type PocketContextDeletion = { contactId: string; messageId: string };
 export type PocketState = { version: 1; favorites?: PocketFavorite[]; contacts: PocketContact[]; groups: PocketGroup[]; settings: PocketSettings; wallet: PocketWallet; notes?: PocketNote[]; moments?: PocketMoment[]; momentCovers?: Record<string, string>; deletedContextMessages: PocketContextDeletion[]; characterPhones?: Record<string, PocketCharacterPhone>; wechatClock?: PocketWechatClock };
-export type PocketGenerationMode = "reply" | "proactive";
+export type PocketGenerationMode = "reply" | "continue" | "proactive";
 export type PocketRequestMessage = Pick<PocketMessage, "role" | "content"> | { role: "system"; content: string };
 
 export const POCKET_EXTRACTED_AVATARS = ["game", "work", "mall", "gemini", "momo", "wind", "watermelon", "ssr", "croissant", "wxfeng", "fish"].map(name => `/xiaohongshu/avatar-${name}.jpg`);
@@ -270,8 +270,18 @@ export function pocketTotalUnread(state: PocketState) {
   return [...state.contacts, ...state.groups].reduce((sum, chat) => sum + pocketUnreadCount(chat), 0);
 }
 
-export function getPocketGenerationMode(contact: Pick<PocketContact, "messages">): PocketGenerationMode {
-  return getPocketPendingMessages(contact).length ? "reply" : "proactive";
+// A manual tap continues an established conversation. A preset greeting alone
+// is still an opening, even after clearing an old chat.
+export function getPocketGenerationMode(contact: Pick<PocketConversation, "messages" | "innerHistory">, pending = getPocketPendingMessages(contact)): PocketGenerationMode {
+  if (pending.length) return "reply";
+  if (contact.innerHistory?.length) return "continue";
+  let seenGreeting = false;
+  for (const message of contact.messages) {
+    if (message.recalled) continue;
+    if (seenGreeting || message.role === "user" || message.generated || message.replyContextMessageId !== undefined) return "continue";
+    seenGreeting = true;
+  }
+  return "proactive";
 }
 
 export function getPocketMessageBubbles(message: Pick<PocketMessage, "role" | "content" | "attachment" | "generated">): string[] {

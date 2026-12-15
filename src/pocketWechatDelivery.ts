@@ -7,7 +7,7 @@ import { applyPocketInnerTurns, PocketWechatFormatError, type PocketInnerEntry, 
 import { loadGlobalPocketPrompts } from "./pocketPhonePromptStorage";
 import type { PocketPromptOverrides } from "./pocketPhonePrompts";
 import { abortPocketTask, commitPocketRootState, getPocketSessionRuntime, runPocketTask, setPocketGroupRoundProgress, setPocketRuntimeError } from "./pocketPhoneRuntime";
-import { getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketId, pocketStorageKey, type PocketContact, type PocketConversation, type PocketGroupMember, type PocketMessage, type PocketRequestMessage, type PocketState } from "./pocketPhoneState";
+import { getPocketGenerationMode, getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketId, pocketStorageKey, type PocketContact, type PocketConversation, type PocketGroupMember, type PocketMessage, type PocketRequestMessage, type PocketState } from "./pocketPhoneState";
 import { readPocketSessionState } from "./pocketPhoneStorage";
 import { pocketLastRound, replacePocketRound } from "./pocketWechatActions";
 import { ensurePocketWechatClock, pocketWechatNow, pocketWechatTimePrompt, type PocketWechatClock } from "./pocketWechatClock";
@@ -22,8 +22,8 @@ type WechatHost = {
 };
 type Delivery = { speaker: PocketGroupMember; innerState: PocketInnerState; replies: PocketMessage[]; delay: number };
 
-export function withWechatTime(messages: PocketRequestMessage[], clock: PocketWechatClock, prompts: PocketPromptOverrides): PocketRequestMessage[] {
-  const prompt = pocketWechatTimePrompt(clock, Date.now(), prompts);
+export function withWechatTime(messages: PocketRequestMessage[], clock: PocketWechatClock, prompts: PocketPromptOverrides, realNow = Date.now()): PocketRequestMessage[] {
+  const prompt = pocketWechatTimePrompt(clock, realNow, prompts);
   return messages[0]?.role === "system" ? [{ ...messages[0], content: `${messages[0].content}\n\n${prompt}` }, ...messages.slice(1)] : [{ role: "system", content: prompt }, ...messages];
 }
 
@@ -107,7 +107,14 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
   const chat = isPocketGroup(base) ? resolvePocketGroup(base, viewOf(root).contacts) : base;
   const group = isPocketGroup(chat);
   const pending = getPocketPendingMessages(chat);
-  const mode = pending.length ? "reply" : "proactive";
+  const mode = storyKey ? "proactive" : getPocketGenerationMode(chat, pending);
+  let lastWechatTime: string | undefined;
+  for (let i = chat.messages.length - 1; i >= 0; i--) {
+    const message = chat.messages[i];
+    if (message.recalled || message.role !== "assistant") continue;
+    lastWechatTime = message.wechatTime;
+    break;
+  }
   const anchor = pending.at(-1)?.id || chat.messages.at(-1)?.id || "";
   const snapshotIds = new Set(chat.messages.map(message => message.id));
   const progress = group && !round ? runtime.groupRoundProgress[id] : undefined;
@@ -135,10 +142,13 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
         for (const message of current?.messages || []) if (!snapshotIds.has(message.id)) excluded.push(message.id);
       }
       const conversation = group ? { ...chat, messages: [...chat.messages, ...replies], innerHistory: [...chat.innerHistory || [], ...entries] } : chat;
-      const built = onBuildConversation(sessionId, conversation, user, mode, group ? speaker : undefined, excluded, prompts, pocketWechatNow(clock));
+      const realNow = Date.now();
+      const nowIso = pocketWechatNow(clock, realNow);
+      const built = onBuildConversation(sessionId, conversation, user, mode, group ? speaker : undefined, excluded, prompts, nowIso);
+      const messages = withWechatTime(built, clock, prompts, realNow);
       const timeout = setTimeout(() => abortPocketTask(sessionId, id, new Error("等待有点久，点重试再发送一次吧。")), 120000);
       try {
-        return await requestPocketWechatTurn(provider, modelId, withWechatTime(built, clock, prompts), signal, speaker.innerState, group, prompts);
+        return await requestPocketWechatTurn(provider, modelId, messages, signal, speaker.innerState, group, prompts, { mode, nowIso, lastWechatTime });
       } catch (error) {
         if (group && error instanceof PocketWechatFormatError) throw new Error(`${speaker.name}的群聊回复格式有误，请重试。`);
         throw error;

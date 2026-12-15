@@ -64,7 +64,7 @@ test("owner phone projects a single canonical user chat and writes both directio
   assert.equal(next.contacts[1], root.contacts[1]);
   const reloaded = normalizePocketState(JSON.parse(JSON.stringify(next)));
   assert.equal(reloaded.contacts[0].messages.at(-1).replyContextMessageId, "角色手动发送");
-  assert.equal(getPocketGenerationMode(characterPhoneView(reloaded, owner.id, user).contacts[0]), "proactive");
+  assert.equal(getPocketGenerationMode(characterPhoneView(reloaded, owner.id, user).contacts[0]), "continue");
   const records = syncPocketContext([], null, getPocketConversations(next), user.nickname);
   assert.equal(records.length, 4);
   assert.match(formatPocketContextMessage(records[2]), /奶糖 → 小月/);
@@ -136,11 +136,11 @@ test("generated groups continue in place, deduplicate imports and mark only answ
   const root = seed(); const owner = root.contacts[0]; const base = characterPhoneView(root, owner.id, user);
   const first = applyCharacterPhoneGeneration(base, JSON.stringify(generatedWithGroup()), [user.nickname], owner);
   const group = first.groups[0]; assert.equal(group.messages.length, 3); assert.equal(group.messages[1].speaker.id, first.contacts[1].id); assert.equal(group.messages[2].speaker.id, group.members[1].id);
-  assert.equal(getPocketGenerationMode(group), "proactive");
+  assert.equal(getPocketGenerationMode(group), "continue");
   const duplicate = applyCharacterPhoneGeneration(first, JSON.stringify({ contacts: [], groups: [{ ...generatedWithGroup().groups[0], id: group.id }] }), [user.nickname], owner);
   assert.equal(duplicate.groups.length, 1); assert.deepEqual(duplicate.groups[0].messages, group.messages);
   const continued = applyCharacterPhoneGeneration(first, JSON.stringify({ contacts: [], groups: [{ id: group.id, name: group.name, messages: [{ from: "ta", text: "今晚有谁值班" }, { from: "them", name: "阿林", text: "我来值班" }] }] }), [user.nickname], owner);
-  assert.equal(continued.groups[0].id, group.id); assert.equal(continued.groups[0].messages.length, 5); assert.deepEqual(continued.groups[0].members, group.members); assert.equal(getPocketGenerationMode(continued.groups[0]), "proactive");
+  assert.equal(continued.groups[0].id, group.id); assert.equal(continued.groups[0].messages.length, 5); assert.deepEqual(continued.groups[0].members, group.members); assert.equal(getPocketGenerationMode(continued.groups[0]), "continue");
   const pending = applyCharacterPhoneGeneration(continued, JSON.stringify({ groups: [{ id: group.id, name: group.name, messages: [{ from: "ta", text: "请把新排班表发我" }] }] }), [user.nickname], owner);
   assert.equal(getPocketGenerationMode(pending.groups[0]), "reply");
   const ownerOnly = applyCharacterPhoneGeneration(base, JSON.stringify({ groups: [{ name: "兴趣群", members: [{ name: "群友", personality: "爱养花" }], messages: [{ from: "ta", text: "有人吗" }, { from: "ta", text: "想请教一个问题" }] }] }), [user.nickname], owner);

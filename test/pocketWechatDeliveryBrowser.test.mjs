@@ -132,6 +132,46 @@ try {
   await action("发错了", "撤回");
   await action("撤回了一条消息", "删除");
   assert.equal((await read()).contacts[0].messages.at(-1).content, texts[0]);
+  // Empty send after a reply is a continuation. Compare the actual payloads
+  // before and after another user turn, including the private state and time.
+  const prior = (await read()).contacts[0];
+  const priorReply = prior.messages.at(-1).content;
+  const priorThought = prior.innerHistory.at(-1).content;
+  const answered = requests.at(-1);
+  assert.match(answered[0].content, /本次是回复消息/);
+  assert.equal(await send.getAttribute("title"), "让对方接着说");
+  texts = ["那我就让店员包起来啦"];
+  await send.click();
+  await phone.getByText(texts[0], { exact: true }).waitFor();
+  const continuation = requests.at(-1);
+  assert.match(continuation[0].content, /本次是接着说/);
+  assert.doesNotMatch(JSON.stringify(continuation), /主动发来一条|本次是主动发消息|待回复消息的任务索引|发错了/);
+  assert.equal(continuation.filter(m => m.content.includes("【微信生成任务")).length, 1);
+  const continuedHistory = continuation.slice(1, -1);
+  assert.ok(continuedHistory.some(m => m.role === "user" && m.content.includes("带一束白色的吧")));
+  assert.ok(continuedHistory.some(m => m.role === "assistant" && m.content === priorReply));
+  assert.ok(continuedHistory.some(m => m.content.includes(priorThought) && /内心独白.*13:00/.test(m.content)));
+  assert.match(continuation.at(-1).content, /最后一条角色消息的微信时间为.*13:00.*当前微信时间为.*13:00.*对方没有发新消息/);
+  const continued = (await read()).contacts[0];
+  assert.equal(continued.messages.length, prior.messages.length + 1);
+  assert.equal(continued.messages.at(-1).role, "assistant");
+  assert.deepEqual(continued.proactive, prior.proactive);
+  const followUp = "好，记得带回来";
+  await input.fill(followUp);
+  await send.click();
+  texts = ["嗯，刚刚包好了"];
+  await send.click();
+  await phone.getByText(texts[0], { exact: true }).waitFor();
+  const next = requests.at(-1);
+  assert.match(next[0].content, /本次是回复消息/);
+  assert.match(next.at(-1).content, /回应本轮待回复的消息/);
+  assert.doesNotMatch(next.at(-1).content, /对方没有发新消息/);
+  assert.deepEqual(next.slice(1, -1).filter(m => !m.content.includes("内心独白")), [
+    ...continuedHistory.filter(m => !m.content.includes("内心独白")),
+    { role: "assistant", content: continued.messages.at(-1).content },
+    { role: "user", content: followUp },
+  ]);
+  assert.ok(next.some(m => m.content.includes(continued.innerHistory.at(-1).content)));
   await action("刚经过那家花店", "删除");
   await button("返回微信列表").click();
   await button("我").click();
@@ -146,6 +186,8 @@ try {
   await button("手机", page).locator(".pocket-unread").waitFor();
   assert.equal((await read()).contacts[0].messages.at(-1).content, texts[0]);
   assert.equal((await read()).contacts[0].proactive.count, 1);
+  assert.match(requests.at(-1)[0].content, /本次是主动发消息/);
+  assert.match(requests.at(-1).at(-1).content, /当前微信时间为.*12:30/);
   assert.deepEqual(errors, []);
   console.log("PASS: calendar and background story delivery, pacing, unread sync, menus, safe regeneration, quotes, favorites, cycle and history");
 } catch (error) {

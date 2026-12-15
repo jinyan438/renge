@@ -281,14 +281,15 @@ try {
   mode = "fail";
   await generate();
   await phone.getByText("fixture temporary unavailable", { exact: true }).waitFor();
-  const failedProactive = requests.at(-1).body;
+  const failedContinuation = requests.at(-1).body;
+  assert.match(failedContinuation.messages[0].content, /本次是接着说/);
   await phone.getByRole("button", { name: "重试回复", exact: true }).click();
   await phone.locator(".pocket-message.assistant").filter({ hasText: proactiveReply }).nth(1).waitFor();
   await phone.getByRole("button", { name: "发送消息", exact: true }).waitFor();
-  assert.deepEqual(requests.at(-1).body, failedProactive);
+  assert.deepEqual(requests.at(-1).body, failedContinuation);
   assert.equal(await phone.locator(".pocket-message.user").count(), 0);
   fixtureReply = reply;
-  console.log("PASS: an empty chat can initiate a proactive message, continue proactively and retry without creating user messages");
+  console.log("PASS: an empty chat can initiate a proactive message, continue the conversation and retry without creating user messages");
 
   await phone.getByRole("button", { name: "回到手机桌面", exact: true }).click();
   await phone.getByRole("button", { name: "打开手机设置", exact: true }).click();
@@ -592,11 +593,12 @@ try {
   await phone.getByText("proactive：月岛的群消息", { exact: true }).waitFor();
   await phone.getByRole("button", { name: "发送消息", exact: true }).waitFor();
   assert.equal(await phone.locator(".pocket-message.user").count(), 3);
-  assert.match(JSON.stringify(requests.at(-1).body), /本次是主动发消息/);
+  assert.match(JSON.stringify(requests.at(-1).body), /本次是接着说/);
+  assert.doesNotMatch(JSON.stringify(requests.at(-1).body), /决定是否主动在群里发言/);
   groupPhase = "silent";
   await generate();
   await phone.getByText("本轮暂无新消息。", { exact: true }).waitFor();
-  assert.equal(await phone.getByRole("button", { name: "发送消息", exact: true }).getAttribute("title"), "让对方主动发消息");
+  assert.equal(await phone.getByRole("button", { name: "发送消息", exact: true }).getAttribute("title"), "让对方接着说");
   console.log("PASS: malformed group replies are atomic, retries do not duplicate messages, and proactive/quiet rounds add no fake user records");
 
   groupPhase = "inflight"; mode = "slow"; releaseSlowReply = undefined;
