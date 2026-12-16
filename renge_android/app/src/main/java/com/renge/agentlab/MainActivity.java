@@ -348,6 +348,50 @@ public class MainActivity extends Activity {
                 .build());
     }
 
+    void notifyPocketMessage(String title, String content, String tag) {
+        if (!activityPaused || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED)) return;
+
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    COMPLETION_CHANNEL_ID,
+                    getString(R.string.conversation_completed_channel),
+                    NotificationManager.IMPORTANCE_DEFAULT
+            );
+            manager.createNotificationChannel(channel);
+        }
+        String safeTag = tag == null || tag.trim().isEmpty() ? "pocket" : tag.trim();
+        int notificationId = 5200 + Math.floorMod(safeTag.hashCode(), 1000);
+        Intent openAppIntent = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent contentIntent = PendingIntent.getActivity(
+                this,
+                notificationId,
+                openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, COMPLETION_CHANNEL_ID)
+                : new Notification.Builder(this).setPriority(Notification.PRIORITY_DEFAULT);
+        String notificationTitle = title == null || title.trim().isEmpty()
+                ? getString(R.string.conversation_completed_title)
+                : title.trim();
+        String notificationContent = content == null || content.trim().isEmpty()
+                ? getString(R.string.conversation_completed_message)
+                : content.trim();
+        manager.notify(notificationId, builder
+                .setSmallIcon(R.drawable.ic_stat_renge)
+                .setContentTitle(notificationTitle)
+                .setContentText(notificationContent)
+                .setContentIntent(contentIntent)
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setAutoCancel(true)
+                .build());
+    }
+
     private void openBrowserIntent(Uri uri) {
         String action = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
         try {

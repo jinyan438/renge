@@ -19,7 +19,7 @@ import type { RedActor, RedNote } from "./pocketXiaohongshuState";
 import { redContextConversation } from "./pocketXiaohongshuContext";
 import { addRedWechatFriend, syncRedWechatNicknames } from "./pocketXiaohongshuFriend";
 import { computePocketEmotionSnapshot, normalizePocketEmotionProfile } from "./pocketEmotionEngine";
-import { schedulePocketIdleProactive, schedulePocketProactive, startPocketReply, withWechatTime as addWechatTime } from "./pocketWechatDelivery";
+import { schedulePocketProactive, startPocketReply, withWechatTime as addWechatTime } from "./pocketWechatDelivery";
 import { changePocketBubble, describePocketBubble, pocketLastRound, readPocketChat, type PocketBubble } from "./pocketWechatActions";
 import { PocketBubbleContent, PocketBubbleMenu } from "./PocketBubbleMenu";
 import { PocketWechatIsland, UnreadBadge } from "./PocketWechatIsland";
@@ -239,6 +239,7 @@ export function PocketPhone(props: PocketPhoneProps) {
   useEffect(() => { if (quote) composerRef.current?.focus(); }, [quote]);
   useLayoutEffect(() => {
     const syncVisibility = () => {
+      runtime.activeOwnerId = ownerId || undefined;
       runtime.visibleChat = app === "wechat" && contactId && !modalOpen && !document.hidden ? `${ownerId}:${contactId}` : undefined;
       const chat = [...stateRef.current.contacts, ...stateRef.current.groups].find(item => item.id === contactId);
       if (runtime.visibleChat && chat && pocketUnreadCount(chat)) updateState(view => readPocketChat(view, contactId));
@@ -246,20 +247,12 @@ export function PocketPhone(props: PocketPhoneProps) {
     syncVisibility();
     document.addEventListener("visibilitychange", syncVisibility);
     return () => {
+      runtime.activeOwnerId = undefined;
       runtime.visibleChat = undefined;
       document.removeEventListener("visibilitychange", syncVisibility);
     };
   }, [runtime, app, contactId, ownerId, modalOpen]);
   useEffect(() => { const timer = setInterval(() => setNow(new Date()), 15000); return () => clearInterval(timer); }, []);
-  useEffect(() => {
-    if (owner || !rootState.settings.proactiveAuto) return;
-    const check = () => {
-      if (document.hidden) return;
-      schedulePocketIdleProactive(props);
-    };
-    const timer = setInterval(check, 30000);
-    return () => clearInterval(timer);
-  }, [owner, rootState.settings.proactiveAuto, rootState.settings.proactiveIntervalMin, rootState.settings.proactiveQuietStart, rootState.settings.proactiveQuietEnd, props.sessionId, props.activeProviderId]);
   useEffect(() => subscribePocketRuntime(props.sessionId, () => setRuntimeTick(tick => tick + 1)), [props.sessionId]);
   useEffect(() => subscribePocketStorageUpdates(detail => {
     if (detail.kind !== "phone" || detail.sessionId !== props.sessionId || detail.state === rootRef.current) return;

@@ -235,7 +235,7 @@ import { pocketMomentContextAllowed, pocketMomentViewerIds } from "./pocketMomen
 import { reversePocketMessage } from "./pocketCharacterPhone";
 import { syncPocketPhoneFromContext } from "./pocketPhoneSync";
 import { syncPocketWechatClock } from "./pocketWechatClockSync";
-import { schedulePocketProactive } from "./pocketWechatDelivery";
+import { schedulePocketIdleProactive, schedulePocketProactive } from "./pocketWechatDelivery";
 import { syncPocketCalendarContext } from "./pocketCalendarState";
 import {
   buildWorldBookPrompt,
@@ -1407,7 +1407,7 @@ type RengeDesktopApi = {
   isElectron: boolean;
   controlDesktopWindow?(options: { id: string; action: "show" | "close" | "minimize" | "toggle-maximize" | "drag-start" | "drag-move" | "drag-end"; deltaX?: number; deltaY?: number }): Promise<{ ok: boolean }>;
   onDesktopWindowState?(listener: (state: NativeDesktopWindowState) => void): () => void;
-  notifyConversationCompleted?(options: { content: string; sessionId: string }): Promise<{ ok: boolean }>;
+  notifyConversationCompleted?(options: { content: string; sessionId: string; title?: string }): Promise<{ ok: boolean }>;
   onConversationNotificationClick?(listener: (options: { sessionId: string }) => void): () => void;
   clearAppStorage?(): Promise<{ ok: boolean }>;
   showTextContextMenu?(options: { hasSelection: boolean }): Promise<{ ok: boolean }>;
@@ -1627,6 +1627,7 @@ type RengeAndroidApi = {
 
 type RengeAndroidNativeBridge = {
   notifyConversationCompleted?(content: string): void;
+  notifyPocketMessage?(title: string, content: string, tag?: string): void;
   requestNotificationPermission?(): void;
   openBrowser?(optionsJson: string): string;
   browserCommand?(optionsJson: string): string;
@@ -14979,14 +14980,65 @@ export function App() {
     pocketClockSession.current = activeChatSessionId;
   }, [appDataLoaded, activeChatSessionId, chatMessages, chatStatus.status]);
 
+  const pocketIdleHostRef = useRef({
+    providers,
+    activeProviderId,
+    userProfile,
+    buildPhoneConversation,
+  });
+  pocketIdleHostRef.current = {
+    providers,
+    activeProviderId,
+    userProfile,
+    buildPhoneConversation,
+  };
+  useEffect(() => {
+    if (!appDataLoaded) return;
+    const runIdleCheck = () => {
+      const { providers: currentProviders, activeProviderId: currentProviderId, userProfile: currentUserProfile, buildPhoneConversation: buildConversation } = pocketIdleHostRef.current;
+      const orderedIds = Array.from(new Set([
+        activeChatSessionId,
+        ...chatSessionsRef.current.map((session) => session.id),
+      ].filter(Boolean)));
+      for (const sessionId of orderedIds) {
+        if (schedulePocketIdleProactive({
+          sessionId,
+          providers: currentProviders,
+          activeProviderId: currentProviderId,
+          userProfile: currentUserProfile,
+          onBuildConversation: buildConversation,
+        })) {
+          break;
+        }
+      }
+    };
+    const timer = window.setInterval(runIdleCheck, 30_000);
+    const onVisibility = () => {
+      if (!document.hidden) runIdleCheck();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [appDataLoaded, activeChatSessionId]);
+
   const syncPhoneContextRef = useRef<PocketContextSync>(syncPhoneContext);
   syncPhoneContextRef.current = syncPhoneContext;
   const userProfileNicknameRef = useRef(userProfile.nickname);
   userProfileNicknameRef.current = userProfile.nickname;
+  const notifyConversationCompletedRef = useRef<(content: unknown, sessionId: string, options?: { title?: string; force?: boolean; tag?: string }) => void>(() => {});
   useEffect(() => {
     registerPocketRuntimeHost({
       syncContext: (...args) => syncPhoneContextRef.current(...args),
       getUserNickname: () => userProfileNicknameRef.current,
+      notifyProactive: ({ sessionId, senderName, preview }) => {
+        notifyConversationCompletedRef.current(preview, sessionId, {
+          title: senderName ? `${senderName} · 微信新消息` : "微信新消息",
+          force: true,
+          tag: `pocket:${sessionId}:${senderName || "wechat"}`,
+        });
+      },
     });
     return () => registerPocketRuntimeHost(null);
   }, []);
@@ -16189,13 +16241,18 @@ export function App() {
     return controller;
   };
 
-  const notifyConversationCompleted = (content: unknown, sessionId: string) => {
-    if (!llmPushNotificationsEnabledRef.current) return;
+  const notifyConversationCompleted = (
+    content: unknown,
+    sessionId: string,
+    options?: { title?: string; force?: boolean; tag?: string },
+  ) => {
+    if (!options?.force && !llmPushNotificationsEnabledRef.current) return;
     const notificationContent = buildCompletionNotificationContent(content);
     try {
       const notification = window.rengeDesktop?.notifyConversationCompleted?.({
         content: notificationContent,
         sessionId,
+        ...(options?.title ? { title: options.title } : {}),
       });
       if (notification) {
         void notification.catch((error) => {
@@ -16206,11 +16263,18 @@ export function App() {
       console.warn("桌面端会话完成通知发送失败", error);
     }
     try {
-      window.RengeAndroidNative?.notifyConversationCompleted?.(notificationContent);
+      if (options?.title && window.RengeAndroidNative?.notifyPocketMessage) {
+        window.RengeAndroidNative.notifyPocketMessage(options.title, notificationContent, options.tag || sessionId);
+      } else {
+        window.RengeAndroidNative?.notifyConversationCompleted?.(
+          options?.title ? `${options.title}：${notificationContent}` : notificationContent,
+        );
+      }
     } catch (error) {
       console.warn("Android 会话完成通知发送失败", error);
     }
   };
+  notifyConversationCompletedRef.current = notifyConversationCompleted;
 
   useEffect(() => {
     if (

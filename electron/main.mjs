@@ -135,7 +135,7 @@ function formatConversationNotificationContent(content) {
     : normalized;
 }
 
-function showConversationCompletedNotification({ content, sessionId } = {}) {
+function showConversationCompletedNotification({ content, sessionId, title } = {}) {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return { ok: false, reason: "window-unavailable" };
   }
@@ -144,13 +144,17 @@ function showConversationCompletedNotification({ content, sessionId } = {}) {
   }
   if (!Notification.isSupported()) return { ok: false, reason: "unsupported" };
 
+  const notificationTitle = typeof title === "string" && title.trim() ? title.trim().slice(0, 60) : "会话输出完成";
   const notification = new Notification({
-    title: "会话输出完成",
+    title: notificationTitle,
     body: formatConversationNotificationContent(content),
     icon: appIconPath,
   });
   notification.on("click", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
     mainWindow.webContents.send("notification:open-conversation", { sessionId });
   });
   notification.show();
@@ -502,6 +506,10 @@ function configureElectronRendering() {
 }
 
 if (singleInstanceLockAcquired) {
+  // Keep timers and background proactive messaging active when minimized on desktop.
+  app.commandLine.appendSwitch("disable-background-timer-throttling");
+  app.commandLine.appendSwitch("disable-renderer-backgrounding");
+  app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
   configureElectronRendering();
   configureElectronStorage();
 }

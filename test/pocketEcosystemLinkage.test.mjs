@@ -6,7 +6,10 @@ import { appendPocketAttachment, normalizePocketAttachment, pocketAttachmentCont
 import { applyPocketBrowserChanges, applyPocketBrowserGeneration, makePocketBrowserEntry, pocketBrowserContextId, pocketBrowserConversation } from "../src/pocketBrowserState.ts";
 import { buildSharedPocketConversation, filterPocketConversationHistory, syncPocketContext } from "../src/pocketPhoneContext.ts";
 import { applyPocketContextChanges } from "../src/pocketPhoneSync.ts";
-import { isPocketQuietHours } from "../src/pocketWechatDelivery.ts";
+import { isPocketQuietHours, schedulePocketIdleProactive } from "../src/pocketWechatDelivery.ts";
+import { clearPocketPhoneRuntimeSession, getPocketSessionRuntime, registerPocketRuntimeHost } from "../src/pocketPhoneRuntime.ts";
+import { clearPocketSessionStorage, writePocketSessionState } from "../src/pocketPhoneStorage.ts";
+import { fixtureWechatTurn } from "./pocketPhoneInnerFixture.mjs";
 
 const user = { nickname: "小月", bio: "爱画画", avatarImage: "" };
 
@@ -115,4 +118,91 @@ test("proactive settings normalize safely and quiet hours check handles overnigh
   assert.equal(isPocketQuietHours(at(3, 15), "23:00", "07:30"), true);
   assert.equal(isPocketQuietHours(at(12, 0), "23:00", "07:30"), false);
   assert.equal(isPocketQuietHours(at(23, 30), undefined, undefined), false);
+});
+
+test("idle proactive messaging runs in background, skips while viewing another owner's phone, and dispatches host notifications", async (t) => {
+  const sessionId = "idle-bg-test";
+  const originalFetch = globalThis.fetch;
+  const originalDocument = globalThis.document;
+  const store = new Map();
+  const originalStorage = globalThis.localStorage;
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    writable: true,
+    value: {
+      get length() { return store.size; },
+      key: i => Array.from(store.keys())[i] ?? null,
+      getItem: k => store.has(k) ? store.get(k) : null,
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: k => store.delete(k),
+      clear: () => store.clear(),
+    },
+  });
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    writable: true,
+    value: { hidden: true },
+  });
+  const notifications = [];
+  registerPocketRuntimeHost({
+    syncContext: () => {},
+    getUserNickname: () => user.nickname,
+    notifyProactive: payload => notifications.push(payload),
+  });
+  globalThis.fetch = async () => Response.json({
+    choices: [{ message: { content: fixtureWechatTurn("在忙吗？刚刚想到你了", 1) } }],
+  });
+  t.after(() => {
+    clearPocketPhoneRuntimeSession(sessionId);
+    clearPocketSessionStorage(sessionId);
+    registerPocketRuntimeHost(null);
+    globalThis.fetch = originalFetch;
+    if (originalDocument === undefined) delete globalThis.document;
+    else Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: originalDocument });
+    if (originalStorage === undefined) delete globalThis.localStorage;
+    else Object.defineProperty(globalThis, "localStorage", { configurable: true, writable: true, value: originalStorage });
+  });
+
+  const nowMs = new Date(2026, 4, 1, 14, 0, 0).getTime();
+  const earlierIso = new Date(2026, 4, 1, 10, 0, 0).toISOString();
+  const alice = {
+    ...makePocketContact({ name: "奶糖", avatar: "/touxiang/1.png", personality: "热情黏人", greeting: "", sourceLabel: "自定义" }),
+    wechatCreatedAt: earlierIso,
+    emotionProfile: { proactiveLevel: 2, sleepTime: "23:30", wakeTime: "07:30" },
+  };
+  const phoneState = {
+    ...emptyPocketState(),
+    contacts: [alice],
+    settings: { theme: "rose", nickname: "小月", providerId: "p1", modelId: "m1", largeText: false, proactiveAuto: true, proactiveIntervalMin: 15 },
+    wechatClock: { initialTime: new Date(nowMs).toISOString(), initialRealTime: nowMs },
+  };
+  writePocketSessionState(sessionId, phoneState, { notifyAppData: false });
+
+  const host = {
+    sessionId,
+    providers: [{ id: "p1", name: "测试", apiBaseUrl: "http://fixture", apiKey: "", apiType: "chat-completions", modelId: "m1", models: ["m1"] }],
+    activeProviderId: "p1",
+    userProfile: user,
+    onBuildConversation: () => [{ role: "system", content: "ctx" }],
+  };
+
+  // Viewing another character's phone pauses idle proactive checks.
+  getPocketSessionRuntime(sessionId).activeOwnerId = alice.id;
+  assert.equal(schedulePocketIdleProactive(host, nowMs), false);
+
+  // Leaving character phone allows background proactive delivery even when document.hidden === true.
+  getPocketSessionRuntime(sessionId).activeOwnerId = undefined;
+  assert.equal(schedulePocketIdleProactive(host, nowMs), true);
+
+  // Wait for async delivery task to finish.
+  for (let i = 0; i < 40 && getPocketSessionRuntime(sessionId).tasks.size > 0; i++) {
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].sessionId, sessionId);
+  assert.equal(notifications[0].senderName, "奶糖");
+  assert.match(notifications[0].preview, /在忙吗/);
+
+  // Within the 15-minute cooldown, idle proactive does not fire again.
+  assert.equal(schedulePocketIdleProactive(host, nowMs + 5 * 60_000), false);
 });

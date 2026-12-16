@@ -6,12 +6,12 @@ import { resolvePocketGroup } from "./pocketPhoneGroup";
 import { applyPocketInnerTurns, PocketWechatFormatError, type PocketInnerEntry, type PocketInnerState } from "./pocketPhoneInner";
 import { loadGlobalPocketPrompts } from "./pocketPhonePromptStorage";
 import type { PocketPromptOverrides } from "./pocketPhonePrompts";
-import { abortPocketTask, commitPocketRootState, getPocketSessionRuntime, runPocketTask, setPocketGroupRoundProgress, setPocketRuntimeError } from "./pocketPhoneRuntime";
+import { abortPocketTask, commitPocketRootState, getPocketSessionRuntime, notifyPocketProactiveMessage, runPocketTask, setPocketGroupRoundProgress, setPocketRuntimeError } from "./pocketPhoneRuntime";
 import { getPocketGenerationMode, getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketId, pocketStorageKey, type PocketContact, type PocketConversation, type PocketGroupMember, type PocketMessage, type PocketRequestMessage, type PocketState } from "./pocketPhoneState";
 import { readPocketSessionState } from "./pocketPhoneStorage";
 import { pocketLastRound, replacePocketRound } from "./pocketWechatActions";
 import { ensurePocketWechatClock, pocketWechatNow, pocketWechatTimePrompt, type PocketWechatClock } from "./pocketWechatClock";
-import { applyPocketTransferReplies, pocketReplyMessages } from "./pocketWechatMedia";
+import { applyPocketTransferReplies, pocketMessagePreview, pocketReplyMessages } from "./pocketWechatMedia";
 
 type WechatHost = {
   sessionId: string;
@@ -75,10 +75,12 @@ export function schedulePocketProactive(host: WechatHost, storyKey: string) {
 }
 
 // Optional real-time idle proactive check controlled by user phone settings.
+// Runs in both foreground and background (Desktop Electron & Android native timer bridge).
 export function schedulePocketIdleProactive(host: WechatHost, realNow = Date.now()) {
   const state = ensurePocketWechatClock(readPocketSessionState(host.sessionId), realNow);
   if (!state.settings.proactiveAuto) return false;
   const runtime = getPocketSessionRuntime(host.sessionId);
+  if (runtime.activeOwnerId) return false;
   if (Array.from(runtime.tasks.keys()).some(key => !key.startsWith("xhs:"))) return false;
   const intervalMs = Math.max(1, state.settings.proactiveIntervalMin ?? 15) * 60_000;
   if (runtime.lastIdleProactiveAt && realNow - runtime.lastIdleProactiveAt < intervalMs) return false;
@@ -213,7 +215,16 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
           return applyPocketInnerTurns(applyPocketTransferReplies(view, id, batch), id,
             i === 0 ? [{ speaker, innerState }] : [], batch, nextAnchor, roundId);
         }, { ownerId, userProfile });
-        if (firstDelivery) runtime.regenerationTargets.delete(id);
+        if (firstDelivery) {
+          runtime.regenerationTargets.delete(id);
+          if (storyKey && message && (runtime.visibleChat !== `${ownerId}:${id}` || (typeof document !== "undefined" && document.hidden))) {
+            notifyPocketProactiveMessage({
+              sessionId,
+              senderName: pocketDisplayName(speaker),
+              preview: pocketMessagePreview(message),
+            });
+          }
+        }
         firstDelivery = false;
       }
       if (group) {

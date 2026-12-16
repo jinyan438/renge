@@ -39,6 +39,7 @@ export type PocketGroupRoundProgress = {
 export type PocketSessionRuntime = {
   tasks: Map<string, PocketRunningTask>;
   visibleChat?: string;
+  activeOwnerId?: string;
   lastProactiveKey?: string;
   lastIdleProactiveAt?: number;
   regenerationTargets: Map<string, string>;
@@ -55,9 +56,16 @@ export type PocketRuntimeTaskContext = {
   setPendingSpeaker: (member: PocketGroupMember | null) => void;
 };
 
+export type PocketProactiveNotification = {
+  sessionId: string;
+  senderName: string;
+  preview: string;
+};
+
 type RuntimeHostCallbacks = {
   syncContext: PocketContextSync;
   getUserNickname: () => string;
+  notifyProactive?: (payload: PocketProactiveNotification) => void;
 };
 
 const sessionRuntimes = new Map<string, PocketSessionRuntime>();
@@ -88,6 +96,10 @@ function createSessionRuntime(): PocketSessionRuntime {
 
 export function registerPocketRuntimeHost(callbacks: RuntimeHostCallbacks | null) {
   runtimeHost = callbacks;
+}
+
+export function notifyPocketProactiveMessage(payload: PocketProactiveNotification) {
+  runtimeHost?.notifyProactive?.(payload);
 }
 
 export function getPocketSessionRuntime(sessionId: string): PocketSessionRuntime {
