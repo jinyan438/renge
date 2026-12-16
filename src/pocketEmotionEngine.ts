@@ -723,6 +723,13 @@ function moodTone(valence: number, arousal: number, cortisol: number): "warm" | 
   return "calm";
 }
 
+// Timed messages follow the user's interval. Story jumps keep the character's natural gap.
+export function pocketIdleTiming(minutes = 15) {
+  const intervalMin = Math.max(1, minutes);
+  const byMood = (base: number) => ({ warm: base, calm: base * 1.5, low: base * 2, tense: base * 2 });
+  return { intervalMin, gaps: { 1: byMood(intervalMin * 2), 2: byMood(intervalMin) } };
+}
+
 function computeInfluences(
   hormones: PocketHormones,
   body: PocketEmotionBody,

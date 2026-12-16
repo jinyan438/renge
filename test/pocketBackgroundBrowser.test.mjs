@@ -18,11 +18,12 @@ async function setup(t, ids) {
   const sessions = ["off", ...ids].map(id => {
     const phone = emptyPocketState();
     phone.settings.proactiveAuto = id !== "off";
-    phone.settings.proactiveIntervalMin = 15;
+    phone.settings.proactiveIntervalMin = 5;
     phone.wechatClock = { initialTime: new Date(2026, 4, 1, 14).toISOString(), initialRealTime: Date.now() };
     phone.contacts.push({
       ...makePocketContact({ name: "奶糖", personality: "热情黏人", greeting: "", sourceLabel: "朋友" }),
-      id: `friend-${id}`, wechatCreatedAt: new Date(2026, 4, 1, 8).toISOString(), emotionProfile: { proactiveLevel: 2 },
+      // Ten minutes is enough for a timed nudge, but not for a story jump.
+      id: `friend-${id}`, wechatCreatedAt: new Date(2026, 4, 1, 13, 50).toISOString(), emotionProfile: { proactiveLevel: 2 },
     });
     return { id, title: `来信会话${id}`, mode: "ai", workspaceKey: "default", workspaceName: "默认工作区",
       messages: [{ id: `seed-${id}`, role: "user", content: `仅属于会话${id}`, createdAt: now }],

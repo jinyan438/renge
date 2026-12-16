@@ -75,6 +75,10 @@ try {
   await auto.click();
   const interval = phone.getByLabel("最短来信间隔");
   assert.equal(await interval.inputValue(), "15");
+  assert.match(await auto.innerText(), /黏人 15～30 分钟 · 日常 30～60 分钟/);
+  await interval.selectOption("5");
+  assert.match(await auto.innerText(), /黏人 5～10 分钟 · 日常 10～20 分钟/);
+  assert.equal((await read()).settings.proactiveIntervalMin, 5);
   await interval.selectOption("30");
   assert.equal((await read()).settings.proactiveIntervalMin, 30);
   assert.equal((await read()).settings.proactiveAuto, true);

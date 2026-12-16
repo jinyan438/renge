@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ArrowLeft, Check, ChevronDown, Link, Palette, RotateCcw, SlidersHorizontal, Smartphone } from "lucide-react";
 import { POCKET_THEMES, type PocketSettings } from "./pocketPhoneState";
+import { pocketIdleTiming } from "./pocketEmotionEngine";
 import { POCKET_PROMPTS, type PocketPromptId, type PocketPromptOverrides } from "./pocketPhonePrompts";
 import type { PocketProvider } from "./pocketPhoneChat";
 
@@ -20,6 +21,7 @@ export function PocketPhoneSettings({ settings, promptOverrides, nickname, owner
   const [drafts, setDrafts] = useState<PocketPromptOverrides>({});
   const [feedback, setFeedback] = useState<Partial<Record<PocketPromptId, string>>>({});
   const overrides = promptOverrides;
+  const { intervalMin, gaps } = pocketIdleTiming(settings.proactiveIntervalMin);
   function save(id: PocketPromptId, defaultText: string) {
     const text = drafts[id] ?? overrides[id] ?? defaultText;
     if (!text.trim()) { setFeedback(previous => ({ ...previous, [id]: "提示词不能为空。" })); return; }
@@ -47,11 +49,16 @@ export function PocketPhoneSettings({ settings, promptOverrides, nickname, owner
       {owner ? <p className="pocket-settings-owner">{nickname}</p> : <input id="pocket-nickname" className="pocket-input" maxLength={24} placeholder={nickname} value={settings.nickname} onChange={event => onChange({ nickname: event.target.value })} />}
       <button className="pocket-setting-toggle" type="button" role="switch" aria-label="大一点的聊天文字" aria-checked={settings.largeText} onClick={() => onChange({ largeText: !settings.largeText })}><span><strong>大一点的聊天文字</strong></span><i className={settings.largeText ? "is-on" : ""} /></button>
       {!owner && <>
-        <button className="pocket-setting-toggle" type="button" role="switch" aria-label="定时主动来信" aria-checked={!!settings.proactiveAuto} onClick={() => onChange({ proactiveAuto: !settings.proactiveAuto })}><span><strong>定时主动来信</strong><small>后台也会按角色作息和主动度来信</small></span><i className={settings.proactiveAuto ? "is-on" : ""} /></button>
+        <button className="pocket-setting-toggle" type="button" role="switch" aria-label="定时主动来信" aria-checked={!!settings.proactiveAuto} onClick={() => onChange({ proactiveAuto: !settings.proactiveAuto })}>
+          <span><strong>定时主动来信</strong><small>{settings.proactiveAuto
+            ? `黏人 ${gaps[2].warm}～${gaps[2].low} 分钟 · 日常 ${gaps[1].warm}～${gaps[1].low} 分钟`
+            : "后台也会按角色作息和主动度来信"}</small></span>
+          <i className={settings.proactiveAuto ? "is-on" : ""} />
+        </button>
         {settings.proactiveAuto && <div className="pocket-settings-proactive-box">
           <div className="pocket-settings-group">
             <label htmlFor="pocket-proactive-interval">最短来信间隔</label>
-            <select id="pocket-proactive-interval" value={String(settings.proactiveIntervalMin ?? 15)} onChange={event => onChange({ proactiveIntervalMin: Number(event.target.value) })}>
+            <select id="pocket-proactive-interval" value={String(intervalMin)} onChange={event => onChange({ proactiveIntervalMin: Number(event.target.value) })}>
               <option value="5">5 分钟</option>
               <option value="15">15 分钟</option>
               <option value="30">30 分钟</option>

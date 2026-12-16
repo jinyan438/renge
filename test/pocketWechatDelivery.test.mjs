@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { computePocketEmotionSnapshot, normalizePocketEmotionProfile, POCKET_HORMONE_REST, POCKET_RELATION_REST } from "../src/pocketEmotionEngine.ts";
+import { computePocketEmotionSnapshot, normalizePocketEmotionProfile, pocketIdleTiming, POCKET_HORMONE_REST, POCKET_RELATION_REST } from "../src/pocketEmotionEngine.ts";
 import { addPocketMomentComment, applyPocketMomentFeedback, makePocketMoment, pocketMomentActors, togglePocketMomentLike } from "../src/pocketMomentsState.ts";
 import { makePocketGroup } from "../src/pocketPhoneGroup.ts";
 import { emptyPocketState, getPocketPendingMessages, makePocketContact, normalizePocketState, pocketTotalUnread } from "../src/pocketPhoneState.ts";
@@ -36,6 +36,38 @@ test("proactive windows use story days, routine, level, gap, pending messages an
   assert.equal(proactivePriority(full, now), 0);
   assert.ok(proactivePriority(full, local(13, 4)));
   assert.equal(proactivePriority(full, local(13, 2)), 0);
+});
+
+test("timed gaps scale with the selected minutes, mood and initiative, independently of story jumps", () => {
+  const now = local(14);
+  const earlier = ms => new Date(Date.parse(now) - ms).toISOString();
+  assert.equal(pocketIdleTiming().intervalMin, 15);
+  for (const minutes of [5, 15, 30, 60]) {
+    const timing = pocketIdleTiming(minutes);
+    for (const [proactiveLevel, base] of [[2, minutes], [1, minutes * 2]]) {
+      for (const [mood, multiplier] of [[{ dopamine: 90 }, 1], [{}, 1.5], [{ dopamine: 18 }, 2], [{ cortisol: 80 }, 2]]) {
+        const contact = { ...friend("小荷"), wechatCreatedAt: local(6), emotionProfile: { proactiveLevel },
+          innerState: { hormones: { ...POCKET_HORMONE_REST, ...mood }, updatedAt: now } };
+        const wait = base * multiplier * 60_000;
+        const sinceReply = ms => ({ ...contact, messages: [{ ...generated("上次回复", "r", ""), wechatTime: earlier(ms) }] });
+        assert.equal(proactivePriority(sinceReply(wait - 1), now, timing), 0);
+        assert.ok(proactivePriority(sinceReply(wait), now, timing) > 0);
+        if (minutes === 5) assert.equal(proactivePriority(sinceReply(wait), now), 0);
+      }
+    }
+  }
+});
+
+test("the short timer still respects passive contacts, sleep, pending input, last nudge and daily limits", () => {
+  const timing = pocketIdleTiming(5);
+  const contact = { ...friend("奶糖"), wechatCreatedAt: local(7), emotionProfile: { proactiveLevel: 2 } };
+  const now = local(14);
+  assert.ok(proactivePriority(contact, now, timing) > 0);
+  assert.equal(proactivePriority({ ...contact, emotionProfile: { proactiveLevel: 0 } }, now, timing), 0);
+  assert.equal(proactivePriority(contact, local(2, 4), timing), 0);
+  assert.equal(proactivePriority({ ...contact, messages: [user("等回复")] }, now, timing), 0);
+  assert.equal(proactivePriority({ ...contact, proactive: { lastAt: now, count: 1 } }, now, timing), 0);
+  assert.equal(proactivePriority({ ...contact, proactive: { lastAt: local(9), count: 8 } }, now, timing), 0);
 });
 
 test("automatic delivery rechecks pending input and scene, charges once, and cancels remaining bubbles", async t => {

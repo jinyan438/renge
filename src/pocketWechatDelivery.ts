@@ -1,5 +1,5 @@
 import { characterPhoneView, type PocketPhoneUser } from "./pocketCharacterPhone";
-import { computePocketEmotionSnapshot, finalizePocketEmotionTurn, isRoutineNight, POCKET_HORMONE_REST } from "./pocketEmotionEngine";
+import { computePocketEmotionSnapshot, finalizePocketEmotionTurn, isRoutineNight, pocketIdleTiming, POCKET_HORMONE_REST } from "./pocketEmotionEngine";
 import { requestPocketWechatTurn, resolvePocketModel, type PocketProvider } from "./pocketPhoneChat";
 import type { PocketConversationBuilder } from "./pocketPhoneContext";
 import { resolvePocketGroup } from "./pocketPhoneGroup";
@@ -37,10 +37,12 @@ function proactiveCount(contact: PocketContact, now: string) {
   return sent && new Date(sent.lastAt).toDateString() === new Date(now).toDateString() ? sent.count : 0;
 }
 
-export function proactivePriority(contact: PocketContact, now: string) {
+export function proactivePriority(contact: PocketContact, now: string, idleTiming?: ReturnType<typeof pocketIdleTiming>) {
   if (contact.app || contact.syncedOwnerId || getPocketPendingMessages(contact).length) return 0;
-  const { cap, gapMin, level, night } = snapshot(contact, now).proactive;
+  const { proactive, tone } = snapshot(contact, now);
+  const { cap, level, night } = proactive;
   if (night || !level || proactiveCount(contact, now) >= cap) return 0;
+  const gapMin = idleTiming ? idleTiming.gaps[level][tone] : proactive.gapMin;
   const last = contact.messages.at(-1)?.wechatTime || contact.wechatCreatedAt;
   if (!last) return 0;
   const since = Math.max(Date.parse(last), contact.proactive ? Date.parse(contact.proactive.lastAt) : -Infinity);
@@ -82,7 +84,8 @@ export function schedulePocketIdleProactive(host: WechatHost, realNow = Date.now
   const runtime = getPocketSessionRuntime(host.sessionId);
   if (runtime.activeOwnerId) return false;
   if (Array.from(runtime.tasks.keys()).some(key => !key.startsWith("xhs:"))) return false;
-  const intervalMs = Math.max(1, state.settings.proactiveIntervalMin ?? 15) * 60_000;
+  const timing = pocketIdleTiming(state.settings.proactiveIntervalMin);
+  const intervalMs = timing.intervalMin * 60_000;
   if (runtime.lastIdleProactiveAt !== undefined && realNow - runtime.lastIdleProactiveAt < intervalMs) return false;
   const now = pocketWechatNow(state.wechatClock!, realNow);
   if (isPocketQuietHours(now, state.settings.proactiveQuietStart, state.settings.proactiveQuietEnd)) return false;
@@ -90,7 +93,7 @@ export function schedulePocketIdleProactive(host: WechatHost, realNow = Date.now
   let target: PocketContact | undefined;
   for (const contact of state.contacts) {
     if (runtime.tasks.has(contact.id) || runtime.drafts[contact.id]?.trim()) continue;
-    const priority = proactivePriority(contact, now);
+    const priority = proactivePriority(contact, now, timing);
     if (priority > best) { best = priority; target = contact; }
   }
   if (!target) return false;
@@ -210,7 +213,8 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
               throw new DOMException("定时来信已暂停", "AbortError");
             }
             const current = view.contacts.find(person => person.id === id);
-            if (!current || !proactivePriority(current, now) || runtime.drafts[id]?.trim()) {
+            const timing = idle ? pocketIdleTiming(latest.settings.proactiveIntervalMin) : undefined;
+            if (!current || !proactivePriority(current, now, timing) || runtime.drafts[id]?.trim()) {
               throw new DOMException("已错过主动消息时机", "AbortError");
             }
             view = { ...view, contacts: view.contacts.map(person => person.id === id
