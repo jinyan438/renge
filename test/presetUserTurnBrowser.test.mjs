@@ -12,6 +12,12 @@ const root = await mkdtemp(join(tmpdir(), "renge-preset-user-turn-"));
 let server, upstream, browser, page;
 let modelRequests = [], chatRequests = [], sessionResets = 0;
 const errors = [];
+function assertUpstreamSampling(request) {
+  for (const key of [
+    "temperature", "top_p", "top_k", "top_a", "min_p", "frequency_penalty",
+    "presence_penalty", "repetition_penalty", "custom_include_body", "custom_exclude_body",
+  ]) assert.equal(key in request, false, `unexpected preset override: ${key}`);
+}
 const count = (text, needle) => text.split(needle).length - 1;
 function assertOrdered(text, needles) {
   const positions = needles.map((needle) => text.indexOf(needle));
@@ -23,8 +29,9 @@ try {
     let raw = "";
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
-    const isStory = JSON.stringify(body.messages ?? []).includes("PRESET_MAIN");
-    if (isStory) modelRequests.push(body);
+    const messages = JSON.stringify(body.messages ?? []);
+    const isStory = messages.includes("PRESET_MAIN");
+    if (isStory || messages.includes("independent generation")) modelRequests.push(body);
     const content = isStory ? `STORY-REPLY-${modelRequests.length}` : "{}";
     if (!body.stream) {
       response.writeHead(200, { "Content-Type": "application/json" });
@@ -48,6 +55,7 @@ try {
   const provider = {
     id: "fixture", name: "Fixture", apiBaseUrl: `http://127.0.0.1:${upstream.address().port}/v1`,
     apiKey: "fixture-key", apiType: "chat-completions", modelId: "fixture-model", models: ["fixture-model"], updatedAt: now,
+    modelMaxOutputTokens: { "fixture-model": 12_345 },
   };
   const card = { id: "card", name: "Su Nian", firstMessage: "GREETING_TEXT", createdAt: now, updatedAt: now };
   const prompt = (identifier, role, content, marker = false) => ({
@@ -58,6 +66,9 @@ try {
   // history, plus a prompt-only regex that rewrites every user message.
   const preset = {
     id: "preset", name: "Modules after history", sourceFormat: "renge",
+    temperature: 1.87, topP: 0.24, topK: 51, topA: 0.3, minP: 0.12, repetitionPenalty: 1.24,
+    frequencyPenalty: 0.6, presencePenalty: 0.7, maxTokens: 63_000, maxContext: 200_000,
+    customIncludeBody: "temperature: 0.2", customExcludeBody: "- max_tokens",
     prompts: [
       prompt("main", "system", "PRESET_MAIN"),
       prompt("story-open", "user", "STORY_OPEN_MODULE"),
@@ -72,6 +83,10 @@ try {
       placement: [1], promptOnly: true, disabled: false,
     }],
     createdAt: now, updatedAt: now,
+  };
+  const named = {
+    ...preset, id: "named", name: "Named preset", temperature: 0.13, maxTokens: 100,
+    prompts: [prompt("instruction", "system", "PRESET_MAIN_NAMED")], regexScripts: [],
   };
   const turns = ["pat her head", "open the window", "close the door"];
 
@@ -93,7 +108,10 @@ try {
       body: JSON.stringify({ data: {
         version: 1, chatMode: mode, activeProviderId: provider.id, providers: [provider], chatSessions: [session],
         characterCards: [card], activeCharacterCardId: card.id,
-        chatPresets: [preset], activeChatPresetId: preset.id, chatPresetEnabled: true,
+        chatPresets: [preset, named], activeChatPresetId: preset.id, chatPresetEnabled: true,
+        tavernScripts: mode === "roleplay" ? [{
+          id: "fixture", name: "Tavern API fixture", enabled: true, content: "parent.__presetFixtureReady = true;",
+        }] : [],
       } }),
     });
     assert.equal(seeded.status, 200);
@@ -140,6 +158,11 @@ try {
     // the regex has replaced the message object along the way.
     for (const [index, text] of turns.entries()) {
       const { piPromptMessageIndex, piHistoryMode, request } = chatRequests[index];
+      assertUpstreamSampling(request);
+      assertUpstreamSampling(modelRequests[index]);
+      assert.equal(request.max_tokens, undefined);
+      assert.equal(chatRequests[index].contextWindow, 128_000);
+      assert.equal(modelRequests[index].max_completion_tokens, 12_345);
       assert.equal(piHistoryMode, undefined, "the chat uses the stored Pi session");
       assert.ok(Number.isInteger(piPromptMessageIndex), "the user's turn is named explicitly");
       assert.deepEqual(request.messages[piPromptMessageIndex], { role: "user", content: `<ReaderInput>${text}</ReaderInput>` });
@@ -148,6 +171,32 @@ try {
           .slice(0, 3).map((message) => message.content),
         ["<ReaderInput>FORMAT_MODULE</ReaderInput>", "ACK_MODULE", "<ReaderInput>STYLE_MODULE</ReaderInput>"],
       );
+    }
+    if (mode === "roleplay") {
+      await page.waitForFunction(() => window.__presetFixtureReady);
+      const generate = (options) => page.evaluate(options => window.TavernHelper.generate({
+        user_input: "independent generation", should_stream: false, ...options,
+      }), options);
+      await generate({ preset_name: named.name });
+      assert.match(JSON.stringify(modelRequests.at(-1).messages), /PRESET_MAIN_NAMED/);
+      assertUpstreamSampling(modelRequests.at(-1));
+      assert.equal(modelRequests.at(-1).max_tokens, undefined);
+      await generate({ preset_name: named.name, custom_api: { temperature: 0.42, max_tokens: 777 } });
+      assert.equal(modelRequests.at(-1).temperature, 0.42);
+      assert.equal(modelRequests.at(-1).max_tokens, 777);
+      assert.equal(modelRequests.at(-1).top_p, undefined);
+
+      const selector = page.getByRole("combobox", { name: "会话预设" });
+      for (const id of [named.id, ""]) {
+        await selector.selectOption(id);
+        const previousCount = modelRequests.length;
+        await generate({});
+        assert.equal(modelRequests.length, previousCount + 1);
+        const request = modelRequests.at(-1);
+        assert.equal(JSON.stringify(request.messages).includes("PRESET_MAIN_NAMED"), id === named.id);
+        assertUpstreamSampling(request);
+        assert.equal(request.max_tokens, undefined);
+      }
     }
     await context.close();
   }

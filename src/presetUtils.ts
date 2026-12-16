@@ -36,6 +36,7 @@ export type ChatPreset = {
   name: string;
   sourceFormat: "renge" | "sillytavern";
   sourceFileName: string;
+  // Retain generation settings for Tavern import, export and script APIs only.
   temperature: number;
   topP: number;
   topK: number;
@@ -525,33 +526,8 @@ function expandPromptContent(
     .trim();
 }
 
-function mergeSystemMessagesAtBeginning<T extends PresetCompatibleMessage>(
-  messages: Array<T | PresetInjectedMessage>,
-) {
-  const systemContent = messages
-    .filter((message) => message.role === "system")
-    .map((message) => {
-      if (typeof message.content === "string") return message.content.trim();
-      if (!Array.isArray(message.content)) return "";
-      return message.content
-        .map((part) => {
-          if (!part || typeof part !== "object") return "";
-          const text = (part as { text?: unknown }).text;
-          return typeof text === "string" ? text.trim() : "";
-        })
-        .filter(Boolean)
-        .join("\n");
-    })
-    .filter(Boolean)
-    .join("\n\n");
-  const nonSystemMessages = messages.filter((message) => message.role !== "system");
-  return systemContent
-    ? [{ role: "system" as const, content: systemContent }, ...nonSystemMessages]
-    : nonSystemMessages;
-}
-
 export function applyChatPresetToMessages<T extends PresetCompatibleMessage>(
-  preset: ChatPreset,
+  preset: Pick<ChatPreset, "prompts">,
   baseSystemPrompt: string,
   history: T[],
   macroContext: ChatPresetMacroContext,
@@ -644,31 +620,7 @@ export function applyChatPresetToMessages<T extends PresetCompatibleMessage>(
     if (boundary < baseMessages.length) messages.push(baseMessages[boundary]);
   }
 
-  return preset.squashSystemMessages
-    ? mergeSystemMessagesAtBeginning(messages)
-    : messages;
-}
-
-export function buildChatPresetRequestParameters(preset: ChatPreset) {
-  return {
-    temperature: preset.temperature,
-    max_tokens: preset.maxTokens,
-    top_p: preset.topP,
-    frequency_penalty: preset.frequencyPenalty,
-    presence_penalty: preset.presencePenalty,
-    ...(preset.topK > 0 ? { top_k: preset.topK } : {}),
-    ...(preset.repetitionPenalty !== 1
-      ? { repetition_penalty: preset.repetitionPenalty }
-      : {}),
-    ...(preset.topA > 0 ? { top_a: preset.topA } : {}),
-    ...(preset.minP > 0 ? { min_p: preset.minP } : {}),
-    ...(preset.customIncludeBody.trim()
-      ? { custom_include_body: preset.customIncludeBody }
-      : {}),
-    ...(preset.customExcludeBody.trim()
-      ? { custom_exclude_body: preset.customExcludeBody }
-      : {}),
-  };
+  return messages;
 }
 
 function serializeChatPresetPrompt(prompt: ChatPresetPrompt) {

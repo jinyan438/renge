@@ -53,6 +53,8 @@ export type ContextAssistantWindowResult<T extends ContextCompressionMessage> = 
   windowedMessageCount: number;
 };
 
+export const DEFAULT_MODEL_CONTEXT_TOKENS = 128_000;
+
 export const DEFAULT_CONTEXT_COMPRESSION_SETTINGS: ContextCompressionSettings = {
   enabled: true,
   astPruningEnabled: false,
@@ -72,7 +74,7 @@ function normalizeModelId(value: unknown) {
   return String(value ?? "").trim().toLowerCase();
 }
 
-function normalizeContextLimit(value: unknown, fallback = 128_000) {
+function normalizeContextLimit(value: unknown, fallback = DEFAULT_MODEL_CONTEXT_TOKENS) {
   const parsed = Math.floor(Number(value));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
@@ -127,6 +129,11 @@ export function resolveContextCompressionLimit(
     return normalizeContextLimit(limit.maxContextTokens);
   }
   return null;
+}
+
+// The model window applies even when automatic compression is disabled.
+export function resolveModelContextWindow(settings: ContextCompressionSettings, modelId: string) {
+  return resolveContextCompressionLimit({ ...settings, enabled: true }, modelId) ?? DEFAULT_MODEL_CONTEXT_TOKENS;
 }
 
 export function estimateContextTextTokens(value: string) {

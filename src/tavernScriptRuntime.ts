@@ -156,9 +156,6 @@ export type TavernRuntimePresetPrompt = {
 
 export type TavernRuntimePresetState = {
   prompts: TavernRuntimePresetPrompt[];
-  topP: number;
-  customIncludeBody: string;
-  customExcludeBody: string;
 };
 
 export type TavernRuntimeAudioType = "bgm" | "ambient";
@@ -230,7 +227,6 @@ export type TavernScriptRuntimeAdapter = Partial<TavernHelperHostServices> & {
   loadPreset?(name: string): boolean;
   getPresetState?(): TavernRuntimePresetState | null;
   setPresetPromptEnabled?(identifier: string, enabled: boolean): void;
-  setPresetTopP?(value: number): void;
   savePresetSettings?(settings: TavernRuntimePresetState): void;
   getInput?(): string;
   setInput?(value: string): unknown;
@@ -3653,8 +3649,6 @@ export class TavernScriptRuntime {
     const chatCompletionDefaults: Record<string, unknown> = {
       function_calling: true,
       tool_calling: true,
-      temperature: 1,
-      max_tokens: 4096,
     };
     Object.entries(chatCompletionDefaults).forEach(([key, value]) => {
       if (chatCompletionSettings[key] === undefined) chatCompletionSettings[key] = value;
@@ -3676,10 +3670,6 @@ export class TavernScriptRuntime {
         Object.assign(current, cloneValue(prompt));
         return current;
       });
-      chatCompletionSettings.top_p_openai = preset.topP;
-      chatCompletionSettings.top_p = preset.topP;
-      chatCompletionSettings.custom_include_body = preset.customIncludeBody;
-      chatCompletionSettings.custom_exclude_body = preset.customExcludeBody;
       return preset;
     };
     syncChatCompletionSettingsFromPreset();
@@ -3774,9 +3764,6 @@ export class TavernScriptRuntime {
           prompt,
         ]),
       );
-      const topP = Number(
-        chatCompletionSettings.top_p_openai ?? chatCompletionSettings.top_p ?? preset.topP,
-      );
       this.adapter.savePresetSettings({
         prompts: preset.prompts.map((prompt) => {
           const completionPrompt = promptsByIdentifier.get(prompt.identifier);
@@ -3792,15 +3779,6 @@ export class TavernScriptRuntime {
                 : prompt.enabled,
           };
         }),
-        topP: Number.isFinite(topP) ? topP : preset.topP,
-        customIncludeBody:
-          typeof chatCompletionSettings.custom_include_body === "string"
-            ? chatCompletionSettings.custom_include_body
-            : preset.customIncludeBody,
-        customExcludeBody:
-          typeof chatCompletionSettings.custom_exclude_body === "string"
-            ? chatCompletionSettings.custom_exclude_body
-            : preset.customExcludeBody,
       });
       return saved;
     };
@@ -4015,29 +3993,6 @@ export class TavernScriptRuntime {
           ...(Array.isArray(normalizedConfig.injects) ? normalizedConfig.injects : []),
           ...inChatInjects,
         ];
-        const settings = isRecord(namedPreset.settings) ? namedPreset.settings : {};
-        const customApiPatch: Record<string, unknown> = isRecord(normalizedConfig.custom_api)
-          ? { ...normalizedConfig.custom_api }
-          : {};
-        if (typeof settings.max_completion_tokens === "number" && customApiPatch.max_tokens === undefined) {
-          customApiPatch.max_tokens = settings.max_completion_tokens;
-        }
-        if (typeof settings.temperature === "number" && customApiPatch.temperature === undefined) {
-          customApiPatch.temperature = settings.temperature;
-        }
-        if (typeof settings.frequency_penalty === "number" && customApiPatch.frequency_penalty === undefined) {
-          customApiPatch.frequency_penalty = settings.frequency_penalty;
-        }
-        if (typeof settings.presence_penalty === "number" && customApiPatch.presence_penalty === undefined) {
-          customApiPatch.presence_penalty = settings.presence_penalty;
-        }
-        if (typeof settings.top_p === "number" && customApiPatch.top_p === undefined) {
-          customApiPatch.top_p = settings.top_p;
-        }
-        if (typeof settings.top_k === "number" && customApiPatch.top_k === undefined) {
-          customApiPatch.top_k = settings.top_k;
-        }
-        if (Object.keys(customApiPatch).length > 0) normalizedConfig.custom_api = customApiPatch;
       }
       const configuredApiUrl = [
         chatCompletionSettings.custom_url,
@@ -4969,7 +4924,6 @@ export class TavernScriptRuntime {
       setTopP: (value) => {
         chatCompletionSettings.top_p_openai = value;
         chatCompletionSettings.top_p = value;
-        this.adapter.setPresetTopP?.(value);
       },
       savePreset: saveSettingsDebounced,
     };

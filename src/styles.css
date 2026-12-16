@@ -2656,17 +2656,6 @@ summary:focus-visible {
   font-size: 17px;
 }
 
-.preset-parameter-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(150px, 1fr));
-  gap: 12px;
-  align-items: end;
-}
-
-.preset-parameter-grid .provider-thinking-toggle {
-  min-height: 64px;
-}
-
 .preset-prompt-workspace {
   display: grid;
   grid-template-columns: minmax(280px, 0.75fr) minmax(320px, 1.25fr);
@@ -10200,7 +10189,6 @@ input[type="range"] {
   }
 
   .preset-meta-grid,
-  .preset-parameter-grid,
   .preset-prompt-workspace,
   .preset-prompt-fields-row,
   .worldbook-book-fields,

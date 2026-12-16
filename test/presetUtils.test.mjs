@@ -119,6 +119,26 @@ test("favorite storage round-trips snapshots and ignores invalid entries", () =>
   assert.deepEqual(normalizeFavoriteChatPresetPrompts({}), []);
 });
 
+test("imported settings round-trip without moving system prompts ahead of chat history", () => {
+  const settings = {
+    temperature: 1.85, top_p: 0.34, openai_max_tokens: 63_000, openai_max_context: 200_000,
+    squash_system_messages: true, custom_include_body: "temperature: 0.1",
+  };
+  const preset = importSillyTavernPreset({
+    ...settings,
+    prompts: [
+      { identifier: "chatHistory", marker: true },
+      { identifier: "after", role: "system", content: "after history", enabled: true },
+    ],
+  }, "legacy.json");
+  const messages = applyChatPresetToMessages(
+    preset, "base", [{ role: "user", content: "latest" }], macroContext,
+  );
+  assert.deepEqual(text(messages), ["system:base", "user:latest", "system:after history"]);
+  const exported = JSON.parse(exportSillyTavernPresetJson(preset));
+  for (const [key, value] of Object.entries(settings)) assert.equal(exported[key], value);
+});
+
 test("chat depth is measured from the original message boundaries", () => {
   const preset = createPreset([
     { identifier: "chatHistory", marker: true },

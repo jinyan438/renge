@@ -207,7 +207,6 @@ import {
 } from "./multiAgentUtils";
 import {
   applyChatPresetToMessages,
-  buildChatPresetRequestParameters,
   canAddFavoriteChatPresetPrompt,
   chatPresetPromptsMatch,
   copyFavoriteChatPresetPrompt,
@@ -479,6 +478,7 @@ import {
   createContextCompressionPlan,
   createContextSummaryCacheKey,
   DEFAULT_CONTEXT_COMPRESSION_SETTINGS,
+  DEFAULT_MODEL_CONTEXT_TOKENS,
   estimateContextMessagesTokens,
   estimateContextValueTokens,
   getContextCompressionTokenBudget,
@@ -486,6 +486,7 @@ import {
   pruneContextSourceCodeWithAst,
   renderContextMessagesForSummary,
   resolveContextCompressionLimit,
+  resolveModelContextWindow,
   splitContextSummaryTranscript,
   truncateContextSummary,
   type ContextCompressionSettings,
@@ -14409,10 +14410,7 @@ export function App() {
             reserveTokens: 16_384,
             keepRecentTokens: 20_000,
           },
-          contextWindow: resolveContextCompressionLimit(
-            { ...contextCompressionSettings, enabled: true },
-            selectedModelValue,
-          ) ?? activeChatPreset?.maxContext ?? 128_000,
+          contextWindow: resolveModelContextWindow(contextCompressionSettings, selectedModelValue),
           workspace: getPiWorkspacePayload(sessionId),
           ...androidCompaction,
         }),
@@ -19004,10 +19002,6 @@ export function App() {
       }
       return message;
     });
-  const activeChatPresetRequestParameters =
-    chatPresetEnabled && activeChatPreset
-      ? buildChatPresetRequestParameters(activeChatPreset)
-      : null;
   const openCharacterGreetingGenerationDialog = (card: CharacterCard) => {
     setCharacterGreetingGenerationDialog({
       cardId: card.id,
@@ -19066,10 +19060,6 @@ export function App() {
           ...buildProviderApiTarget(chatProvider),
           request: {
             model: modelId,
-            ...(activeChatPresetRequestParameters ?? {
-              temperature: 0.85,
-              max_tokens: 1800,
-            }),
             messages,
             stream: false,
           },
@@ -19161,7 +19151,7 @@ export function App() {
       enabled: force || contextCompressionSettings.enabled,
       modelLimits: resolveContextCompressionLimit({ ...contextCompressionSettings, enabled: true }, modelId)
         ? contextCompressionSettings.modelLimits
-        : [...contextCompressionSettings.modelLimits, { id: "android-default", modelId, maxContextTokens: activeChatPreset?.maxContext ?? 128_000 }],
+        : [...contextCompressionSettings.modelLimits, { id: "android-default", modelId, maxContextTokens: DEFAULT_MODEL_CONTEXT_TOKENS }],
     } : contextCompressionSettings;
     const additionalTokens = estimateContextValueTokens(tools);
     const recordPreparedContextUsage = (
@@ -22223,9 +22213,6 @@ export function App() {
             content: prompt.content,
             enabled: prompt.enabled,
           })),
-          topP: preset.topP,
-          customIncludeBody: preset.customIncludeBody,
-          customExcludeBody: preset.customExcludeBody,
         };
       },
       setPresetPromptEnabled: (identifier, enabled) => {
@@ -22243,17 +22230,6 @@ export function App() {
                   ),
                   updatedAt: new Date().toISOString(),
                 }
-              : preset,
-          ),
-        );
-      },
-      setPresetTopP: (topP) => {
-        const presetId = activeChatPresetIdRef.current;
-        if (!chatPresetEnabledRef.current || !presetId || !Number.isFinite(topP)) return;
-        updatePresets((presets) =>
-          presets.map((preset) =>
-            preset.id === presetId
-              ? { ...preset, topP, updatedAt: new Date().toISOString() }
               : preset,
           ),
         );
@@ -22279,9 +22255,6 @@ export function App() {
                         }
                       : prompt;
                   }),
-                  topP: Number.isFinite(settings.topP) ? settings.topP : preset.topP,
-                  customIncludeBody: settings.customIncludeBody,
-                  customExcludeBody: settings.customExcludeBody,
                   updatedAt: new Date().toISOString(),
                 }
               : preset,
@@ -23412,7 +23385,7 @@ export function App() {
         {
           id: crypto.randomUUID(),
           modelId: suggestedModelId,
-          maxContextTokens: activeChatPreset?.maxContext || 128_000,
+          maxContextTokens: DEFAULT_MODEL_CONTEXT_TOKENS,
         },
       ],
     }));
@@ -26086,17 +26059,10 @@ export function App() {
     const distinctModelIds = Array.from(
       new Set(modelEntries.map((entry) => entry.modelId.trim()).filter(Boolean)),
     );
-    const requestedOutputTokens = Number(
-      activeChatPresetRequestParameters?.max_tokens ?? 0,
-    );
     const displaySettings = { ...contextCompressionSettings, enabled: true };
     const budgets = distinctModelIds.map((modelId) => ({
       modelId,
-      budget: getContextCompressionTokenBudget(
-        displaySettings,
-        modelId,
-        requestedOutputTokens,
-      ),
+      budget: getContextCompressionTokenBudget(displaySettings, modelId),
     }));
     const missingModelIds = budgets
       .filter((entry) => !entry.budget)
@@ -26433,7 +26399,6 @@ export function App() {
     };
   }, [
     activeChatPreset,
-    activeChatPresetRequestParameters?.max_tokens,
     activeChatSessionId,
     activeLlmContextSettings,
     phoneStatus,
@@ -28530,7 +28495,6 @@ export function App() {
           provider: requestProvider,
           modelId: requestModelId,
           tools: chatToolsForRequest,
-          requestedOutputTokens: activeChatPresetRequestParameters?.max_tokens ?? 0,
           signal: abortSignal,
           sessionId: requestSessionId,
           trackUsage: true,
@@ -28887,10 +28851,7 @@ export function App() {
                     requestProvider.modelMaxOutputTokens,
                     requestModelId,
                   ),
-                  contextWindow: resolveContextCompressionLimit(
-                    { ...contextCompressionSettings, enabled: true },
-                    requestModelId,
-                  ) ?? activeChatPreset?.maxContext ?? 128_000,
+                  contextWindow: resolveModelContextWindow(contextCompressionSettings, requestModelId),
                   piCompaction: piCompactionSettings,
                   piSessionScope: getMainPiSessionScope(requestSessionId, requestProvider, requestModelId, messagesForApi),
                   piLastUserPromptFallback:
@@ -28928,9 +28889,6 @@ export function App() {
                 : {}),
               ...buildProviderReasoningRequest(requestProvider, {
                 stream: options.stream,
-              }),
-              ...(activeChatPresetRequestParameters ?? {
-                temperature: responseMode === "persona" ? 0.72 : 0.6,
               }),
               stream: options.stream,
             },
@@ -29237,7 +29195,6 @@ export function App() {
             provider: subAgentProvider,
             modelId: subAgentModelId,
             tools: subAgentToolDefinitions,
-            requestedOutputTokens: activeChatPresetRequestParameters?.max_tokens ?? 0,
             signal: abortSignal,
             sessionId: requestSessionId,
             kernel: "pi",
@@ -29351,10 +29308,7 @@ export function App() {
                 subAgentProvider.modelMaxOutputTokens,
                 subAgentModelId,
               ),
-              contextWindow: resolveContextCompressionLimit(
-                { ...contextCompressionSettings, enabled: true },
-                subAgentModelId,
-              ) ?? activeChatPreset?.maxContext ?? 128_000,
+              contextWindow: resolveModelContextWindow(contextCompressionSettings, subAgentModelId),
               piCompaction: piCompactionSettings,
               piSessionScope: getPiSessionScope(
                 `sub-${subAgent.id}`,
@@ -29389,7 +29343,6 @@ export function App() {
                 ...buildProviderReasoningRequest(subAgentProvider, {
                   stream: true,
                 }),
-                ...(activeChatPresetRequestParameters ?? { temperature: 0.72 }),
                 stream: true,
               },
             }),
@@ -31090,16 +31043,8 @@ export function App() {
       throw new Error(`预设 '${requestedPresetName}' 不存在`);
     }
     const customApi: Record<string, unknown> = isObjectRecord(normalizedConfig.custom_api)
-      ? { ...normalizedConfig.custom_api }
+      ? normalizedConfig.custom_api
       : {};
-    if (namedPreset) {
-      if (customApi.max_tokens === undefined) customApi.max_tokens = namedPreset.maxTokens;
-      if (customApi.temperature === undefined) customApi.temperature = namedPreset.temperature;
-      if (customApi.frequency_penalty === undefined) customApi.frequency_penalty = namedPreset.frequencyPenalty;
-      if (customApi.presence_penalty === undefined) customApi.presence_penalty = namedPreset.presencePenalty;
-      if (customApi.top_p === undefined) customApi.top_p = namedPreset.topP;
-      if (customApi.top_k === undefined) customApi.top_k = namedPreset.topK;
-    }
     const hasCustomApi = Object.keys(customApi).length > 0;
     const rawPromptSource = Array.isArray(normalizedConfig.ordered_prompts)
       ? normalizedConfig.ordered_prompts
@@ -31497,9 +31442,7 @@ export function App() {
         },
         modelId: requestModelId,
         tools: requestedTools,
-        requestedOutputTokens: Number.isFinite(requestedOutputTokens)
-          ? requestedOutputTokens
-          : activeChatPresetRequestParameters?.max_tokens ?? 0,
+        requestedOutputTokens: Number.isFinite(requestedOutputTokens) ? requestedOutputTokens : 0,
         signal: abortSignal,
       });
       const response = await fetch("/api/chat/completions", {
@@ -31523,30 +31466,8 @@ export function App() {
               : buildProviderReasoningRequest(chatProvider, {
                   stream: transportStream,
                 })),
-            ...(hasCustomApi
-              ? {}
-              : activeChatPresetRequestParameters ?? {
-                  temperature: chatMode === "persona" ? 0.72 : 0.6,
-                }),
-            ...(Number.isFinite(
-              Number(
-                normalizedConfig.max_tokens ??
-                  normalizedConfig.length ??
-                  customApi.max_tokens,
-              ),
-            )
-              ? {
-                  max_tokens: Math.max(
-                    1,
-                    Math.floor(
-                      Number(
-                        normalizedConfig.max_tokens ??
-                          normalizedConfig.length ??
-                          customApi.max_tokens,
-                      ),
-                    ),
-                  ),
-                }
+            ...(Number.isFinite(requestedOutputTokens)
+              ? { max_tokens: Math.max(1, Math.floor(requestedOutputTokens)) }
               : {}),
             ...(Number.isFinite(Number(normalizedConfig.temperature ?? customApi.temperature))
               ? { temperature: Number(normalizedConfig.temperature ?? customApi.temperature) }
@@ -32099,7 +32020,6 @@ export function App() {
           provider: chatProvider,
           modelId: requestModelId,
           tools: requestTools,
-          requestedOutputTokens: activeChatPresetRequestParameters?.max_tokens ?? 0,
           signal: abortSignal,
           sessionId: requestSessionId,
           trackUsage: true,
@@ -32410,10 +32330,7 @@ export function App() {
                     chatProvider.modelMaxOutputTokens,
                     requestModelId,
                   ),
-                  contextWindow: resolveContextCompressionLimit(
-                    { ...contextCompressionSettings, enabled: true },
-                    requestModelId,
-                  ) ?? activeChatPreset?.maxContext ?? 128_000,
+                  contextWindow: resolveModelContextWindow(contextCompressionSettings, requestModelId),
                   piCompaction: piCompactionSettings,
                   piSessionScope: getMainPiSessionScope(requestSessionId, chatProvider, requestModelId, messagesForApi),
                   piLastUserPromptFallback: true,
@@ -32447,9 +32364,6 @@ export function App() {
                 : {}),
               ...buildProviderReasoningRequest(chatProvider, {
                 stream: options.stream,
-              }),
-              ...(activeChatPresetRequestParameters ?? {
-                temperature: chatMode === "persona" ? 0.72 : 0.6,
               }),
               stream: options.stream,
             },
@@ -37239,130 +37153,6 @@ export function App() {
                       <strong>
                         启用 {activeChatPreset.prompts.filter((prompt) => prompt.enabled).length} / {activeChatPreset.prompts.length} · 正则 {activeChatPreset.regexScripts.length}
                       </strong>
-                    </div>
-                  </div>
-
-                  <div className="preset-editor-section">
-                    <div className="section-heading compact">
-                      <div>
-                        <h3>主要参数</h3>
-                      </div>
-                    </div>
-                    <div className="preset-parameter-grid">
-                      <label className="field">
-                        <span>Temperature</span>
-                        <input
-                          type="number"
-                          min="0"
-                          max="2"
-                          step="0.01"
-                          value={activeChatPreset.temperature}
-                          onChange={(event) => updateActiveChatPreset({ temperature: Number(event.target.value) })}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Top P</span>
-                        <input
-                          type="number"
-                          min="0"
-                          max="1"
-                          step="0.01"
-                          value={activeChatPreset.topP}
-                          onChange={(event) => updateActiveChatPreset({ topP: Number(event.target.value) })}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Top K</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="1"
-                          value={activeChatPreset.topK}
-                          onChange={(event) => updateActiveChatPreset({ topK: Number(event.target.value) })}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Top A</span>
-                        <input
-                          type="number"
-                          min="0"
-                          max="1"
-                          step="0.01"
-                          value={activeChatPreset.topA}
-                          onChange={(event) => updateActiveChatPreset({ topA: Number(event.target.value) })}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Min P</span>
-                        <input
-                          type="number"
-                          min="0"
-                          max="1"
-                          step="0.01"
-                          value={activeChatPreset.minP}
-                          onChange={(event) => updateActiveChatPreset({ minP: Number(event.target.value) })}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Repetition Penalty</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={activeChatPreset.repetitionPenalty}
-                          onChange={(event) => updateActiveChatPreset({ repetitionPenalty: Number(event.target.value) })}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Frequency Penalty</span>
-                        <input
-                          type="number"
-                          min="-2"
-                          max="2"
-                          step="0.01"
-                          value={activeChatPreset.frequencyPenalty}
-                          onChange={(event) => updateActiveChatPreset({ frequencyPenalty: Number(event.target.value) })}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Presence Penalty</span>
-                        <input
-                          type="number"
-                          min="-2"
-                          max="2"
-                          step="0.01"
-                          value={activeChatPreset.presencePenalty}
-                          onChange={(event) => updateActiveChatPreset({ presencePenalty: Number(event.target.value) })}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>最大生成 Tokens</span>
-                        <input
-                          type="number"
-                          min="1"
-                          step="1"
-                          value={activeChatPreset.maxTokens}
-                          onChange={(event) => updateActiveChatPreset({ maxTokens: Number(event.target.value) })}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>最大上下文长度</span>
-                        <input
-                          type="number"
-                          min="1"
-                          step="1"
-                          value={activeChatPreset.maxContext}
-                          onChange={(event) => updateActiveChatPreset({ maxContext: Number(event.target.value) })}
-                        />
-                      </label>
-                      <label className={`provider-thinking-toggle ${activeChatPreset.squashSystemMessages ? "active" : ""}`}>
-                        <input
-                          type="checkbox"
-                          checked={activeChatPreset.squashSystemMessages}
-                          onChange={(event) => updateActiveChatPreset({ squashSystemMessages: event.target.checked })}
-                        />
-                        合并全部 System 并置顶
-                      </label>
                     </div>
                   </div>
 

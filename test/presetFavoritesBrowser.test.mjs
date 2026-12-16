@@ -54,6 +54,9 @@ try {
   await page.goto(server.url);
   await openPresets();
   await choosePreset("来源预设");
+  const presetEditor = page.locator(".preset-editor");
+  assert.equal(await presetEditor.getByText("主要参数", { exact: true }).count(), 0);
+  assert.equal(await presetEditor.locator(".preset-meta-grid + .preset-editor-section h3").innerText(), "提示词注入");
   const favoriteButton = editor.getByRole("button", { name: "收藏模块", exact: true });
   const deleteButton = editor.getByRole("button", { name: "删除模块", exact: true });
   const favoriteBox = await favoriteButton.boundingBox(), deleteBox = await deleteButton.boundingBox();
@@ -107,6 +110,7 @@ try {
 
   await page.locator(".settings-nav").getByRole("button", { name: "数据", exact: true }).click();
   const downloadEvent = page.waitForEvent("download");
+  page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "导出完整备份", exact: true }).click();
   const download = await downloadEvent;
   const chunks = [];
