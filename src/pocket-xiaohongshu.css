@@ -281,6 +281,15 @@
 .xhs-share-options { display: flex; justify-content: space-evenly; gap: 15px; padding: 8px 0; }
 .xhs-share-options button { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 11px; }
 .xhs-share-options button > span { display: grid; place-items: center; width: 43px; height: 43px; border-radius: 50%; background: #f7f7f7; }
+.xhs-share-options button > span.is-wechat { background: #e9f7ec; color: #36a555; }
+.xhs-forward-list { display: grid; gap: 4px; max-height: 280px; overflow-y: auto; }
+.xhs-forward-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 6px; border-radius: 10px; text-align: left; }
+.xhs-forward-row:hover { background: #f7f7f7; }
+.xhs-forward-row > span { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.xhs-forward-row strong { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xhs-forward-row small { font-size: 10px; padding: 1px 6px; border-radius: 99px; background: #eef6f0; color: #3c8f55; flex-shrink: 0; }
+.xhs-forward-row > svg { width: 15px; height: 15px; color: #bbb; flex-shrink: 0; }
+.xhs-forward-empty { margin: 14px 4px; text-align: center; font-size: 12px; color: #999; }
 .xhs-comment-form textarea, .xhs-publish-form textarea, .xhs-publish-form > input { display: block; width: 100%; padding: 10px; color: #333; background: #f8f8f8; border: none; border-radius: 8px; font-size: 12px; line-height: 1.8; resize: vertical; }
 .xhs-comment-form > div { display: flex; align-items: center; gap: 10px; padding-top: 13px; }
 .xhs-comment-form > div > span { flex: 1; text-align: right; color: #bbb; font-size: 10px; }

@@ -40,6 +40,7 @@ export type PocketSessionRuntime = {
   tasks: Map<string, PocketRunningTask>;
   visibleChat?: string;
   lastProactiveKey?: string;
+  lastIdleProactiveAt?: number;
   regenerationTargets: Map<string, string>;
   drafts: Record<string, string>;
   errors: Record<string, string>;

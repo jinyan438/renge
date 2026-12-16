@@ -14,7 +14,7 @@ export type PocketContextMessage = {
   role: "user" | "assistant";
   content: string;
   createdAt: string;
-  source?: "wechat" | "xiaohongshu" | "notes" | "moments" | "heartbeat" | "roleplay-greeting" | "calendar";
+  source?: "wechat" | "xiaohongshu" | "notes" | "moments" | "browser" | "heartbeat" | "roleplay-greeting" | "calendar";
   extra?: Record<string, unknown>;
 };
 export type PocketMessageIdentity = {
@@ -25,7 +25,7 @@ export type PocketMessageIdentity = {
   userName: string;
   groupName?: string;
   speakerId?: string;
-  app?: "xiaohongshu" | "notes" | "moments";
+  app?: "xiaohongshu" | "notes" | "moments" | "browser";
   kind?: "inner-monologue";
   phoneOwnerId?: string;
 };
@@ -34,7 +34,7 @@ export type PocketConversationBuilder = (sessionId: string, contact: PocketConve
 
 export function getPocketMessageIdentity(message: Pick<PocketContextMessage, "source" | "extra">): PocketMessageIdentity | null {
   const value = message.extra?.pocketPhone;
-  if (!["wechat", "xiaohongshu", "notes", "moments"].includes(message.source || "") || !value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (!["wechat", "xiaohongshu", "notes", "moments", "browser"].includes(message.source || "") || !value || typeof value !== "object" || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
   if (![item.contactId, item.messageId, item.contactName, item.userName].every(value => typeof value === "string" && value)) return null;
   return { contactId: item.contactId as string, messageId: item.messageId as string, contactName: item.contactName as string, userName: item.userName as string, contactAvatar: safePocketAvatar(item.contactAvatar),
@@ -43,6 +43,7 @@ export function getPocketMessageIdentity(message: Pick<PocketContextMessage, "so
     ...(message.source === "xiaohongshu" ? { app: "xiaohongshu" as const } : {}),
     ...(message.source === "notes" ? { app: "notes" as const } : {}),
     ...(message.source === "moments" ? { app: "moments" as const } : {}),
+    ...(message.source === "browser" ? { app: "browser" as const } : {}),
     ...(item.kind === "inner-monologue" ? { kind: "inner-monologue" as const } : {}),
     ...(typeof item.phoneOwnerId === "string" ? { phoneOwnerId: item.phoneOwnerId } : {}),
   };
@@ -65,6 +66,7 @@ export function formatPocketContextMessage(message: PocketContextMessage) {
   const sender = message.role === "user" ? identity.userName : identity.contactName;
   if (identity.app === "xiaohongshu") return `【小红书 · ${sender}】\n${message.content}`;
   if (identity.app === "notes") return `【便签 · ${identity.contactName}${time}】\n${message.content}`;
+  if (identity.app === "browser") return `【浏览器记录 · ${identity.contactName}${time}】\n${message.content}`;
   if (identity.app === "moments") {
     const meta = message.extra?.pocketMoment as Record<string, unknown> | undefined;
     const action = meta?.kind === "like" ? "点赞" : meta?.kind === "comment" ? `评论${meta.replyTo ? ` · 回复${meta.replyTo}` : ""}` : "发布";
@@ -86,7 +88,7 @@ export function buildPocketHistoryMessage(message: PocketContextMessage, contact
     role: message.role === "assistant" && identity.speakerId === groupSpeakerId ? "assistant" : "user",
     content: JSON.stringify({ 发言者: message.role === "user" ? identity.userName : identity.contactName, 内容: quotedContent(message) }),
   } : { role: reverse ? message.role === "user" ? "assistant" : "user" : message.role, content: quotedContent(message) };
-  const label = identity?.app === "moments" ? "朋友圈背景资料" : identity?.app === "notes" ? "便签背景资料" : identity?.app === "xiaohongshu" ? "小红书背景资料" : identity ? "其他微信聊天背景资料" : "主会话背景资料";
+  const label = identity?.app === "moments" ? "朋友圈背景资料" : identity?.app === "notes" ? "便签背景资料" : identity?.app === "browser" ? "浏览器搜索记录背景资料" : identity?.app === "xiaohongshu" ? "小红书背景资料" : identity ? "其他微信聊天背景资料" : "主会话背景资料";
   const speaker = identity ? (message.role === "user" ? identity.userName : identity.contactName) : speakerName;
   return {
     role: "user",
@@ -121,6 +123,7 @@ export function syncPocketContext<T extends PocketContextMessage>(history: T[], 
     contactAvatar: safePocketAvatar(isPocketGroup(contact) || !isPocketGroup(contact) && ["xiaohongshu", "moments"].includes(contact.app || "") ? message.speaker?.avatar || DEFAULT_POCKET_AVATAR : contact.avatar),
     ...(!isPocketGroup(contact) && contact.app === "xiaohongshu" ? { app: "xiaohongshu" as const } : {}),
     ...(!isPocketGroup(contact) && contact.app === "notes" ? { app: "notes" as const } : {}),
+    ...(!isPocketGroup(contact) && contact.app === "browser" ? { app: "browser" as const } : {}),
     ...(!isPocketGroup(contact) && contact.app === "moments" ? { app: "moments" as const } : {}),
     ...(isPocketGroup(contact) ? { groupName: contact.name, ...(message.speaker ? { speakerId: message.speaker.id } : {}) } : {}),
     ...(message.innerMonologue ? { kind: "inner-monologue" as const, speakerId: message.speaker!.id } : {}),
@@ -213,7 +216,9 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
         ? (contact.allowedActorIds || [])
         : contact.app === "notes"
           ? [contact.phoneOwner?.id || contact.id.replace(/^notes:/, "")]
-          : contact.id.startsWith("generate:")
+          : contact.app === "browser"
+            ? [contact.phoneOwner?.id || contact.id.replace(/^browser:/, "")]
+            : contact.id.startsWith("generate:")
             ? [contact.phoneOwner?.id || contact.id.slice("generate:".length)]
             : contact.syncedOwnerId
               ? [contact.syncedOwnerId, POCKET_MOMENTS_USER_ID]
@@ -239,7 +244,9 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
         ? []
         : contact.app === "notes"
           ? [contact.phoneOwner?.id || contact.id.replace(/^notes:/, "")].filter(Boolean)
-          : [contact.id],
+          : contact.app === "browser"
+            ? [contact.phoneOwner?.id || contact.id.replace(/^browser:/, "")].filter(Boolean)
+            : [contact.id],
   );
 
   const participatingConversationIds = new Set<string>([contact.id, ...allowedActorIds]);
@@ -289,6 +296,11 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
     if (identity.app === "notes") {
       const noteOwnerId = identity.phoneOwnerId || identity.contactId.replace(/^notes:/, "");
       return allowedActorIds.has(noteOwnerId);
+    }
+
+    if (identity.app === "browser") {
+      const browserOwnerId = identity.phoneOwnerId || identity.contactId.replace(/^browser:/, "");
+      return allowedActorIds.has(browserOwnerId);
     }
 
     if (identity.app === "moments" || identity.app === "xiaohongshu") {
@@ -385,6 +397,24 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
       placements.afterCharacter, placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,
       renderPocketPrompt("notes.context", prompts),
       renderPocketPrompt("notes.rules", prompts),
+    ].filter(Boolean).join("\n\n");
+    return insertWorldBookPromptAtDepth<PocketRequestMessage>([{ role: "system", content: systemPrompt }, ...history], placements.atDepth);
+  }
+  if (!group && contact.app === "browser") {
+    const owner = contact.phoneOwner || contact;
+    const ownerSnap = owner.innerState?.hormones
+      ? computePocketEmotionSnapshot(owner.innerState.hormones, owner.innerState.emotion, owner.emotionProfile, nowIso || owner.innerState.updatedAt, owner.personality, owner.innerState.updatedAt)
+      : undefined;
+    const ownerMoodNote = ownerSnap
+      ? `手机主人当前私密心绪：内心真实情绪「${ownerSnap.inner}」${ownerSnap.masked ? `（外显「${ownerSnap.outer}」）` : ""}，愉悦度 ${ownerSnap.valence}、唤醒度 ${ownerSnap.arousal}、困倦 ${ownerSnap.body.sleepiness}。浏览器搜索记录是 ta 偷偷在手机上查的东西，更贴近当下真实念头，不在搜索词中写状态数值或标签。`
+      : "";
+    const systemPrompt = [placements.beforeCharacter,
+      renderPocketPrompt("browser.role", prompts, { char: owner.name, personality: expand(owner.personality, owner.name) }),
+      owner.nickname ? `手机主人的昵称是「${pocketDisplayName(owner)}」，与「${owner.name}」指同一人物。` : "",
+      ownerMoodNote,
+      user.bio.trim() ? `真实用户「${user.nickname}」的个人简介：\n${user.bio.trim()}` : "",
+      placements.afterCharacter, placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,
+      renderPocketPrompt("browser.rules", prompts),
     ].filter(Boolean).join("\n\n");
     return insertWorldBookPromptAtDepth<PocketRequestMessage>([{ role: "system", content: systemPrompt }, ...history], placements.atDepth);
   }

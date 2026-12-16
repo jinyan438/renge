@@ -1,5 +1,5 @@
 import { characterPhoneView, type PocketPhoneUser } from "./pocketCharacterPhone";
-import { computePocketEmotionSnapshot, finalizePocketEmotionTurn, POCKET_HORMONE_REST } from "./pocketEmotionEngine";
+import { computePocketEmotionSnapshot, finalizePocketEmotionTurn, isRoutineNight, POCKET_HORMONE_REST } from "./pocketEmotionEngine";
 import { requestPocketWechatTurn, resolvePocketModel, type PocketProvider } from "./pocketPhoneChat";
 import type { PocketConversationBuilder } from "./pocketPhoneContext";
 import { resolvePocketGroup } from "./pocketPhoneGroup";
@@ -48,6 +48,12 @@ export function proactivePriority(contact: PocketContact, now: string) {
   return minutes >= gapMin ? minutes / gapMin * level : 0;
 }
 
+export function isPocketQuietHours(nowIso: string, quietStart?: string, quietEnd?: string): boolean {
+  if (!quietStart || !quietEnd || quietStart === quietEnd) return false;
+  const date = new Date(Number.isFinite(Date.parse(nowIso)) ? nowIso : Date.now());
+  return isRoutineNight(date, quietStart, quietEnd);
+}
+
 // One nudge per forward clock change, even when a jump spans many days.
 // A clock key is stable across rerenders, context writes and calendar retries.
 export function schedulePocketProactive(host: WechatHost, storyKey: string) {
@@ -56,6 +62,7 @@ export function schedulePocketProactive(host: WechatHost, storyKey: string) {
   if (!state.wechatClock || !storyKey || state.wechatClock.storyKey !== storyKey || runtime.lastProactiveKey === storyKey) return false;
   runtime.lastProactiveKey = storyKey;
   const now = pocketWechatNow(state.wechatClock);
+  if (isPocketQuietHours(now, state.settings.proactiveQuietStart, state.settings.proactiveQuietEnd)) return false;
   let best = 0;
   let target: PocketContact | undefined;
   for (const contact of state.contacts) {
@@ -65,6 +72,28 @@ export function schedulePocketProactive(host: WechatHost, storyKey: string) {
   }
   if (!target) return false;
   return startPocketReply(host, target, { storyKey });
+}
+
+// Optional real-time idle proactive check controlled by user phone settings.
+export function schedulePocketIdleProactive(host: WechatHost, realNow = Date.now()) {
+  const state = ensurePocketWechatClock(readPocketSessionState(host.sessionId), realNow);
+  if (!state.settings.proactiveAuto) return false;
+  const runtime = getPocketSessionRuntime(host.sessionId);
+  if (Array.from(runtime.tasks.keys()).some(key => !key.startsWith("xhs:"))) return false;
+  const intervalMs = Math.max(1, state.settings.proactiveIntervalMin ?? 15) * 60_000;
+  if (runtime.lastIdleProactiveAt && realNow - runtime.lastIdleProactiveAt < intervalMs) return false;
+  const now = pocketWechatNow(state.wechatClock!, realNow);
+  if (isPocketQuietHours(now, state.settings.proactiveQuietStart, state.settings.proactiveQuietEnd)) return false;
+  let best = 0;
+  let target: PocketContact | undefined;
+  for (const contact of state.contacts) {
+    if (runtime.tasks.has(contact.id) || runtime.drafts[contact.id]?.trim()) continue;
+    const priority = proactivePriority(contact, now);
+    if (priority > best) { best = priority; target = contact; }
+  }
+  if (!target) return false;
+  runtime.lastIdleProactiveAt = realNow;
+  return startPocketReply(host, target, { storyKey: `idle:${realNow}` });
 }
 
 function waitForBubble(ms: number, signal: AbortSignal) {
@@ -169,7 +198,7 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
         }
         commitPocketRootState(sessionId, (view, latest) => {
           const now = pocketWechatNow(latest.wechatClock!);
-          if (storyKey && latest.wechatClock?.storyKey !== storyKey) throw new DOMException("剧情时间已改变", "AbortError");
+          if (storyKey && !storyKey.startsWith("idle:") && latest.wechatClock?.storyKey !== storyKey) throw new DOMException("剧情时间已改变", "AbortError");
           if (storyKey && firstDelivery) {
             const current = view.contacts.find(person => person.id === id);
             if (!current || !proactivePriority(current, now) || runtime.drafts[id]?.trim()) {

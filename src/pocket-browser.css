@@ -1,0 +1,283 @@
+.pocket-icon-browser {
+  background: linear-gradient(145deg, #74b8f0, #4b87d6);
+  color: white;
+}
+
+.pocket-browser {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  background: linear-gradient(180deg, #f4f8fd, #ffffff 30%);
+}
+
+.pocket-browser-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px 10px;
+  flex-shrink: 0;
+}
+
+.pocket-browser-header > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: transparent;
+  color: #4a7ec4;
+  font-size: 13px;
+  padding: 4px;
+}
+
+.pocket-browser-header strong {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.pocket-browser-progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 14px 8px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  background: #e8f2fc;
+  color: #3a68a6;
+  font-size: 11px;
+}
+
+.pocket-browser-progress button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #3a68a6;
+  font-size: 11px;
+}
+
+.pocket-browser-error {
+  margin: 0 14px 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #fff0f0;
+  color: #b44b55;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.pocket-browser-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0 14px 18px;
+}
+
+.pocket-browser-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.pocket-browser-search {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 13px;
+  background: #edf3fa;
+  color: #5b6d85;
+}
+
+.pocket-browser-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--pocket-text);
+  font-size: 12px;
+  outline: none;
+}
+
+.pocket-browser-search button {
+  display: grid;
+  place-items: center;
+  background: transparent;
+  padding: 2px;
+  color: #7c8da3;
+}
+
+.pocket-browser-add-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: #edf3fa;
+  color: #4a7ec4;
+  flex-shrink: 0;
+}
+
+.pocket-browser-add-form {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
+  border-radius: 14px;
+  background: #f5f9ff;
+  border: 1px solid #d9e6f6;
+}
+
+.pocket-browser-add-form input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid #d5e2f2;
+  border-radius: 9px;
+  background: #ffffff;
+  color: var(--pocket-text);
+  font-size: 12px;
+}
+
+.pocket-browser-add-form > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.pocket-browser-add-form button {
+  padding: 6px 12px;
+  border-radius: 9px;
+  font-size: 11px;
+  background: #e9eff7;
+}
+
+.pocket-browser-add-form button.pocket-primary {
+  background: #4b87d6;
+  color: white;
+}
+
+.pocket-browser-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 4px 2px 8px;
+  font-size: 11px;
+  color: #7d8da3;
+}
+
+.pocket-browser-list-head button {
+  background: transparent;
+  color: #4a7ec4;
+  font-size: 11px;
+  padding: 2px 4px;
+}
+
+.pocket-browser-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.pocket-browser-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid #e3ebf5;
+  box-shadow: 0 2px 6px #4a7ec40a;
+}
+
+.pocket-browser-item-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pocket-browser-item-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: #edf4fc;
+  color: #4a7ec4;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.pocket-browser-item-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pocket-browser-item-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.pocket-browser-item-copy small {
+  font-size: 11px;
+  color: #7d7373;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.pocket-browser-item-copy time {
+  font-size: 10px;
+  color: #9ba6b5;
+}
+
+.pocket-browser-delete {
+  background: transparent;
+  color: #b4a9a9;
+  padding: 4px;
+  border-radius: 7px;
+  flex-shrink: 0;
+}
+
+.pocket-browser-delete:hover {
+  color: #c25563;
+  background: #fff0f2;
+}
+
+.pocket-browser-empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 42px 16px;
+  color: #93a1b5;
+  text-align: center;
+}
+
+.pocket-browser-empty p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.pocket-browser-empty button.pocket-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  background: #4b87d6;
+  color: white;
+  font-size: 12px;
+}

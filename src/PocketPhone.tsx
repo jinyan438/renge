@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { ArrowLeft, BatteryFull, CalendarDays, Check, ChevronRight, Compass, Heart, Image as ImageIcon, MapPin, MessageCircle, Mic, MoreHorizontal, Plus, Search, Send, Settings, Signal, Sparkles, Square, UserRound, UserRoundPlus, Users, Wallet, Wifi, X } from "lucide-react";
+import { ArrowLeft, BatteryFull, CalendarDays, Check, ChevronRight, Compass, Globe, Heart, Image as ImageIcon, MapPin, MessageCircle, Mic, MoreHorizontal, Plus, Search, Send, Settings, Signal, Sparkles, Square, UserRound, UserRoundPlus, Users, Wallet, Wifi, X } from "lucide-react";
 import type { CharacterCard } from "./characterCardUtils";
 import { PocketFriendPicker, type PocketFriendMode } from "./PocketFriendPicker";
 import { availablePocketFriends, pocketFriendName, type PocketFriendContextBuilder, type PocketFriendProfile } from "./pocketFriendGeneration";
@@ -15,11 +15,11 @@ import { applyPocketContextChanges, recordPocketContextDeletions, subscribePocke
 import "./pocket-phone.css";
 import { PocketXiaohongshu } from "./PocketXiaohongshu";
 import { getRedRoles } from "./pocketXiaohongshuGeneration";
-import type { RedActor } from "./pocketXiaohongshuState";
+import type { RedActor, RedNote } from "./pocketXiaohongshuState";
 import { redContextConversation } from "./pocketXiaohongshuContext";
 import { addRedWechatFriend, syncRedWechatNicknames } from "./pocketXiaohongshuFriend";
 import { computePocketEmotionSnapshot, normalizePocketEmotionProfile } from "./pocketEmotionEngine";
-import { schedulePocketProactive, startPocketReply, withWechatTime as addWechatTime } from "./pocketWechatDelivery";
+import { schedulePocketIdleProactive, schedulePocketProactive, startPocketReply, withWechatTime as addWechatTime } from "./pocketWechatDelivery";
 import { changePocketBubble, describePocketBubble, pocketLastRound, readPocketChat, type PocketBubble } from "./pocketWechatActions";
 import { PocketBubbleContent, PocketBubbleMenu } from "./PocketBubbleMenu";
 import { PocketWechatIsland, UnreadBadge } from "./PocketWechatIsland";
@@ -33,6 +33,8 @@ import { PocketCalendar } from "./PocketCalendar";
 import { jumpPocketCalendarClock, type PocketCalendarJump } from "./pocketCalendarState";
 import { PocketNotes } from "./PocketNotes";
 import { applyPocketNotesGeneration, makePocketNote, pocketNotesConversation, pocketNotesGenerationPrompt } from "./pocketNotesState";
+import { PocketBrowser } from "./PocketBrowser";
+import { applyPocketBrowserGeneration, makePocketBrowserEntry, pocketBrowserConversation, pocketBrowserGenerationPrompt } from "./pocketBrowserState";
 import { PocketWechatMoments } from "./PocketWechatMoments";
 import { PocketPhoneSettings } from "./PocketPhoneSettings";
 import { loadGlobalPocketPrompts, saveGlobalPocketPrompts, subscribeGlobalPocketPrompts } from "./pocketPhonePromptStorage";
@@ -49,7 +51,7 @@ type PocketPhoneProps = {
   onBuildFriendContext: PocketFriendContextBuilder;
   onBack: () => void; onClose: () => void;
 };
-type PhoneApp = "home" | "wechat" | "xiaohongshu" | "settings" | "character" | "calendar" | "notes" | "moments";
+type PhoneApp = "home" | "wechat" | "xiaohongshu" | "settings" | "character" | "calendar" | "notes" | "browser" | "moments";
 type WechatTab = "chats" | "contacts" | "discover" | "me";
 type ContactDraft = Pick<PocketContact, "name" | "nickname" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId">;
 type Confirmation = { title: string; description: string; action: () => void };
@@ -94,8 +96,10 @@ export function PocketPhone(props: PocketPhoneProps) {
   const [contactId, setContactId] = useState("");
   const [mePage, setMePage] = useState<PocketWalletPage>("me");
   const [attachOpen, setAttachOpen] = useState(false);
-  const [attachmentKind, setAttachmentKind] = useState<PocketAttachment["kind"] | null>(null);
+  const [attachmentKind, setAttachmentKind] = useState<Exclude<PocketAttachment["kind"], "red_note"> | null>(null);
   const closeAttachment = useCallback(() => setAttachmentKind(null), []);
+  const [redInitialNoteId, setRedInitialNoteId] = useState("");
+  const clearRedInitialNote = useCallback(() => setRedInitialNoteId(""), []);
   const [query, setQuery] = useState("");
   const [, setRuntimeTick] = useState(0);
   const runtime = getPocketSessionRuntime(props.sessionId);
@@ -247,6 +251,15 @@ export function PocketPhone(props: PocketPhoneProps) {
     };
   }, [runtime, app, contactId, ownerId, modalOpen]);
   useEffect(() => { const timer = setInterval(() => setNow(new Date()), 15000); return () => clearInterval(timer); }, []);
+  useEffect(() => {
+    if (owner || !rootState.settings.proactiveAuto) return;
+    const check = () => {
+      if (document.hidden) return;
+      schedulePocketIdleProactive(props);
+    };
+    const timer = setInterval(check, 30000);
+    return () => clearInterval(timer);
+  }, [owner, rootState.settings.proactiveAuto, rootState.settings.proactiveIntervalMin, rootState.settings.proactiveQuietStart, rootState.settings.proactiveQuietEnd, props.sessionId, props.activeProviderId]);
   useEffect(() => subscribePocketRuntime(props.sessionId, () => setRuntimeTick(tick => tick + 1)), [props.sessionId]);
   useEffect(() => subscribePocketStorageUpdates(detail => {
     if (detail.kind !== "phone" || detail.sessionId !== props.sessionId || detail.state === rootRef.current) return;
@@ -453,6 +466,60 @@ export function PocketPhone(props: PocketPhoneProps) {
     });
   }
 
+  function addBrowserEntry(queryText: string, noteText: string) {
+    const entry = makePocketBrowserEntry(queryText, noteText, pocketWechatNow(rootRef.current.wechatClock!));
+    updateState(previous => ({ ...previous, browserHistory: [...previous.browserHistory || [], entry] }));
+  }
+
+  async function generateCharacterBrowser() {
+    if (!owner) return;
+    const targetOwner = owner;
+    const task = pocketBrowserConversation(targetOwner, stateRef.current.browserHistory || []);
+    const activeUserProfile = props.userProfile;
+    const activeProvider = selection.provider;
+    const activeModelId = selection.modelId;
+    const activePrompts = promptsRef.current;
+    const realUser = { nickname: rootRef.current.settings.nickname.trim() || activeUserProfile.nickname, bio: activeUserProfile.bio };
+    const context = withWechatTime(buildConversation(props.sessionId, task, realUser, "reply"));
+    const promptBody = pocketBrowserGenerationPrompt(targetOwner, stateRef.current.browserHistory || [], realUser, activePrompts);
+    setError("browser", "");
+    runPocketTask(props.sessionId, task.id, { ownerId: targetOwner.id }, async ({ signal }) => {
+      const timeout = setTimeout(() => abortPocketTask(props.sessionId, task.id, new Error("生成等待超时，请重试。")), 120000);
+      try {
+        const raw = await requestPocketReply(activeProvider, activeModelId, [...context, { role: "user", content: promptBody }], signal, 4096);
+        if (signal.aborted) return;
+        commitPocketRootState(props.sessionId, (latestView, latestRoot) => ({
+          ...latestView,
+          browserHistory: applyPocketBrowserGeneration(latestView.browserHistory || [], raw, pocketWechatNow(latestRoot.wechatClock!)),
+        }), { ownerId: targetOwner.id, userProfile: activeUserProfile });
+      } catch (error) {
+        if (!signal.aborted || signal.reason instanceof Error && signal.reason.name !== "AbortError") {
+          setError("browser", error instanceof Error ? error.message : "搜索记录生成失败，请重试。");
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    });
+  }
+
+  function forwardRedNoteToWechat(targetId: string, sharedNote: RedNote) {
+    const excerpt = (sharedNote.content || sharedNote.coverText || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    updateState(previous => appendPocketAttachment(previous, targetId, {
+      kind: "red_note",
+      noteId: sharedNote.id,
+      title: sharedNote.title,
+      author: sharedNote.author,
+      excerpt,
+      ...(sharedNote.images[0] ? { coverUrl: sharedNote.images[0] } : {}),
+    }));
+  }
+
+  function openRedNoteFromWechat(targetNoteId: string) {
+    if (owner) return;
+    setRedInitialNoteId(targetNoteId);
+    setApp("xiaohongshu");
+  }
+
   function updateMoment(id: string, change: (post: PocketMoment) => PocketMoment) {
     updateState(previous => {
       const post = previous.moments?.find(post => post.id === id);
@@ -588,6 +655,7 @@ export function PocketPhone(props: PocketPhoneProps) {
               <div className="pocket-app-grid">
                 <button className="pocket-app-icon" type="button" onClick={() => openWechat()} aria-label="打开微信" aria-description={unread ? `${unread} 条未读` : undefined}><span className="pocket-icon-wechat"><MessageCircle size={33} strokeWidth={2.3} fill="white" /><MessageCircle className="pocket-chat-icon-small" size={23} fill="#d8f4dc" /><UnreadBadge count={unread} /></span><strong>微信</strong></button>
                 {owner && <button className="pocket-app-icon" type="button" onClick={() => setApp("notes")} aria-label="打开便签"><span className="pocket-icon-notes" /><strong>便签</strong></button>}
+                {owner && <button className="pocket-app-icon" type="button" onClick={() => setApp("browser")} aria-label="打开浏览器"><span className="pocket-icon-browser"><Globe size={32} /></span><strong>浏览器</strong></button>}
                 {!owner && <button className="pocket-app-icon" type="button" onClick={() => setApp("xiaohongshu")} aria-label="打开小红书"><span className="pocket-icon-xiaohongshu"><b>小红书</b></span><strong>小红书</strong></button>}
                 {!owner && <button className="pocket-app-icon" type="button" onClick={() => setApp("character")} aria-label="打开ta的手机"><span className="pocket-icon-character"><UserRound size={33} /></span><strong>ta 的手机</strong></button>}
                 <button className="pocket-app-icon" type="button" onClick={() => setApp("calendar")} aria-label="打开日历"><span className="pocket-icon-calendar"><CalendarDays size={33} /></span><strong>日历</strong></button>
@@ -601,7 +669,7 @@ export function PocketPhone(props: PocketPhoneProps) {
               onGenerate={(kind, id) => void generateMoments(kind, id)} onCancel={() => abortPocketTask(props.sessionId, POCKET_MOMENTS_ID)}
               onClear={ids => setConfirmation({ title: "清空当前朋友圈？", description: "当前列表中的动态及对应会话记录将删除。", action: () => { abortPocketTask(props.sessionId, POCKET_MOMENTS_ID); updateState(previous => ({ ...previous, moments: (previous.moments || []).filter(post => !ids.includes(post.id)) })); } })}
               onCover={url => updateState(previous => ({ ...previous, momentCovers: { ...previous.momentCovers, [momentCircle.viewer.id]: url } }))} onExit={() => { setApp("wechat"); setContactId(""); }}
-            /> : app === "notes" && owner ? <PocketNotes notes={state.notes || []} pending={isContactPending(`notes:${owner.id}`)} busy={anyPhoneTaskRunning} error={errors.notes || ""} onGenerate={() => void generateCharacterNotes()} onCancel={() => abortPocketTask(props.sessionId, `notes:${owner.id}`)} onSave={saveNote} onDelete={id => setConfirmation({ title: "删除这条便签？", description: "便签及当前会话中的对应记录将删除。", action: () => { updateState(previous => ({ ...previous, notes: (previous.notes || []).filter(note => note.id !== id) })); } })} onExit={() => setApp("home")} /> : app === "calendar" ? <PocketCalendar now={wechatNow.toISOString()} onJump={jumpCalendar} onExit={() => setApp("home")} /> : app === "character" ? <div className="pocket-list-body pocket-scroll">
+            /> : app === "notes" && owner ? <PocketNotes notes={state.notes || []} pending={isContactPending(`notes:${owner.id}`)} busy={anyPhoneTaskRunning} error={errors.notes || ""} onGenerate={() => void generateCharacterNotes()} onCancel={() => abortPocketTask(props.sessionId, `notes:${owner.id}`)} onSave={saveNote} onDelete={id => setConfirmation({ title: "删除这条便签？", description: "便签及当前会话中的对应记录将删除。", action: () => { updateState(previous => ({ ...previous, notes: (previous.notes || []).filter(note => note.id !== id) })); } })} onExit={() => setApp("home")} /> : app === "browser" && owner ? <PocketBrowser ownerName={pocketDisplayName(owner)} entries={state.browserHistory || []} pending={isContactPending(`browser:${owner.id}`)} busy={anyPhoneTaskRunning} error={errors.browser || ""} onGenerate={() => void generateCharacterBrowser()} onCancel={() => abortPocketTask(props.sessionId, `browser:${owner.id}`)} onAdd={addBrowserEntry} onDelete={id => updateState(previous => ({ ...previous, browserHistory: (previous.browserHistory || []).filter(entry => entry.id !== id) }))} onClear={() => setConfirmation({ title: "清空浏览器搜索记录？", description: "该角色的所有搜索历史及当前会话中的对应记录将删除。", action: () => { abortPocketTask(props.sessionId, `browser:${owner.id}`); updateState(previous => ({ ...previous, browserHistory: [] })); } })} onExit={() => setApp("home")} /> : app === "calendar" ? <PocketCalendar now={wechatNow.toISOString()} onJump={jumpCalendar} onExit={() => setApp("home")} /> : app === "character" ? <div className="pocket-list-body pocket-scroll">
               <div className="pocket-app-heading"><button type="button" onClick={() => setApp("home")} aria-label="返回手机桌面"><ArrowLeft size={19} /></button><h2>ta 的手机</h2></div>
               {rootState.contacts.map(contact => {
                 const mood = contact.innerState?.hormones
@@ -610,7 +678,7 @@ export function PocketPhone(props: PocketPhoneProps) {
                 return <button className="pocket-contact-row" type="button" key={contact.id} onClick={() => switchOwner(contact.id)} aria-label={`查看${pocketDisplayName(contact)}的手机`}><Avatar avatar={contact.avatar} name={pocketDisplayName(contact)} /><span><strong>{pocketDisplayName(contact)}</strong>{mood && <small className="pocket-owner-mood">{mood.outer}</small>}</span><ChevronRight size={16} /></button>;
               })}
               {!rootState.contacts.length && <div className="pocket-empty"><p>先在你的微信通讯录添加一位角色。</p><button className="pocket-primary" type="button" onClick={() => { openWechat("contacts"); addContact(); }}>添加手机主人</button></div>}
-            </div> : app === "xiaohongshu" ? <PocketXiaohongshu sessionId={props.sessionId} nickname={nickname} bio={props.userProfile.bio} avatar={userProfile.avatarImage} roles={getRedRoles(state.contacts, props.personas)} provider={selection.provider} modelId={selection.modelId} promptOverrides={promptSettings.prompts} onBuildConversation={buildConversation} onSyncContext={props.onSyncContext} onMessage={openRedFriend} onSettings={() => setApp("settings")} onExit={() => setApp("home")} /> : app === "settings" ? <PocketPhoneSettings key={props.sessionId} settings={state.settings} promptOverrides={promptSettings.prompts} nickname={nickname} owner={!!owner} providers={props.providers} provider={selection.provider} modelId={selection.modelId} canChat={canChat} onChange={updateSettings} onPromptChange={updatePrompts} onExit={() => setApp("home")} /> : <div className="pocket-wechat">
+            </div> : app === "xiaohongshu" ? <PocketXiaohongshu sessionId={props.sessionId} nickname={nickname} bio={props.userProfile.bio} avatar={userProfile.avatarImage} roles={getRedRoles(state.contacts, props.personas)} provider={selection.provider} modelId={selection.modelId} promptOverrides={promptSettings.prompts} wechatTargets={[...state.contacts.map(item => ({ id: item.id, name: pocketDisplayName(item), avatar: item.avatar })), ...state.groups.map(item => ({ id: item.id, name: item.name, avatar: item.members[0]?.avatar || DEFAULT_POCKET_AVATAR, isGroup: true }))]} initialNoteId={redInitialNoteId} onClearInitialNote={clearRedInitialNote} onForwardToWechat={forwardRedNoteToWechat} onBuildConversation={buildConversation} onSyncContext={props.onSyncContext} onMessage={openRedFriend} onSettings={() => setApp("settings")} onExit={() => setApp("home")} /> : app === "settings" ? <PocketPhoneSettings key={props.sessionId} settings={state.settings} promptOverrides={promptSettings.prompts} nickname={nickname} owner={!!owner} providers={props.providers} provider={selection.provider} modelId={selection.modelId} canChat={canChat} onChange={updateSettings} onPromptChange={updatePrompts} onExit={() => setApp("home")} /> : <div className="pocket-wechat">
               {(activeContact || tab !== "me") && <header className={`pocket-wechat-header${owner && !activeContact && tab !== "discover" ? " has-character-actions" : ""}`}>
                 <button type="button" onClick={() => activeContact ? setContactId("") : setApp("home")} aria-label={activeContact ? "返回微信列表" : "返回手机桌面"}><ArrowLeft size={19} /></button>
                 {activeContact && !isPocketGroup(activeContact) && <Avatar avatar={activeContact.avatar} name={pocketDisplayName(activeContact)} onClick={() => setInnerPersonId(activeContact.id)} />}
@@ -639,7 +707,7 @@ export function PocketPhone(props: PocketPhoneProps) {
                         <div className="pocket-message-body">
                           {isPocketGroup(activeContact) && message.role === "assistant" && <button className="pocket-speaker-name" type="button" title={`@${pocketSpeakerName(activeContact, message)}`} onClick={() => setDraft(activeContact.id, `${drafts[activeContact.id] || ""}@${pocketSpeakerName(activeContact, message)} `)}>{pocketSpeakerName(activeContact, message)}</button>}
                           <PocketBubbleContent onOpen={() => setBubble({ message, index: segmentIndex })}>
-                            <PocketWechatMessage message={{ ...message, content }} onVoice={() => toggleVoice(message.id)} onTransfer={action => settleTransfer(message.id, action)} />
+                            <PocketWechatMessage message={{ ...message, content }} onVoice={() => toggleVoice(message.id)} onTransfer={action => settleTransfer(message.id, action)} onOpenRedNote={!owner ? openRedNoteFromWechat : undefined} />
                             {message.quote && segmentIndex === 0 && <div className="pocket-quote">{message.quote.name}：{message.quote.text}</div>}
                           </PocketBubbleContent>
                         </div>

@@ -7,7 +7,8 @@ export type PocketAttachment =
   | { kind: "transfer"; amount: number; note: string; status: "pending" | "received" | "returned"; recipientId?: string; recipientName?: string }
   | { kind: "image"; description: string; url?: string }
   | { kind: "location"; name: string; address: string }
-  | { kind: "voice"; text: string; seconds: number; shown?: boolean };
+  | { kind: "voice"; text: string; seconds: number; shown?: boolean }
+  | { kind: "red_note"; noteId: string; title: string; author: string; excerpt: string; coverUrl?: string };
 export type PocketWalletEntry = { id: string; kind: "edit" | "send" | "receive" | "refund"; amount: number; balance: number; title: string; createdAt: string; wechatTime?: string };
 export type PocketWallet = { balance: number; bills: PocketWalletEntry[] };
 const MAX_MONEY = 999999999.99;
@@ -48,17 +49,27 @@ export function normalizePocketAttachment(value: unknown): PocketAttachment | un
   if (value.kind === "image" && typeof value.description === "string" && value.description.trim()) return { kind: "image", description: value.description.trim().slice(0, 2000), ...(safePocketImageUrl(value.url) ? { url: safePocketImageUrl(value.url) } : {}) };
   if (value.kind === "location" && typeof value.name === "string" && value.name.trim()) return { kind: "location", name: value.name.trim().slice(0, 80), address: typeof value.address === "string" ? value.address.trim().slice(0, 200) : "" };
   if (value.kind === "voice" && typeof value.text === "string" && value.text.trim() && typeof value.seconds === "number" && Number.isInteger(value.seconds) && value.seconds >= 1 && value.seconds <= 60) return { kind: "voice", text: value.text.trim().slice(0, 2000), seconds: value.seconds, ...(value.shown === true ? { shown: true } : {}) };
+  if (value.kind === "red_note" && typeof value.title === "string" && value.title.trim()) return {
+    kind: "red_note",
+    noteId: typeof value.noteId === "string" ? value.noteId.trim().slice(0, 100) : "",
+    title: value.title.trim().slice(0, 80),
+    author: typeof value.author === "string" && value.author.trim() ? value.author.trim().slice(0, 30) : "小红书用户",
+    excerpt: typeof value.excerpt === "string" ? value.excerpt.trim().slice(0, 400) : "",
+    ...(safePocketImageUrl(value.coverUrl) ? { coverUrl: safePocketImageUrl(value.coverUrl) } : {}),
+  };
 }
 
 export function pocketAttachmentContent(attachment: PocketAttachment, id: string) {
   if (attachment.kind === "image") return `[图片：${attachment.description}]`;
   if (attachment.kind === "voice") return `[语音 ${attachment.seconds}秒：${attachment.text}]`;
   if (attachment.kind === "location") return `[位置：${attachment.name}${attachment.address ? ` · ${attachment.address}` : ""}]`;
+  if (attachment.kind === "red_note") return `[小红书分享：《${attachment.title}》 · 作者：${attachment.author}${attachment.excerpt ? ` · ${attachment.excerpt}` : ""}]`;
   return `[微信转账 ¥${formatPocketMoney(attachment.amount)}${attachment.note ? ` · ${attachment.note}` : ""}${attachment.recipientName ? ` · 收款人：${attachment.recipientName}` : ""} · ${attachment.status === "received" ? "已收款" : attachment.status === "returned" ? "已退还" : "待收款"} · 编号：${id}]`;
 }
 export function pocketMessagePreview(message: PocketMessage) {
   if (!message.attachment) return message.content;
   if (message.attachment.kind === "location") return `[位置] ${message.attachment.name}`;
+  if (message.attachment.kind === "red_note") return `[小红书] ${message.attachment.title}`;
   return message.attachment.kind === "transfer" ? `[转账] ¥${formatPocketMoney(message.attachment.amount)}` : message.attachment.kind === "image" ? "[图片]" : `[语音] ${message.attachment.seconds}秒`;
 }
 

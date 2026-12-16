@@ -4,6 +4,7 @@ import { applyRedContextChanges } from "./pocketXiaohongshuContext";
 import { RED_CONTEXT_ID } from "./pocketXiaohongshuState";
 import { getPocketContextRecords } from "./pocketPhoneInner";
 import { applyPocketNoteChanges, pocketNotesContextId } from "./pocketNotesState";
+import { applyPocketBrowserChanges, pocketBrowserContextId } from "./pocketBrowserState";
 import { applyPocketMomentChanges, pocketMomentsConversation, POCKET_MOMENTS_ID, type PocketMoment } from "./pocketMomentsState";
 import { readPocketSessionState, readRedSessionState, writePocketSessionState, writeRedSessionState } from "./pocketPhoneStorage";
 
@@ -105,14 +106,17 @@ export function applyPocketContextChanges(state: PocketState, changes: PocketCon
     const ids = new Set([...phone.contacts, ...phone.groups].map(contact => contact.id));
     const relevant = changes.filter(change => ids.has(change.contactId));
     const noteChanges = changes.filter(change => change.contactId === pocketNotesContextId(id));
+    const browserChanges = changes.filter(change => change.contactId === pocketBrowserContextId(id));
     const previousNotes = phone.notes || [];
+    const previousBrowser = phone.browserHistory || [];
     const notes = applyPocketNoteChanges(previousNotes, noteChanges);
-    if (!relevant.length && !noteChanges.length) return [id, phone];
+    const browserHistory = applyPocketBrowserChanges(previousBrowser, browserChanges);
+    if (!relevant.length && !noteChanges.length && !browserChanges.length) return [id, phone];
     const base = { ...emptyPocketState(), contacts: phone.contacts, groups: phone.groups };
     const next = applyPocketContextChanges(base, relevant);
-    if (next === base && notes === previousNotes) return [id, phone];
+    if (next === base && notes === previousNotes && browserHistory === previousBrowser) return [id, phone];
     nestedChanged = true;
-    return [id, { ...phone, contacts: next.contacts, groups: next.groups, notes }];
+    return [id, { ...phone, contacts: next.contacts, groups: next.groups, notes, browserHistory }];
   })) : undefined;
   const next = nestedChanged || moments !== state.moments || deletedContextMessages !== state.deletedContextMessages || contacts.some((contact, index) => contact !== state.contacts[index]) || groups.some((group, index) => group !== state.groups[index])
     ? { ...state, contacts, groups, deletedContextMessages, ...(state.moments ? { moments } : {}), ...(characterPhones ? { characterPhones } : {}) } : state;

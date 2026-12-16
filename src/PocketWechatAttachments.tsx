@@ -6,7 +6,7 @@ import { persistPocketPhotoDataUrl } from "./pocketPhoneStorage";
 import { PocketWechatVoiceGlyph } from "./PocketWechatVoiceGlyph";
 import { PocketWechatLocation } from "./PocketWechatLocation";
 
-export function PocketWechatMessage({ message, onVoice, onTransfer }: { message: PocketMessage; onVoice: () => void; onTransfer: (action: "received" | "returned") => void }) {
+export function PocketWechatMessage({ message, onVoice, onTransfer, onOpenRedNote }: { message: PocketMessage; onVoice: () => void; onTransfer: (action: "received" | "returned") => void; onOpenRedNote?: (noteId: string) => void }) {
   const attachment = message.attachment;
   const [zoomed, setZoomed] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -18,6 +18,24 @@ export function PocketWechatMessage({ message, onVoice, onTransfer }: { message:
   }, [zoomed]);
   if (!attachment) return <div className="pocket-message-bubble">{message.content}</div>;
   if (attachment.kind === "location") return <PocketWechatLocation location={attachment} />;
+  if (attachment.kind === "red_note") {
+    const clickable = Boolean(onOpenRedNote && attachment.noteId);
+    const body = (
+      <>
+        <div className="pocket-wx-red-note-head">
+          <strong>{attachment.title}</strong>
+          <div className="pocket-wx-red-note-main">
+            <p>{attachment.excerpt || `来自 ${attachment.author} 的笔记`}</p>
+            {attachment.coverUrl && <img src={attachment.coverUrl} alt={attachment.title} loading="lazy" decoding="async" />}
+          </div>
+        </div>
+        <footer><span>小红书</span><small>{attachment.author}</small></footer>
+      </>
+    );
+    return clickable
+      ? <button type="button" className="pocket-wx-red-note is-clickable" aria-label={`打开小红书笔记：${attachment.title}`} onClick={() => onOpenRedNote!(attachment.noteId)}>{body}</button>
+      : <div className="pocket-wx-red-note">{body}</div>;
+  }
   if (attachment.kind === "voice") {
     const width = Math.min(165, 76 + attachment.seconds * 2);
     return <div className="pocket-wx-voice"><button type="button" onClick={onVoice} aria-label={`${attachment.shown ? "收起" : "展开"}语音文字`} aria-expanded={!!attachment.shown} style={{ width }} title={`${attachment.seconds}秒语音`}><PocketWechatVoiceGlyph seconds={attachment.seconds} outgoing={message.role === "user"} /></button>{attachment.shown && <p>{attachment.text}</p>}</div>;
@@ -42,7 +60,7 @@ export async function readPocketPhoto(file: File): Promise<string> {
   } finally { bitmap.close(); }
 }
 
-export function PocketWechatAttachDialog({ kind, conversation, balance, onSend, onClose }: { kind: PocketAttachment["kind"]; conversation: PocketConversation; balance: number; onSend: (attachment: PocketAttachment) => void; onClose: () => void }) {
+export function PocketWechatAttachDialog({ kind, conversation, balance, onSend, onClose }: { kind: Exclude<PocketAttachment["kind"], "red_note">; conversation: PocketConversation; balance: number; onSend: (attachment: PocketAttachment) => void; onClose: () => void }) {
   const [amount, setAmount] = useState(""); const [text, setText] = useState(""); const [seconds, setSeconds] = useState("2");
   const [locationName, setLocationName] = useState("");
   const [recipientId, setRecipientId] = useState(isPocketGroup(conversation) ? conversation.members[0]?.id || "" : conversation.id);

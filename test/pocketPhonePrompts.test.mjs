@@ -5,6 +5,7 @@ import { emptyPocketState, makePocketContact, normalizePocketState } from "../sr
 import { characterPhoneGenerationPrompt, characterPhoneView, commitCharacterPhoneView } from "../src/pocketCharacterPhone.ts";
 import { buildSharedPocketConversation } from "../src/pocketPhoneContext.ts";
 import { pocketNotesConversation, pocketNotesGenerationPrompt } from "../src/pocketNotesState.ts";
+import { pocketBrowserConversation, pocketBrowserGenerationPrompt } from "../src/pocketBrowserState.ts";
 import { pocketMomentsGenerationPrompt, pocketMomentsTask, makePocketMoment } from "../src/pocketMomentsState.ts";
 import { pocketWechatTimePrompt, createPocketWechatClock } from "../src/pocketWechatClock.ts";
 import { buildRedTaskContact } from "../src/pocketXiaohongshuGeneration.ts";
@@ -107,9 +108,11 @@ test("every editable application template reaches the matching generation contex
     ...buildSharedPocketConversation({ ...owner, phoneOwner: { ...owner, userName: user.nickname } }, user, [], [], [], "proactive", undefined, prompts),
     ...buildSharedPocketConversation(group, user, [], [], [], "proactive", owner, prompts),
     ...buildSharedPocketConversation(pocketNotesConversation(owner, []), user, [], [], [], "reply", undefined, prompts),
+    ...buildSharedPocketConversation(pocketBrowserConversation(owner, []), user, [], [], [], "reply", undefined, prompts),
     ...buildSharedPocketConversation(pocketMomentsTask(viewer, [friend], [viewer.id]), user, [], [], [], "reply", undefined, prompts),
     ...[false, true].map(only => ({ content: characterPhoneGenerationPrompt(owner, state, user, only, prompts) })),
     { content: pocketNotesGenerationPrompt(owner, [], user, prompts) },
+    { content: pocketBrowserGenerationPrompt(owner, [], user, prompts) },
     ...[false, true].flatMap(self => [undefined, post].flatMap(target => [false, true].map(reply => ({ content: pocketMomentsGenerationPrompt(viewer, [friend], [], self, target, reply, prompts) })))),
     { content: pocketWechatTimePrompt(createPocketWechatClock(), Date.now(), prompts) },
     ...[{ kind: "feed" }, { kind: "reply", noteId: "note", commentId: "comment" }].flatMap(task => buildSharedPocketConversation(buildRedTaskContact(red, user.nickname, roles, task, roles, prompts), user, [], [], [], "proactive", undefined, prompts)),

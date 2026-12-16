@@ -14,11 +14,16 @@ import { abortPocketTask, commitRedRootState, getPocketSessionRuntime, runPocket
 import "./pocket-xiaohongshu.css";
 
 type View = "feed" | "search" | "profile" | "messages" | "history" | "market";
-type Sheet = "menu" | "share" | "publish" | "comment" | "person" | null;
+type Sheet = "menu" | "share" | "forward" | "publish" | "comment" | "person" | null;
+export type RedWechatTarget = { id: string; name: string; avatar: string; isGroup?: boolean };
 type Props = {
   sessionId: string; nickname: string; bio: string; avatar: string; roles: RedRole[];
   provider: PocketProvider | undefined; modelId: string;
   promptOverrides?: PocketPromptOverrides;
+  wechatTargets?: RedWechatTarget[];
+  initialNoteId?: string;
+  onClearInitialNote?: () => void;
+  onForwardToWechat?: (targetId: string, note: RedNote) => void;
   onBuildConversation: PocketConversationBuilder; onSyncContext: PocketContextSync;
   onSettings: () => void; onExit: () => void;
   onMessage: (actor: RedActor) => void;
@@ -50,7 +55,7 @@ async function readPhoto(file: File): Promise<string> {
 
 const XHS_TASK_KEY = "xhs:generate";
 
-export function PocketXiaohongshu({ sessionId, nickname, bio, avatar, roles, provider, modelId, promptOverrides, onBuildConversation, onSyncContext, onSettings, onExit, onMessage }: Props) {
+export function PocketXiaohongshu({ sessionId, nickname, bio, avatar, roles, provider, modelId, promptOverrides, wechatTargets = [], initialNoteId, onClearInitialNote, onForwardToWechat, onBuildConversation, onSyncContext, onSettings, onExit, onMessage }: Props) {
   const [state, setState] = useState<RedState>(() => readRedSessionState(sessionId));
   const stateRef = useRef(state);
   const [, setRuntimeTick] = useState(0);
@@ -163,6 +168,16 @@ export function PocketXiaohongshu({ sessionId, nickname, bio, avatar, roles, pro
     const comment = state.comments.find(comment => comment.id === id);
     if (comment) void generate({ kind: "reply", noteId: comment.noteId, commentId: comment.id });
   }, [state.pendingReplies, generation, failedReplyIds, generationContextKey]);
+  useEffect(() => {
+    if (!initialNoteId) return;
+    const matched = stateRef.current.notes.find(item => item.id === initialNoteId);
+    if (matched) {
+      setPersonId("");
+      setNoteId(matched.id);
+      setSlide(0);
+    }
+    onClearInitialNote?.();
+  }, [initialNoteId, onClearInitialNote]);
   useEffect(() => { if (!noteId && feedRef.current) feedRef.current.scrollTop = feedScroll.current; }, [noteId, personId]);
   useEffect(() => {
     if (!sheet) return;
@@ -395,10 +410,11 @@ export function PocketXiaohongshu({ sessionId, nickname, bio, avatar, roles, pro
         <nav className="xhs-bottom-nav" aria-label="小红书导航"><button type="button" className={["feed", "search", "history"].includes(view) ? "is-active" : ""} aria-current={view === "feed" ? "page" : undefined} onClick={() => navigate("feed")}>首页</button><button type="button" className={view === "market" ? "is-active" : ""} aria-current={view === "market" ? "page" : undefined} onClick={() => navigate("market")}>市集</button><button className="xhs-publish-button" type="button" aria-label="发布笔记" onClick={() => { setPublishError(""); setSheet("publish"); }}><Plus /></button><button type="button" className={view === "messages" ? "is-active" : ""} aria-current={view === "messages" ? "page" : undefined} onClick={() => navigate("messages")}>消息{state.comments.length > 0 && <small>{state.comments.length}</small>}</button><button type="button" className={view === "profile" ? "is-active" : ""} aria-current={view === "profile" ? "page" : undefined} onClick={() => navigate("profile")}>我</button></nav>
       </>}
     </div>
-    {sheet && <div className="xhs-backdrop" onClick={event => { if (event.target === event.currentTarget && !loadingPhotos) setSheet(null); }}><div className={`xhs-sheet xhs-sheet-${sheet}`} ref={sheetRef} role="dialog" aria-modal="true" aria-labelledby="xhs-sheet-title"><header><h3 id="xhs-sheet-title">{sheet === "person" ? (person ? redActorNickname(person) : "") : sheet === "menu" ? "小红书" : sheet === "share" ? "分享笔记" : sheet === "publish" ? "发布笔记" : replyTarget ? `回复 ${replyTarget.author}` : "留下你的想法"}</h3><button type="button" aria-label="关闭弹层" disabled={loadingPhotos} onClick={() => setSheet(null)}><X /></button></header>
+    {sheet && <div className="xhs-backdrop" onClick={event => { if (event.target === event.currentTarget && !loadingPhotos) setSheet(null); }}><div className={`xhs-sheet xhs-sheet-${sheet}`} ref={sheetRef} role="dialog" aria-modal="true" aria-labelledby="xhs-sheet-title"><header><h3 id="xhs-sheet-title">{sheet === "person" ? (person ? redActorNickname(person) : "") : sheet === "menu" ? "小红书" : sheet === "share" ? "分享笔记" : sheet === "forward" ? "转发到微信" : sheet === "publish" ? "发布笔记" : replyTarget ? `回复 ${replyTarget.author}` : "留下你的想法"}</h3><button type="button" aria-label="关闭弹层" disabled={loadingPhotos} onClick={() => setSheet(null)}><X /></button></header>
       {sheet === "person" && <p className="xhs-person-personality"><strong>{person?.name}</strong><br />{person?.personality}</p>}
       {sheet === "menu" && <div className="xhs-menu"><button type="button" onClick={() => { setSheet(null); setTopTab("关注"); navigate("feed"); }}><Users />我的关注<ChevronRight /></button><button type="button" onClick={() => { setSheet(null); navigate("history"); }}><History />浏览记录<ChevronRight /></button><button type="button" onClick={() => { setSheet(null); setProfileTab("收藏"); navigate("profile"); }}><Star />我的收藏<ChevronRight /></button><button type="button" onClick={onExit}><ArrowLeft />返回手机桌面<ChevronRight /></button></div>}
-      {sheet === "share" && <div className="xhs-share-options"><button type="button" onClick={() => void copyNote()}><span><Copy /></span>复制笔记内容</button><button type="button" onClick={() => { if (!note) return; update(previous => ({ ...previous, saved: toggleRedItem(previous.saved, note.id) })); setSheet(null); notify(state.saved.includes(note.id) ? "已取消收藏" : "已收藏"); }}><span><Star /></span>{note && state.saved.includes(note.id) ? "取消收藏" : "收藏笔记"}</button></div>}
+      {sheet === "share" && <div className="xhs-share-options">{onForwardToWechat && <button type="button" onClick={() => setSheet("forward")}><span className="is-wechat"><MessageCircle /></span>转发到微信</button>}<button type="button" onClick={() => void copyNote()}><span><Copy /></span>复制笔记内容</button><button type="button" onClick={() => { if (!note) return; update(previous => ({ ...previous, saved: toggleRedItem(previous.saved, note.id) })); setSheet(null); notify(state.saved.includes(note.id) ? "已取消收藏" : "已收藏"); }}><span><Star /></span>{note && state.saved.includes(note.id) ? "取消收藏" : "收藏笔记"}</button></div>}
+      {sheet === "forward" && note && onForwardToWechat && <div className="xhs-forward-list">{wechatTargets.length ? wechatTargets.map(target => <button type="button" className="xhs-forward-row" key={target.id} onClick={() => { onForwardToWechat(target.id, note); setSheet(null); notify(`已转发给 ${target.name}`); }}><RedAvatar src={target.avatar} name={target.name} /><span><strong>{target.name}</strong>{target.isGroup && <small>群聊</small>}</span><ChevronRight /></button>) : <p className="xhs-forward-empty">先在微信添加好友或创建群聊，即可转发笔记。</p>}</div>}
       {sheet === "comment" && <form className="xhs-comment-form" onSubmit={submitComment}><textarea aria-label="评论内容" placeholder={replyTarget ? `回复 ${replyTarget.author}…` : "友善评论，分享你的想法…"} maxLength={1000} rows={4} value={commentText} onChange={event => setCommentText(event.target.value)} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} /><div><button type="button" aria-label="添加表情" onClick={() => setCommentText(previous => previous.slice(0, 998) + "😊")}><Smile /></button><span>{commentText.length}/1000</span><button className="xhs-red-button" type="submit" disabled={!commentText.trim()}>发送</button></div></form>}
       {sheet === "publish" && <form className="xhs-publish-form" onSubmit={publish}><div className="xhs-photo-picker">{draftImages.map((src, index) => <div key={src + index}><img src={src} alt={`待发布图片${index + 1}`} /><button type="button" aria-label={`移除图片${index + 1}`} onClick={() => setDraftImages(previous => previous.filter((_, imageIndex) => imageIndex !== index))}><X /></button></div>)}{draftImages.length < 9 && <label><ImagePlus /><span>{loadingPhotos ? "读取中…" : "添加图片"}</span><input type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple disabled={loadingPhotos} aria-label="添加笔记图片" onChange={event => { void uploadPhotos(event.target.files); event.target.value = ""; }} /></label>}</div><input aria-label="笔记标题" placeholder="填写标题会有更多赞哦" maxLength={40} required value={draftTitle} onChange={event => setDraftTitle(event.target.value)} /><textarea aria-label="笔记正文" placeholder="分享你的生活，使用 # 添加话题" maxLength={3000} rows={5} value={draftContent} onChange={event => setDraftContent(event.target.value)} /><small>发布到当前会话的手机 · {draftImages.length}/9 张图片</small>{publishError && <p role="alert">{publishError}</p>}<button type="submit" className="xhs-red-button" disabled={!draftTitle.trim() || loadingPhotos}>{loadingPhotos ? "图片处理中…" : "发布笔记"}</button></form>}
     </div></div>}

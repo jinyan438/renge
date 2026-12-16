@@ -818,7 +818,7 @@ type ChatMessage = {
   createdAt: string;
   sender?: ChatSenderIdentity;
   attachments?: ChatAttachment[];
-  source?: "heartbeat" | "roleplay-greeting" | "wechat" | "xiaohongshu" | "notes" | "moments" | "calendar";
+  source?: "heartbeat" | "roleplay-greeting" | "wechat" | "xiaohongshu" | "notes" | "moments" | "browser" | "calendar";
   choiceRequest?: ChatChoiceRequest;
   toolVisualization?: ToolVisualization;
   dialogueRewritePending?: boolean;
@@ -2976,7 +2976,7 @@ function normalizeChatMessage(
     ...(attachments.length > 0 ? { attachments } : {}),
     ...(rawMessage.source === "heartbeat" ||
     rawMessage.source === "roleplay-greeting" ||
-    rawMessage.source === "wechat" || rawMessage.source === "xiaohongshu" || rawMessage.source === "notes" || rawMessage.source === "moments" || rawMessage.source === "calendar"
+    rawMessage.source === "wechat" || rawMessage.source === "xiaohongshu" || rawMessage.source === "notes" || rawMessage.source === "moments" || rawMessage.source === "browser" || rawMessage.source === "calendar"
       ? { source: rawMessage.source }
       : {}),
     ...(role === "assistant" && choiceRequest ? { choiceRequest } : {}),
@@ -40823,7 +40823,7 @@ export function App() {
                       )
                     : null;
                 const messageName =
-                  (pocketIdentity ? `${pocketIdentity.app === "moments" ? "朋友圈" : pocketIdentity.app === "notes" ? "便签" : pocketIdentity.app === "xiaohongshu" ? "小红书" : "微信"} · ${pocketIdentity.groupName ? `${pocketIdentity.groupName} · ` : ""}${message.role === "user" ? pocketIdentity.app ? pocketIdentity.userName : `${pocketIdentity.userName} → ${pocketIdentity.contactName}` : pocketIdentity.contactName}` : "") || tavernMessageName || (message.role === "user"
+                  (pocketIdentity ? `${pocketIdentity.app === "moments" ? "朋友圈" : pocketIdentity.app === "notes" ? "便签" : pocketIdentity.app === "browser" ? "浏览器" : pocketIdentity.app === "xiaohongshu" ? "小红书" : "微信"} · ${pocketIdentity.groupName ? `${pocketIdentity.groupName} · ` : ""}${message.role === "user" ? pocketIdentity.app ? pocketIdentity.userName : `${pocketIdentity.userName} → ${pocketIdentity.contactName}` : pocketIdentity.contactName}` : "") || tavernMessageName || (message.role === "user"
                     ? getChatSenderName(messageSender, personas, userProfile)
                     : chatMode === "roleplay" && activeSessionRoleplayCard
                       ? activeSessionRoleplayCard.name
@@ -41156,11 +41156,13 @@ export function App() {
                     ? "朋友圈"
                     : id?.app === "notes"
                       ? "便签"
-                      : id?.app === "xiaohongshu"
-                        ? "小红书"
-                        : id?.kind === "inner-monologue"
-                          ? "心绪"
-                          : "微信";
+                      : id?.app === "browser"
+                        ? "浏览器"
+                        : id?.app === "xiaohongshu"
+                          ? "小红书"
+                          : id?.kind === "inner-monologue"
+                            ? "心绪"
+                            : "微信";
                   appCounts.set(label, (appCounts.get(label) ?? 0) + 1);
                 }
                 const summaryParts = Array.from(appCounts.entries()).map(([label, count]) => `${label} ${count}`);

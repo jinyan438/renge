@@ -4,6 +4,7 @@ import { normalizePocketEmotionProfile, type PocketEmotionProfile } from "./pock
 import { normalizePocketAttachment, normalizePocketWallet, safePocketImageUrl, type PocketAttachment, type PocketWallet } from "./pocketWechatMedia.ts";
 import { normalizePocketWechatClock, type PocketWechatClock } from "./pocketWechatClock.ts";
 import { normalizePocketNotes, pocketNotesConversation, type PocketNote } from "./pocketNotesState.ts";
+import { normalizePocketBrowserEntries, pocketBrowserConversation, type PocketBrowserEntry } from "./pocketBrowserState.ts";
 import { normalizePocketMoments, pocketMomentsConversation, type PocketMoment, type PocketMomentContext } from "./pocketMomentsState.ts";
 
 export type PocketQuote = { id: string; name: string; text: string };
@@ -39,7 +40,7 @@ export type PocketContact = {
   sourceXiaohongshuActorId?: string;
   messages: PocketMessage[];
   createdAt: string;
-  app?: "xiaohongshu" | "notes" | "moments";
+  app?: "xiaohongshu" | "notes" | "moments" | "browser";
   momentViewerIds?: string[];
   allowedActorIds?: string[];
   contextCharacterCardIds?: string[];
@@ -51,7 +52,7 @@ export type PocketContact = {
 };
 
 export type PocketPhoneOwner = Pick<PocketContact, "id" | "name" | "nickname" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile"> & { userName?: string };
-export type PocketCharacterPhone = { favorites?: PocketFavorite[]; contacts: PocketContact[]; groups: PocketGroup[]; wallet: PocketWallet; notes?: PocketNote[]; userInnerState?: PocketInnerState; userInnerHistory?: PocketInnerEntry[] };
+export type PocketCharacterPhone = { favorites?: PocketFavorite[]; contacts: PocketContact[]; groups: PocketGroup[]; wallet: PocketWallet; notes?: PocketNote[]; browserHistory?: PocketBrowserEntry[]; userInnerState?: PocketInnerState; userInnerHistory?: PocketInnerEntry[] };
 
 export type PocketGroupMember = Pick<PocketContact, "id" | "name" | "nickname" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile">;
 export function pocketDisplayName(person: { name: string; nickname?: string }) { return person.nickname?.trim() || person.name; }
@@ -74,7 +75,7 @@ export function pocketSpeakerName(conversation: PocketConversation, message: Pic
 export function getPocketConversations(state: PocketState): PocketConversation[] {
   return [...state.contacts, ...state.groups, ...(state.moments ? [pocketMomentsConversation(state.moments)] : []), ...Object.entries(state.characterPhones || {}).flatMap(([id, phone]) => {
     const owner = state.contacts.find(contact => contact.id === id);
-    return owner ? [...[...phone.contacts, ...phone.groups].map(contact => ({ ...contact, phoneOwner: owner })), pocketNotesConversation(owner, phone.notes || [])] : [];
+    return owner ? [...[...phone.contacts, ...phone.groups].map(contact => ({ ...contact, phoneOwner: owner })), pocketNotesConversation(owner, phone.notes || []), pocketBrowserConversation(owner, phone.browserHistory || [])] : [];
   })];
 }
 
@@ -85,11 +86,15 @@ export type PocketSettings = {
   providerId: string;
   modelId: string;
   largeText: boolean;
+  proactiveAuto?: boolean;
+  proactiveIntervalMin?: number;
+  proactiveQuietStart?: string;
+  proactiveQuietEnd?: string;
   /** Legacy session value, retained only for migration to global prompt settings. */
   promptOverrides?: PocketPromptOverrides;
 };
 export type PocketContextDeletion = { contactId: string; messageId: string };
-export type PocketState = { version: 1; favorites?: PocketFavorite[]; contacts: PocketContact[]; groups: PocketGroup[]; settings: PocketSettings; wallet: PocketWallet; notes?: PocketNote[]; moments?: PocketMoment[]; momentCovers?: Record<string, string>; deletedContextMessages: PocketContextDeletion[]; characterPhones?: Record<string, PocketCharacterPhone>; wechatClock?: PocketWechatClock };
+export type PocketState = { version: 1; favorites?: PocketFavorite[]; contacts: PocketContact[]; groups: PocketGroup[]; settings: PocketSettings; wallet: PocketWallet; notes?: PocketNote[]; browserHistory?: PocketBrowserEntry[]; moments?: PocketMoment[]; momentCovers?: Record<string, string>; deletedContextMessages: PocketContextDeletion[]; characterPhones?: Record<string, PocketCharacterPhone>; wechatClock?: PocketWechatClock };
 export type PocketGenerationMode = "reply" | "continue" | "proactive";
 export type PocketRequestMessage = Pick<PocketMessage, "role" | "content"> | { role: "system"; content: string };
 
@@ -181,10 +186,18 @@ export function normalizePocketState(value: unknown): PocketState {
   if (record(value.settings)) {
     const settings = value.settings;
     const promptOverrides = normalizePocketPromptOverrides(settings.promptOverrides);
+    const validClock = (raw: unknown) => typeof raw === "string" && /^([01]\d|2[0-3]):([0-5]\d)$/.test(raw) ? raw : undefined;
+    const interval = typeof settings.proactiveIntervalMin === "number" && Number.isFinite(settings.proactiveIntervalMin) && settings.proactiveIntervalMin >= 1 && settings.proactiveIntervalMin <= 240 ? Math.round(settings.proactiveIntervalMin) : undefined;
+    const quietStart = validClock(settings.proactiveQuietStart);
+    const quietEnd = validClock(settings.proactiveQuietEnd);
     state.settings = {
       theme: POCKET_THEMES.some(theme => theme.id === settings.theme) ? settings.theme as PocketTheme : "rose",
       nickname: text(settings.nickname).slice(0, 24),
       providerId: text(settings.providerId), modelId: text(settings.modelId), largeText: settings.largeText === true,
+      ...(settings.proactiveAuto === true ? { proactiveAuto: true } : {}),
+      ...(interval !== undefined ? { proactiveIntervalMin: interval } : {}),
+      ...(quietStart ? { proactiveQuietStart: quietStart } : {}),
+      ...(quietEnd ? { proactiveQuietEnd: quietEnd } : {}),
       ...(Object.keys(promptOverrides).length ? { promptOverrides } : {}),
     };
   }
@@ -240,7 +253,7 @@ export function normalizePocketState(value: unknown): PocketState {
       if (!record(phone) || !state.contacts.some(contact => contact.id === ownerId)) continue;
       const normalized = normalizePocketState({ version: 1, contacts: phone.contacts, groups: phone.groups, wallet: phone.wallet, favorites: phone.favorites });
       const unique = <T extends PocketConversation>(items: T[]) => items.filter(item => { if (usedIds.has(item.id)) return false; usedIds.add(item.id); return true; });
-      state.characterPhones[ownerId] = { contacts: unique(normalized.contacts), groups: unique(normalized.groups), wallet: normalized.wallet, favorites: normalized.favorites, notes: normalizePocketNotes(phone.notes),
+      state.characterPhones[ownerId] = { contacts: unique(normalized.contacts), groups: unique(normalized.groups), wallet: normalized.wallet, favorites: normalized.favorites, notes: normalizePocketNotes(phone.notes), browserHistory: normalizePocketBrowserEntries(phone.browserHistory),
         userInnerState: normalizePocketInnerState(phone.userInnerState), userInnerHistory: normalizePocketInnerHistory(phone.userInnerHistory, safePocketAvatar) };
     }
   }
