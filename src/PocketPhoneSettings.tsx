@@ -47,23 +47,15 @@ export function PocketPhoneSettings({ settings, promptOverrides, nickname, owner
       {owner ? <p className="pocket-settings-owner">{nickname}</p> : <input id="pocket-nickname" className="pocket-input" maxLength={24} placeholder={nickname} value={settings.nickname} onChange={event => onChange({ nickname: event.target.value })} />}
       <button className="pocket-setting-toggle" type="button" role="switch" aria-label="大一点的聊天文字" aria-checked={settings.largeText} onClick={() => onChange({ largeText: !settings.largeText })}><span><strong>大一点的聊天文字</strong></span><i className={settings.largeText ? "is-on" : ""} /></button>
       {!owner && <>
-        <button className="pocket-setting-toggle" type="button" role="switch" aria-label="定时主动来信" aria-checked={!!settings.proactiveAuto} onClick={() => {
-          const next = !settings.proactiveAuto;
-          onChange({ proactiveAuto: next });
-          if (next) {
-            try {
-              (window as Window & { RengeAndroidNative?: { requestNotificationPermission?: () => void } }).RengeAndroidNative?.requestNotificationPermission?.();
-            } catch { /* Ignore when Android notification bridge is unavailable. */ }
-          }
-        }}><span><strong>定时主动来信</strong><small>前后台均可按角色作息和主动度自动联系</small></span><i className={settings.proactiveAuto ? "is-on" : ""} /></button>
+        <button className="pocket-setting-toggle" type="button" role="switch" aria-label="定时主动来信" aria-checked={!!settings.proactiveAuto} onClick={() => onChange({ proactiveAuto: !settings.proactiveAuto })}><span><strong>定时主动来信</strong><small>后台也会按角色作息和主动度来信</small></span><i className={settings.proactiveAuto ? "is-on" : ""} /></button>
         {settings.proactiveAuto && <div className="pocket-settings-proactive-box">
           <div className="pocket-settings-group">
-            <label htmlFor="pocket-proactive-interval">检查间隔</label>
+            <label htmlFor="pocket-proactive-interval">最短来信间隔</label>
             <select id="pocket-proactive-interval" value={String(settings.proactiveIntervalMin ?? 15)} onChange={event => onChange({ proactiveIntervalMin: Number(event.target.value) })}>
-              <option value="5">每 5 分钟</option>
-              <option value="15">每 15 分钟</option>
-              <option value="30">每 30 分钟</option>
-              <option value="60">每 60 分钟</option>
+              <option value="5">5 分钟</option>
+              <option value="15">15 分钟</option>
+              <option value="30">30 分钟</option>
+              <option value="60">60 分钟</option>
             </select>
             <label>免打扰时段（留空则不限制）</label>
             <div className="pocket-proactive-quiet">

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useDesktopWindow } from "./NativeDesktopWindow";
 import { ArrowLeft, BatteryFull, CalendarDays, Check, ChevronRight, Compass, Globe, Heart, Image as ImageIcon, MapPin, MessageCircle, Mic, MoreHorizontal, Plus, Search, Send, Settings, Signal, Sparkles, Square, UserRound, UserRoundPlus, Users, Wallet, Wifi, X } from "lucide-react";
 import type { CharacterCard } from "./characterCardUtils";
 import { PocketFriendPicker, type PocketFriendMode } from "./PocketFriendPicker";
@@ -74,6 +75,7 @@ function ConversationAvatar({ conversation }: { conversation: PocketConversation
 }
 
 export function PocketPhone(props: PocketPhoneProps) {
+  const phoneDocument = useDesktopWindow().document;
   const storageKey = pocketStorageKey(props.sessionId);
   const [promptSettings, setPromptSettings] = useState(() => loadGlobalPocketPrompts(storageKey));
   const promptsRef = useRef(promptSettings.prompts);
@@ -238,20 +240,28 @@ export function PocketPhone(props: PocketPhoneProps) {
   useEffect(() => { setAttachOpen(false); setAttachmentKind(null); setBubble(null); setQuote(null); }, [contactId, app, ownerId]);
   useEffect(() => { if (quote) composerRef.current?.focus(); }, [quote]);
   useLayoutEffect(() => {
+    // Electron renders the phone in the chat portal, separate from the timer's home window.
+    let minimized = false;
     const syncVisibility = () => {
       runtime.activeOwnerId = ownerId || undefined;
-      runtime.visibleChat = app === "wechat" && contactId && !modalOpen && !document.hidden ? `${ownerId}:${contactId}` : undefined;
+      runtime.visibleChat = app === "wechat" && contactId && !modalOpen && !minimized && !phoneDocument.hidden ? `${ownerId}:${contactId}` : undefined;
       const chat = [...stateRef.current.contacts, ...stateRef.current.groups].find(item => item.id === contactId);
       if (runtime.visibleChat && chat && pocketUnreadCount(chat)) updateState(view => readPocketChat(view, contactId));
     };
     syncVisibility();
-    document.addEventListener("visibilitychange", syncVisibility);
+    phoneDocument.addEventListener("visibilitychange", syncVisibility);
+    const unsubscribe = window.rengeDesktop?.onDesktopWindowState?.(state => {
+      if (state.id !== "chat" || state.minimized === undefined) return;
+      minimized = state.minimized;
+      syncVisibility();
+    });
     return () => {
       runtime.activeOwnerId = undefined;
       runtime.visibleChat = undefined;
-      document.removeEventListener("visibilitychange", syncVisibility);
+      phoneDocument.removeEventListener("visibilitychange", syncVisibility);
+      unsubscribe?.();
     };
-  }, [runtime, app, contactId, ownerId, modalOpen]);
+  }, [runtime, app, contactId, ownerId, modalOpen, phoneDocument]);
   useEffect(() => { const timer = setInterval(() => setNow(new Date()), 15000); return () => clearInterval(timer); }, []);
   useEffect(() => subscribePocketRuntime(props.sessionId, () => setRuntimeTick(tick => tick + 1)), [props.sessionId]);
   useEffect(() => subscribePocketStorageUpdates(detail => {

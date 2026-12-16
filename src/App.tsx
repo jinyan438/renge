@@ -1627,7 +1627,8 @@ type RengeAndroidApi = {
 
 type RengeAndroidNativeBridge = {
   notifyConversationCompleted?(content: string): void;
-  notifyPocketMessage?(title: string, content: string, tag?: string): void;
+  notifyPocketMessage?(title: string, content: string, sessionId: string, senderId: string): void;
+  takePocketNotificationSession?(): string | null;
   requestNotificationPermission?(): void;
   openBrowser?(optionsJson: string): string;
   browserCommand?(optionsJson: string): string;
@@ -1821,6 +1822,27 @@ function buildCompletionNotificationContent(content: unknown) {
   return characters.length > MAX_COMPLETION_NOTIFICATION_CONTENT_LENGTH
     ? `${characters.slice(0, MAX_COMPLETION_NOTIFICATION_CONTENT_LENGTH).join("")}…`
     : normalized;
+}
+
+function sendConversationNotification(content: unknown, sessionId: string, pocket?: { title: string; senderId: string }) {
+  const preview = buildCompletionNotificationContent(content);
+  try {
+    void window.rengeDesktop?.notifyConversationCompleted?.({
+      content: preview, sessionId, ...(pocket && { title: pocket.title }),
+    }).catch(error => console.warn("桌面端通知发送失败", error));
+  } catch (error) {
+    console.warn("桌面端通知发送失败", error);
+  }
+  try {
+    const android = window.RengeAndroidNative;
+    if (pocket && android?.notifyPocketMessage) {
+      android.notifyPocketMessage(pocket.title, preview, sessionId, pocket.senderId);
+    } else {
+      android?.notifyConversationCompleted?.(pocket ? `${pocket.title}：${preview}` : preview);
+    }
+  } catch (error) {
+    console.warn("Android 通知发送失败", error);
+  }
 }
 
 function buildCharacterTranslationSystemPrompt(additionalPrompt: string) {
@@ -14980,35 +15002,23 @@ export function App() {
     pocketClockSession.current = activeChatSessionId;
   }, [appDataLoaded, activeChatSessionId, chatMessages, chatStatus.status]);
 
-  const pocketIdleHostRef = useRef({
-    providers,
-    activeProviderId,
-    userProfile,
-    buildPhoneConversation,
-  });
-  pocketIdleHostRef.current = {
-    providers,
-    activeProviderId,
-    userProfile,
-    buildPhoneConversation,
-  };
+  const pocketIdleEnabled = chatSessions.some(session => session.pocketPhone?.settings.proactiveAuto);
+  const pocketIdleHost = { providers, activeProviderId, userProfile, onBuildConversation: buildPhoneConversation };
+  const pocketIdleHostRef = useRef(pocketIdleHost);
+  pocketIdleHostRef.current = pocketIdleHost;
   useEffect(() => {
-    if (!appDataLoaded) return;
+    if (!appDataLoaded || !pocketIdleEnabled) return;
+    let lastSessionId = "";
     const runIdleCheck = () => {
-      const { providers: currentProviders, activeProviderId: currentProviderId, userProfile: currentUserProfile, buildPhoneConversation: buildConversation } = pocketIdleHostRef.current;
-      const orderedIds = Array.from(new Set([
-        activeChatSessionId,
-        ...chatSessionsRef.current.map((session) => session.id),
-      ].filter(Boolean)));
-      for (const sessionId of orderedIds) {
-        if (schedulePocketIdleProactive({
-          sessionId,
-          providers: currentProviders,
-          activeProviderId: currentProviderId,
-          userProfile: currentUserProfile,
-          onBuildConversation: buildConversation,
-        })) {
-          break;
+      // Start with the active session, rotating after each request without resetting the timer on navigation.
+      const sessions = chatSessionsRef.current.filter(session => session.pocketPhone?.settings.proactiveAuto);
+      const previous = sessions.findIndex(session => session.id === lastSessionId);
+      const start = previous >= 0 ? previous + 1 : Math.max(0, sessions.findIndex(session => session.id === activeChatSessionIdRef.current));
+      for (let i = 0; i < sessions.length; i++) {
+        const { id: sessionId } = sessions[(start + i) % sessions.length];
+        if (schedulePocketIdleProactive({ ...pocketIdleHostRef.current, sessionId })) {
+          lastSessionId = sessionId;
+          return;
         }
       }
     };
@@ -15021,22 +15031,20 @@ export function App() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [appDataLoaded, activeChatSessionId]);
+  }, [appDataLoaded, pocketIdleEnabled]);
 
   const syncPhoneContextRef = useRef<PocketContextSync>(syncPhoneContext);
   syncPhoneContextRef.current = syncPhoneContext;
   const userProfileNicknameRef = useRef(userProfile.nickname);
   userProfileNicknameRef.current = userProfile.nickname;
-  const notifyConversationCompletedRef = useRef<(content: unknown, sessionId: string, options?: { title?: string; force?: boolean; tag?: string }) => void>(() => {});
   useEffect(() => {
     registerPocketRuntimeHost({
       syncContext: (...args) => syncPhoneContextRef.current(...args),
       getUserNickname: () => userProfileNicknameRef.current,
-      notifyProactive: ({ sessionId, senderName, preview }) => {
-        notifyConversationCompletedRef.current(preview, sessionId, {
+      notifyProactive: ({ sessionId, senderId, senderName, preview }) => {
+        sendConversationNotification(preview, sessionId, {
           title: senderName ? `${senderName} · 微信新消息` : "微信新消息",
-          force: true,
-          tag: `pocket:${sessionId}:${senderName || "wechat"}`,
+          senderId,
         });
       },
     });
@@ -16241,45 +16249,15 @@ export function App() {
     return controller;
   };
 
-  const notifyConversationCompleted = (
-    content: unknown,
-    sessionId: string,
-    options?: { title?: string; force?: boolean; tag?: string },
-  ) => {
-    if (!options?.force && !llmPushNotificationsEnabledRef.current) return;
-    const notificationContent = buildCompletionNotificationContent(content);
-    try {
-      const notification = window.rengeDesktop?.notifyConversationCompleted?.({
-        content: notificationContent,
-        sessionId,
-        ...(options?.title ? { title: options.title } : {}),
-      });
-      if (notification) {
-        void notification.catch((error) => {
-          console.warn("桌面端会话完成通知发送失败", error);
-        });
-      }
-    } catch (error) {
-      console.warn("桌面端会话完成通知发送失败", error);
-    }
-    try {
-      if (options?.title && window.RengeAndroidNative?.notifyPocketMessage) {
-        window.RengeAndroidNative.notifyPocketMessage(options.title, notificationContent, options.tag || sessionId);
-      } else {
-        window.RengeAndroidNative?.notifyConversationCompleted?.(
-          options?.title ? `${options.title}：${notificationContent}` : notificationContent,
-        );
-      }
-    } catch (error) {
-      console.warn("Android 会话完成通知发送失败", error);
-    }
+  const notifyConversationCompleted = (content: unknown, sessionId: string) => {
+    if (llmPushNotificationsEnabledRef.current) sendConversationNotification(content, sessionId);
   };
-  notifyConversationCompletedRef.current = notifyConversationCompleted;
 
+  const needsNotificationPermission = llmPushNotificationsEnabled || pocketIdleEnabled;
   useEffect(() => {
     if (
       !appDataLoaded ||
-      !llmPushNotificationsEnabled ||
+      !needsNotificationPermission ||
       !window.RengeAndroidNative?.requestNotificationPermission
     ) return;
     try {
@@ -16287,7 +16265,7 @@ export function App() {
     } catch (error) {
       console.warn("Android 通知权限请求失败", error);
     }
-  }, [appDataLoaded, llmPushNotificationsEnabled]);
+  }, [appDataLoaded, needsNotificationPermission]);
 
   const finishChatGeneration = async (
     controller: AbortController,
@@ -34585,10 +34563,21 @@ export function App() {
     void openChatSessionRef.current(sessionId);
     openWindow("chat");
   }, [openWindow]);
-  useEffect(() => window.rengeDesktop?.onConversationNotificationClick?.(({ sessionId }) => {
-    if (!chatSessionsRef.current.some((session) => session.id === sessionId)) return;
-    handleDesktopOpenRecentSession(sessionId);
-  }), [handleDesktopOpenRecentSession]);
+  useEffect(() => {
+    if (!appDataLoaded) return;
+    const openSession = (sessionId?: string | null) => {
+      if (!sessionId || !chatSessionsRef.current.some(session => session.id === sessionId)) return;
+      handleDesktopOpenRecentSession(sessionId);
+    };
+    const unsubscribe = window.rengeDesktop?.onConversationNotificationClick?.(({ sessionId }) => openSession(sessionId));
+    const openPendingPocketSession = () => openSession(window.RengeAndroidNative?.takePocketNotificationSession?.());
+    window.addEventListener("renge:pocket-notification", openPendingPocketSession);
+    openPendingPocketSession();
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener("renge:pocket-notification", openPendingPocketSession);
+    };
+  }, [appDataLoaded, handleDesktopOpenRecentSession]);
 
   // Changes whenever anything shared by every chat item changes; per-message
   // inputs are listed separately in getChatItemRenderDeps.

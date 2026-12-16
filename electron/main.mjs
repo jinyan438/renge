@@ -152,9 +152,7 @@ function showConversationCompletedNotification({ content, sessionId, title } = {
   });
   notification.on("click", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    if (!mainWindow.isVisible()) mainWindow.show();
-    mainWindow.focus();
+    // The renderer validates the session, then restores or opens the chat window.
     mainWindow.webContents.send("notification:open-conversation", { sessionId });
   });
   notification.show();
@@ -509,7 +507,10 @@ if (singleInstanceLockAcquired) {
   // Keep timers and background proactive messaging active when minimized on desktop.
   app.commandLine.appendSwitch("disable-background-timer-throttling");
   app.commandLine.appendSwitch("disable-renderer-backgrounding");
-  app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+  if (process.platform === "win32") {
+    const disabled = app.commandLine.getSwitchValue("disable-features");
+    app.commandLine.appendSwitch("disable-features", [disabled, "CalculateNativeWinOcclusion"].filter(Boolean).join(","));
+  }
   configureElectronRendering();
   configureElectronStorage();
 }

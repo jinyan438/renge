@@ -83,7 +83,7 @@ export function schedulePocketIdleProactive(host: WechatHost, realNow = Date.now
   if (runtime.activeOwnerId) return false;
   if (Array.from(runtime.tasks.keys()).some(key => !key.startsWith("xhs:"))) return false;
   const intervalMs = Math.max(1, state.settings.proactiveIntervalMin ?? 15) * 60_000;
-  if (runtime.lastIdleProactiveAt && realNow - runtime.lastIdleProactiveAt < intervalMs) return false;
+  if (runtime.lastIdleProactiveAt !== undefined && realNow - runtime.lastIdleProactiveAt < intervalMs) return false;
   const now = pocketWechatNow(state.wechatClock!, realNow);
   if (isPocketQuietHours(now, state.settings.proactiveQuietStart, state.settings.proactiveQuietEnd)) return false;
   let best = 0;
@@ -94,8 +94,10 @@ export function schedulePocketIdleProactive(host: WechatHost, realNow = Date.now
     if (priority > best) { best = priority; target = contact; }
   }
   if (!target) return false;
-  runtime.lastIdleProactiveAt = realNow;
-  return startPocketReply(host, target, { storyKey: `idle:${realNow}` });
+  const started = startPocketReply(host, target, { idle: true });
+  // Bound paid retries even if the provider returns an invalid turn.
+  if (started) runtime.lastIdleProactiveAt = realNow;
+  return started;
 }
 
 function waitForBubble(ms: number, signal: AbortSignal) {
@@ -108,10 +110,11 @@ function waitForBubble(ms: number, signal: AbortSignal) {
 }
 
 export function startPocketReply(host: WechatHost, original: PocketConversation, options: {
-  ownerId?: string; storyKey?: string; regenerate?: boolean; prompts?: PocketPromptOverrides;
+  ownerId?: string; storyKey?: string; idle?: boolean; regenerate?: boolean; prompts?: PocketPromptOverrides;
 } = {}) {
   const { sessionId, userProfile, onBuildConversation } = host;
-  const { ownerId = "", storyKey } = options;
+  const { ownerId = "", storyKey, idle } = options;
+  const automatic = idle || storyKey;
   const runtime = getPocketSessionRuntime(sessionId);
   const id = original.id;
   if (runtime.tasks.has(id)) return false;
@@ -127,7 +130,7 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
   const { provider, modelId } = resolvePocketModel(host.providers, host.activeProviderId, root.settings.providerId, root.settings.modelId);
   const setError = (message: string) => setPocketRuntimeError(sessionId, id, message);
   if (!provider?.apiBaseUrl.trim() || !modelId.trim()) {
-    if (!storyKey) setError("先到手机设置选择聊天模型，就可以收到 TA 的回复啦。");
+    if (!automatic) setError("先到手机设置选择聊天模型，就可以收到 TA 的回复啦。");
     return false;
   }
   const owner = root.contacts.find(person => person.id === ownerId);
@@ -138,7 +141,7 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
   const chat = isPocketGroup(base) ? resolvePocketGroup(base, viewOf(root).contacts) : base;
   const group = isPocketGroup(chat);
   const pending = getPocketPendingMessages(chat);
-  const mode = storyKey ? "proactive" : getPocketGenerationMode(chat, pending);
+  const mode = automatic ? "proactive" : getPocketGenerationMode(chat, pending);
   let lastWechatTime: string | undefined;
   for (let i = chat.messages.length - 1; i >= 0; i--) {
     const message = chat.messages[i];
@@ -200,8 +203,12 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
         }
         commitPocketRootState(sessionId, (view, latest) => {
           const now = pocketWechatNow(latest.wechatClock!);
-          if (storyKey && !storyKey.startsWith("idle:") && latest.wechatClock?.storyKey !== storyKey) throw new DOMException("剧情时间已改变", "AbortError");
-          if (storyKey && firstDelivery) {
+          if (storyKey && latest.wechatClock?.storyKey !== storyKey) throw new DOMException("剧情时间已改变", "AbortError");
+          if (automatic && firstDelivery) {
+            if (idle && (!latest.settings.proactiveAuto || runtime.activeOwnerId ||
+              isPocketQuietHours(now, latest.settings.proactiveQuietStart, latest.settings.proactiveQuietEnd))) {
+              throw new DOMException("定时来信已暂停", "AbortError");
+            }
             const current = view.contacts.find(person => person.id === id);
             if (!current || !proactivePriority(current, now) || runtime.drafts[id]?.trim()) {
               throw new DOMException("已错过主动消息时机", "AbortError");
@@ -217,9 +224,11 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
         }, { ownerId, userProfile });
         if (firstDelivery) {
           runtime.regenerationTargets.delete(id);
-          if (storyKey && message && (runtime.visibleChat !== `${ownerId}:${id}` || (typeof document !== "undefined" && document.hidden))) {
+          if (idle && message) runtime.lastIdleProactiveAt = Date.now();
+          if (idle && message?.unread) {
             notifyPocketProactiveMessage({
               sessionId,
+              senderId: speaker.id,
               senderName: pocketDisplayName(speaker),
               preview: pocketMessagePreview(message),
             });

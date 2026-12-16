@@ -8,7 +8,7 @@ import { buildSharedPocketConversation, filterPocketConversationHistory, syncPoc
 import { applyPocketContextChanges } from "../src/pocketPhoneSync.ts";
 import { isPocketQuietHours, schedulePocketIdleProactive } from "../src/pocketWechatDelivery.ts";
 import { clearPocketPhoneRuntimeSession, getPocketSessionRuntime, registerPocketRuntimeHost } from "../src/pocketPhoneRuntime.ts";
-import { clearPocketSessionStorage, writePocketSessionState } from "../src/pocketPhoneStorage.ts";
+import { clearPocketSessionStorage, readPocketSessionState, writePocketSessionState } from "../src/pocketPhoneStorage.ts";
 import { fixtureWechatTurn } from "./pocketPhoneInnerFixture.mjs";
 
 const user = { nickname: "小月", bio: "爱画画", avatarImage: "" };
@@ -164,6 +164,8 @@ test("idle proactive messaging runs in background, skips while viewing another o
   });
 
   const nowMs = new Date(2026, 4, 1, 14, 0, 0).getTime();
+  let realNow = nowMs;
+  t.mock.method(Date, "now", () => realNow);
   const earlierIso = new Date(2026, 4, 1, 10, 0, 0).toISOString();
   const alice = {
     ...makePocketContact({ name: "奶糖", avatar: "/touxiang/1.png", personality: "热情黏人", greeting: "", sourceLabel: "自定义" }),
@@ -172,7 +174,7 @@ test("idle proactive messaging runs in background, skips while viewing another o
   };
   const phoneState = {
     ...emptyPocketState(),
-    contacts: [alice],
+    contacts: [alice, { ...alice, id: "second" }],
     settings: { theme: "rose", nickname: "小月", providerId: "p1", modelId: "m1", largeText: false, proactiveAuto: true, proactiveIntervalMin: 15 },
     wechatClock: { initialTime: new Date(nowMs).toISOString(), initialRealTime: nowMs },
   };
@@ -190,19 +192,38 @@ test("idle proactive messaging runs in background, skips while viewing another o
   getPocketSessionRuntime(sessionId).activeOwnerId = alice.id;
   assert.equal(schedulePocketIdleProactive(host, nowMs), false);
 
-  // Leaving character phone allows background proactive delivery even when document.hidden === true.
+  // A missing provider must not consume the cooldown.
   getPocketSessionRuntime(sessionId).activeOwnerId = undefined;
+  assert.equal(schedulePocketIdleProactive({ ...host, providers: [] }, nowMs), false);
   assert.equal(schedulePocketIdleProactive(host, nowMs), true);
-
-  // Wait for async delivery task to finish.
-  for (let i = 0; i < 40 && getPocketSessionRuntime(sessionId).tasks.size > 0; i++) {
-    await new Promise(resolve => setTimeout(resolve, 15));
-  }
+  assert.equal(schedulePocketIdleProactive(host, nowMs), false);
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  realNow += 10_000;
+  await flush();
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].sessionId, sessionId);
+  assert.equal(notifications[0].senderId, alice.id);
   assert.equal(notifications[0].senderName, "奶糖");
   assert.match(notifications[0].preview, /在忙吗/);
+  assert.equal(readPocketSessionState(sessionId).contacts[0].messages[0].unread, true);
 
-  // Within the 15-minute cooldown, idle proactive does not fire again.
-  assert.equal(schedulePocketIdleProactive(host, nowMs + 5 * 60_000), false);
+  // A different eligible sender still waits for the full interval after delivery.
+  realNow += 15 * 60_000 - 1;
+  assert.equal(schedulePocketIdleProactive(host), false);
+  realNow++;
+  assert.equal(schedulePocketIdleProactive(host), true);
+  await flush();
+  assert.equal(notifications[1].senderId, "second");
+
+  // Changing settings during generation must suppress the pending idle delivery.
+  for (const change of [{ proactiveAuto: false }, { proactiveQuietStart: "14:00", proactiveQuietEnd: "17:00" }]) {
+    realNow += 15 * 60_000;
+    writePocketSessionState(sessionId, phoneState);
+    assert.equal(schedulePocketIdleProactive(host), true);
+    writePocketSessionState(sessionId, { ...phoneState, settings: { ...phoneState.settings, ...change } });
+    await flush();
+    assert.equal(readPocketSessionState(sessionId).contacts[0].messages.length, 0);
+    assert.equal(notifications.length, 2);
+    assert.equal(schedulePocketIdleProactive(host), false);
+  }
 });

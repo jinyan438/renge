@@ -130,7 +130,14 @@ test("Android completion notifications are gated by background state and permiss
     readFile(new URL("../renge_android/app/src/main/res/values/strings.xml", import.meta.url), "utf8"),
   ]);
   assert.match(bridgeSource, /@JavascriptInterface\s+public void notifyConversationCompleted\(String content\)/);
-  assert.match(activitySource, /void notifyConversationCompleted\(String content\)\s*\{\s*if \(!activityPaused/);
+  assert.match(activitySource, /void notifyConversationCompleted\(String content\)\s*\{\s*showMessageNotification\(/);
+  assert.match(activitySource, /private void showMessageNotification\([^)]+\)\s*\{\s*if \(!activityPaused/);
+  assert.match(bridgeSource, /@JavascriptInterface\s+public void notifyPocketMessage\(String title, String content, String sessionId, String senderId\)/);
+  assert.match(activitySource, /appendPath\(sessionId\)\.appendPath\(senderId\)[\s\S]*showMessageNotification\(/);
+  assert.match(activitySource, /pocket \? POCKET_CHANNEL_ID : COMPLETION_CHANNEL_ID/);
+  assert.match(activitySource, /manager\.notify\(pocket \? target\.toString\(\) : null, notificationId/);
+  assert.match(activitySource, /setAction\(OPEN_POCKET\)\.setData\(target\)/);
+  assert.match(activitySource, /pendingPocketSession\.getAndSet\(null\)/);
   assert.match(activitySource, /checkSelfPermission\(Manifest\.permission\.POST_NOTIFICATIONS\)/);
   assert.match(activitySource, /COMPLETION_CHANNEL_ID[\s\S]*NotificationManager\.IMPORTANCE_DEFAULT/);
   assert.match(activitySource, /setAutoCancel\(true\)/);

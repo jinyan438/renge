@@ -41,6 +41,7 @@ import android.webkit.WebViewClient;
 
 import java.net.URLDecoder;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.json.JSONObject;
 
@@ -50,6 +51,9 @@ public class MainActivity extends Activity {
     private static final int NOTIFICATION_PERMISSION_REQUEST = 1203;
     private static final int COMPLETION_NOTIFICATION_ID = 5192;
     private static final String COMPLETION_CHANNEL_ID = "conversation_completed";
+    private static final int POCKET_NOTIFICATION_ID = 5193;
+    private static final String POCKET_CHANNEL_ID = "pocket_messages";
+    private static final String OPEN_POCKET = "com.renge.agentlab.OPEN_POCKET";
     private static final long BACKGROUND_WEBVIEW_PULSE_INTERVAL_MS = 250L;
     private static final String HTML_PREVIEW_HOST = "html-preview.renge.invalid";
     private static final String BROWSER_INTENT_SCHEME = "renge-browser";
@@ -69,6 +73,7 @@ public class MainActivity extends Activity {
     private boolean backgroundRuntimeServiceBindingActive;
     private boolean appPageLoaded;
     private boolean activityPaused;
+    private final AtomicReference<String> pendingPocketSession = new AtomicReference<>();
     private final Handler backgroundWebViewHandler = new Handler(Looper.getMainLooper());
     private final Runnable backgroundWebViewPulse = new Runnable() {
         @Override
@@ -110,6 +115,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState == null) rememberPocketNotification(getIntent());
 
         rootLayout = new FrameLayout(this);
         rootLayout.setLayoutParams(new ViewGroup.LayoutParams(
@@ -309,82 +315,70 @@ public class MainActivity extends Activity {
         }
     }
 
-    void notifyConversationCompleted(String content) {
-        if (!activityPaused || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED)) return;
-
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager == null) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    COMPLETION_CHANNEL_ID,
-                    getString(R.string.conversation_completed_channel),
-                    NotificationManager.IMPORTANCE_DEFAULT
-            );
-            manager.createNotificationChannel(channel);
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (rememberPocketNotification(intent) && webView != null) {
+            webView.evaluateJavascript("window.dispatchEvent(new Event('renge:pocket-notification'))", null);
         }
-        Intent openAppIntent = new Intent(this, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent contentIntent = PendingIntent.getActivity(
-                this,
-                1,
-                openAppIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
-        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, COMPLETION_CHANNEL_ID)
-                : new Notification.Builder(this).setPriority(Notification.PRIORITY_DEFAULT);
-        String notificationContent = content == null || content.trim().isEmpty()
-                ? getString(R.string.conversation_completed_message)
-                : content;
-        manager.notify(COMPLETION_NOTIFICATION_ID, builder
-                .setSmallIcon(R.drawable.ic_stat_renge)
-                .setContentTitle(getString(R.string.conversation_completed_title))
-                .setContentText(notificationContent)
-                .setContentIntent(contentIntent)
-                .setCategory(Notification.CATEGORY_MESSAGE)
-                .setAutoCancel(true)
-                .build());
     }
 
-    void notifyPocketMessage(String title, String content, String tag) {
+    private boolean rememberPocketNotification(Intent intent) {
+        if (intent == null || !OPEN_POCKET.equals(intent.getAction())) return false;
+        Uri target = intent.getData();
+        if (target == null || !"renge".equals(target.getScheme()) || !"pocket".equals(target.getHost())
+                || target.getPathSegments().size() != 2) return false;
+        pendingPocketSession.set(target.getPathSegments().get(0));
+        return true;
+    }
+
+    String takePocketNotificationSession() {
+        return pendingPocketSession.getAndSet(null);
+    }
+
+    void notifyConversationCompleted(String content) {
+        showMessageNotification(getString(R.string.conversation_completed_title), content, null);
+    }
+
+    void notifyPocketMessage(String title, String content, String sessionId, String senderId) {
+        if (sessionId == null || sessionId.isEmpty() || senderId == null || senderId.isEmpty()) return;
+        Uri target = new Uri.Builder().scheme("renge").authority("pocket")
+                .appendPath(sessionId).appendPath(senderId).build();
+        showMessageNotification(title == null || title.trim().isEmpty()
+                ? getString(R.string.pocket_messages_channel) : title.trim(), content, target);
+    }
+
+    private void showMessageNotification(String title, String content, Uri target) {
         if (!activityPaused || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED)) return;
 
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager == null) return;
+        boolean pocket = target != null;
+        int notificationId = pocket ? POCKET_NOTIFICATION_ID : COMPLETION_NOTIFICATION_ID;
+        String channelId = pocket ? POCKET_CHANNEL_ID : COMPLETION_CHANNEL_ID;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    COMPLETION_CHANNEL_ID,
-                    getString(R.string.conversation_completed_channel),
-                    NotificationManager.IMPORTANCE_DEFAULT
-            );
-            manager.createNotificationChannel(channel);
+            manager.createNotificationChannel(new NotificationChannel(channelId,
+                    getString(pocket ? R.string.pocket_messages_channel : R.string.conversation_completed_channel),
+                    NotificationManager.IMPORTANCE_DEFAULT));
         }
-        String safeTag = tag == null || tag.trim().isEmpty() ? "pocket" : tag.trim();
-        int notificationId = 5200 + Math.floorMod(safeTag.hashCode(), 1000);
         Intent openAppIntent = new Intent(this, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (pocket) openAppIntent.setAction(OPEN_POCKET).setData(target);
         PendingIntent contentIntent = PendingIntent.getActivity(
-                this,
-                notificationId,
-                openAppIntent,
+                this, notificationId, openAppIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, COMPLETION_CHANNEL_ID)
+                ? new Notification.Builder(this, channelId)
                 : new Notification.Builder(this).setPriority(Notification.PRIORITY_DEFAULT);
-        String notificationTitle = title == null || title.trim().isEmpty()
-                ? getString(R.string.conversation_completed_title)
-                : title.trim();
         String notificationContent = content == null || content.trim().isEmpty()
-                ? getString(R.string.conversation_completed_message)
-                : content.trim();
-        manager.notify(notificationId, builder
+                ? getString(R.string.conversation_completed_message) : content.trim();
+        // Android keys notifications by (tag, id). The same URI also identifies the tap intent.
+        manager.notify(pocket ? target.toString() : null, notificationId, builder
                 .setSmallIcon(R.drawable.ic_stat_renge)
-                .setContentTitle(notificationTitle)
+                .setContentTitle(title)
                 .setContentText(notificationContent)
                 .setContentIntent(contentIntent)
                 .setCategory(Notification.CATEGORY_MESSAGE)

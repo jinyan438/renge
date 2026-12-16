@@ -298,8 +298,9 @@ try {
   await phone.getByLabel("聊天模型").selectOption("phone-other");
   await phone.getByText("手机主题", { exact: true }).click();
   await phone.getByRole("button", { name: "薄荷布丁", exact: true }).click();
-  await phone.getByRole("switch").click();
-  assert.equal(await phone.getByRole("switch").getAttribute("aria-checked"), "true");
+  const largeText = phone.getByRole("switch", { name: "大一点的聊天文字" });
+  await largeText.click();
+  assert.equal(await largeText.getAttribute("aria-checked"), "true");
   await phone.locator(".pocket-settings").evaluate(node => { node.scrollTop = 0; });
   await phone.screenshot({ path: ".runtime/pocket-settings.png", animations: "disabled" });
   await phone.getByRole("button", { name: "回到手机桌面", exact: true }).click();

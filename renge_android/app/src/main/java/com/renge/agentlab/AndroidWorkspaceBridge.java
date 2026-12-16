@@ -157,8 +157,13 @@ public class AndroidWorkspaceBridge {
     }
 
     @JavascriptInterface
-    public void notifyPocketMessage(String title, String content, String tag) {
-        activity.runOnUiThread(() -> ((MainActivity) activity).notifyPocketMessage(title, content, tag));
+    public void notifyPocketMessage(String title, String content, String sessionId, String senderId) {
+        activity.runOnUiThread(() -> ((MainActivity) activity).notifyPocketMessage(title, content, sessionId, senderId));
+    }
+
+    @JavascriptInterface
+    public String takePocketNotificationSession() {
+        return ((MainActivity) activity).takePocketNotificationSession();
     }
 
     @JavascriptInterface

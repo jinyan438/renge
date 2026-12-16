@@ -58,6 +58,7 @@ export type PocketRuntimeTaskContext = {
 
 export type PocketProactiveNotification = {
   sessionId: string;
+  senderId: string;
   senderName: string;
   preview: string;
 };

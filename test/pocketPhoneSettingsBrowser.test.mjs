@@ -70,7 +70,17 @@ try {
   assert.equal(await phone.getByLabel("模型渠道", { exact: true }).isVisible(), false);
   await phone.getByText("API（全局共用）", { exact: true }).click();
   await phone.getByLabel("模型渠道", { exact: true }).selectOption("fixture"); await phone.getByLabel("聊天模型", { exact: true }).selectOption("other");
-  await phone.getByText("手机主题", { exact: true }).click(); await phone.getByRole("button", { name: "薄荷布丁", exact: true }).click(); await phone.getByRole("switch").click();
+  await phone.getByText("手机主题", { exact: true }).click(); await phone.getByRole("button", { name: "薄荷布丁", exact: true }).click(); await phone.getByRole("switch", { name: "大一点的聊天文字" }).click();
+  const auto = phone.getByRole("switch", { name: "定时主动来信" });
+  await auto.click();
+  const interval = phone.getByLabel("最短来信间隔");
+  assert.equal(await interval.inputValue(), "15");
+  await interval.selectOption("30");
+  assert.equal((await read()).settings.proactiveIntervalMin, 30);
+  assert.equal((await read()).settings.proactiveAuto, true);
+  await auto.click();
+  assert.equal(await interval.count(), 0);
+  assert.ok(!(await read()).settings.proactiveAuto);
   await phone.getByLabel("我的昵称", { exact: true }).fill("月月");
   await phone.getByText("手机主题", { exact: true }).click(); await phone.getByText("API（全局共用）", { exact: true }).click();
   await phone.locator(".pocket-settings").evaluate(node => { node.scrollTop = 0; }); await phone.screenshot({ path: ".runtime/pocket-settings-folded.png", animations: "disabled" });
