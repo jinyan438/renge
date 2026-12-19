@@ -21,6 +21,8 @@ temp/
 *.keystore
 
 # Build caches and generated artifacts
+__pycache__/
+*.pyc
 *.tsbuildinfo
 vite.config.js
 vite.config.d.ts

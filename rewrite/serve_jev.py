@@ -10,6 +10,7 @@ in the background.
 import argparse
 import importlib
 import json
+import math
 import os
 import sys
 import threading
@@ -36,6 +37,8 @@ STATE = {
     "predictor": None,
     "status": "loading",  # downloading | loading | ready | error
     "error": "",
+    "last_score_error": "",
+    "precision": "",
     "lock": threading.Lock(),
     "max_chars": 300,
     "threshold": 0.08,
@@ -45,6 +48,41 @@ STATE = {
     "started": 0.0,
 }
 READY_EVENT = threading.Event()
+_LAST_LOG_TIME = 0.0
+
+
+def _log_score_error(exc: Exception) -> None:
+    global _LAST_LOG_TIME
+    msg = str(exc)
+    STATE["last_score_error"] = msg
+    now = time.time()
+    if now - _LAST_LOG_TIME >= 5.0:
+        _LAST_LOG_TIME = now
+        print(f"[jev] score error: {msg}", file=sys.stderr, flush=True)
+
+
+def _convert_scaled_mm_to_bf16(infer_module, model) -> int:
+    scaled_cls = getattr(infer_module, "ScaledMMLinear", None)
+    if scaled_cls is None:
+        return 0
+    import torch
+    import torch.nn.functional as F
+
+    replaced = 0
+    for mod in model.modules():
+        if isinstance(mod, scaled_cls):
+            w_bf16 = (mod.w_fp8.to(torch.float32) * mod.w_scale).to(mod.out_dtype).contiguous()
+            del mod._buffers["w_fp8"]
+            mod.register_buffer("w_bf16", w_bf16)
+
+            def _fwd(self, x):
+                return F.linear(x.to(self.out_dtype), self.w_bf16)
+
+            mod.forward = _fwd.__get__(mod, scaled_cls)
+            replaced += 1
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return replaced
 
 
 def _missing_files(model_dir: Path):
@@ -91,9 +129,42 @@ def _load_worker(model_dir: Path, device: str, repo_id: str, auto_download: bool
             sys.path.insert(0, model_dir_str)
         infer = importlib.import_module("infer")
         predictor = infer.Predictor(model_dir=model_dir_str, device=device)
+
+        warmup_text = "她推开门，走进了房间。"
+        precision = "fp8"
+        try:
+            probe = predictor.scan(warmup_text)
+        except RuntimeError as exc:
+            err_lower = str(exc).lower()
+            if (
+                "cublas_status_not_supported" in err_lower
+                or "_scaled_mm" in err_lower
+                or "fp8" in err_lower
+                or "float8" in err_lower
+            ):
+                replaced = _convert_scaled_mm_to_bf16(infer, predictor.model)
+                if replaced <= 0:
+                    raise
+                precision = "bf16"
+                print(
+                    f"[jev] native FP8 unavailable, converted {replaced} layers to BF16",
+                    flush=True,
+                )
+                probe = predictor.scan(warmup_text)
+            else:
+                raise
+
+        probe_val = float(probe.get("p_bad", math.nan))
+        if not math.isfinite(probe_val):
+            raise RuntimeError(f"Warmup scan returned non-finite p_bad: {probe_val!r}")
+
         STATE["predictor"] = predictor
+        STATE["precision"] = precision
         STATE["status"] = "ready"
-        print(f"[jev] ready on {device} ({model_dir.name})", flush=True)
+        print(
+            f"[jev] ready on {device} ({model_dir.name}, precision={precision}, warmup_p_bad={probe_val:.4f})",
+            flush=True,
+        )
     except Exception as exc:  # noqa: BLE001
         STATE["status"] = "error"
         STATE["error"] = str(exc)
@@ -102,20 +173,36 @@ def _load_worker(model_dir: Path, device: str, repo_id: str, auto_download: bool
         READY_EVENT.set()
 
 
-def _score_unit(text: str):
+def _score_chunk(text: str):
     predictor = STATE["predictor"]
+    try:
+        val = float(predictor.scan(text)["p_bad"])
+        return val if math.isfinite(val) else None
+    except ValueError as exc:
+        if "token limit" in str(exc).lower() and len(text) > 80:
+            half = max(64, len(text) // 2)
+            vals = []
+            for i in range(0, len(text), half):
+                sub = _score_chunk(text[i:i + half])
+                if sub is not None:
+                    vals.append(sub)
+            return max(vals) if vals else None
+        _log_score_error(exc)
+        return None
+    except Exception as exc:  # noqa: BLE001
+        _log_score_error(exc)
+        return None
+
+
+def _score_unit(text: str):
     max_chars = STATE["max_chars"]
     if len(text) <= max_chars:
-        try:
-            return float(predictor.scan(text)["p_bad"])
-        except Exception:  # noqa: BLE001
-            return None
+        return _score_chunk(text)
     values = []
     for i in range(0, len(text), max_chars):
-        try:
-            values.append(float(predictor.scan(text[i:i + max_chars])["p_bad"]))
-        except Exception:  # noqa: BLE001
-            continue
+        val = _score_chunk(text[i:i + max_chars])
+        if val is not None:
+            values.append(val)
     return max(values) if values else None
 
 
@@ -145,6 +232,8 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": STATE["status"] == "ready" and STATE["predictor"] is not None,
                 "status": STATE["status"],
                 "error": STATE["error"],
+                "last_score_error": STATE["last_score_error"],
+                "precision": STATE["precision"],
                 "model_id": Path(STATE["model_dir"]).name,
                 "device": STATE["device"],
                 "uptime_s": round(time.time() - STATE["started"], 1),
@@ -175,8 +264,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": "units 不能为空（本服务只打分，不负责切句）"})
             return
         items = []
+        scored_count = 0
         t0 = time.time()
         with STATE["lock"]:
+            STATE["last_score_error"] = ""
             for i, unit in enumerate(units):
                 text = str(unit)
                 p_bad = _score_unit(text)
@@ -190,6 +281,7 @@ class Handler(BaseHTTPRequestHandler):
                         "heat": None,
                     })
                     continue
+                scored_count += 1
                 p = round(min(1.0, max(0.0, p_bad)), 4)
                 items.append({
                     "i": i,
@@ -199,6 +291,9 @@ class Handler(BaseHTTPRequestHandler):
                     "pick": "需要修改" if p >= STATE["threshold"] else "可以保留",
                     "heat": p,
                 })
+        if units and scored_count == 0 and STATE["last_score_error"]:
+            self._send(500, {"error": STATE["last_score_error"]})
+            return
         self._send(200, {
             "model_id": Path(STATE["model_dir"]).name,
             "sentences": items,
