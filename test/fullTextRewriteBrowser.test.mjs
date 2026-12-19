@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright";
+import { startRengeServer } from "../server.mjs";
+
+function startMockRewriteServer() {
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "精简冗词，保留原意。" } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "雨声敲在窗台上，她合上书本望向楼下寂静的街灯，思绪逐渐清晰下来，决定明天一早就动身前往车站。" } }] })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({
+        url: `http://127.0.0.1:${addr.port}/v1`,
+        close: () => new Promise((done) => server.close(done)),
+      });
+    });
+  });
+}
+
+const tempDir = await mkdtemp(join(tmpdir(), "renge-rewrite-browser-"));
+const mockRewrite = await startMockRewriteServer();
+const server = await startRengeServer({ host: "127.0.0.1", port: 0, dataDir: tempDir });
+let browser;
+const pageErrors = [];
+
+try {
+  const now = new Date().toISOString();
+  const originalProse =
+    "她站在窗前，看着外面淅淅沥沥的雨点，心中涌起一阵难以言喻的复杂情绪，仿佛有什么无形的力量在牵引着她的思绪缓缓飘远，连窗台上的钟表声都显得格外遥远。";
+  const statusBlock = "<StatusBlock>\n时间：22:00\n地点：卧室\n</StatusBlock>";
+  const seed = {
+    version: 1,
+    chatMode: "roleplay",
+    activeProviderId: "rewrite-prov",
+    providers: [
+      {
+        id: "rewrite-prov",
+        name: "改文测试渠道",
+        apiType: "chat-completions",
+        apiBaseUrl: mockRewrite.url,
+        apiKey: "",
+        modelId: "rewrite4-flash",
+        models: ["rewrite4-flash", "rewrite3-shorter"],
+        updatedAt: now,
+      },
+    ],
+    fullTextRewriteSettings: {
+      enabled: false,
+      providerId: "",
+      modelId: "",
+      preset: "medium",
+      useJev: false,
+      protectionEnabled: true,
+      customInstruction: "",
+    },
+    chatSessions: [
+      {
+        id: "rewrite-session",
+        title: "全文重写测试会话",
+        mode: "roleplay",
+        workspaceKey: "default",
+        workspaceName: "默认工作区",
+        messages: [
+          {
+            id: "u1",
+            role: "user",
+            content: "继续写下去。",
+            createdAt: now,
+          },
+          {
+            id: "a1",
+            role: "assistant",
+            content: `${originalProse}\n${statusBlock}`,
+            createdAt: now,
+          },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+  };
+
+  const putRes = await fetch(`${server.url}/api/app-data`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ data: seed }),
+  });
+  assert.equal(putRes.ok, true);
+
+  browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  await page.goto(server.url);
+
+  // Open Settings -> LLM tab and configure 全文重写
+  await page.getByRole("button", { name: "打开系统设置", exact: true }).click();
+  await page.getByRole("button", { name: "LLM", exact: true }).click();
+
+  const rewriteCard = page.locator(".full-text-rewrite-card");
+  await rewriteCard.waitFor({ state: "visible" });
+  await rewriteCard.getByLabel("改文模型供应商").selectOption("rewrite-prov");
+  await rewriteCard.getByLabel("改文模型", { exact: true }).selectOption("rewrite4-flash");
+  await rewriteCard.getByRole("tab", { name: "高温" }).click();
+
+  // Verify enabled checkbox auto-turned on
+  assert.equal(await rewriteCard.getByLabel("全文重写", { exact: true }).isChecked(), true);
+
+  // Close settings window
+  await page.getByRole("button", { name: "关闭设置窗口", exact: true }).click();
+
+  // Open chat window, right-click assistant bubble, trigger 全文重写
+  await page.getByRole("button", { name: "打开Agent Chat", exact: true }).click();
+  const assistantBubble = page.locator(".chat-message.assistant .chat-bubble").first();
+  await assistantBubble.waitFor({ state: "visible" });
+  await assistantBubble.click({ button: "right" });
+
+  const menuButton = page.locator(".chat-message-menu").getByRole("button", { name: "全文重写", exact: true });
+  await menuButton.waitFor({ state: "visible" });
+  await menuButton.click();
+
+  // Wait for rewritten prose to replace the original
+  await page.waitForFunction(() => {
+    const bubble = document.querySelector(".chat-message.assistant .chat-bubble .mes_text");
+    return Boolean(bubble && bubble.textContent && bubble.textContent.includes("雨声敲在窗台上"));
+  });
+
+  // Verify persisted session message contains rewritten prose AND preserved <StatusBlock>
+  await page.waitForTimeout(1000);
+  const appDataRes = await fetch(`${server.url}/api/app-data`);
+  const appDataPayload = await appDataRes.json();
+  const savedSession = appDataPayload.data.chatSessions.find((s) => s.id === "rewrite-session");
+  const savedAssistant = savedSession.messages.find((m) => m.id === "a1");
+  assert.ok(savedAssistant.content.includes("雨声敲在窗台上"));
+  assert.ok(!savedAssistant.content.includes("难以言喻的复杂情绪"));
+  assert.ok(savedAssistant.content.includes(statusBlock));
+  assert.equal(appDataPayload.data.fullTextRewriteSettings.enabled, true);
+  assert.equal(appDataPayload.data.fullTextRewriteSettings.providerId, "rewrite-prov");
+  assert.equal(appDataPayload.data.fullTextRewriteSettings.modelId, "rewrite4-flash");
+  assert.equal(appDataPayload.data.fullTextRewriteSettings.preset, "high");
+
+  assert.deepEqual(pageErrors, []);
+  console.log("fullTextRewriteBrowser.test.mjs passed");
+} finally {
+  if (browser) await browser.close();
+  await new Promise((done) => server.server.close(done));
+  await mockRewrite.close();
+  await rm(tempDir, { recursive: true, force: true });
+}

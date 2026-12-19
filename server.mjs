@@ -32,6 +32,8 @@ import {
   discoverPiMcpTools,
 } from "./pi/pi-mcp-adapter-bridge.mjs";
 import { createComputerUseManager } from "./electron/computer-use.mjs";
+import { createJevManager } from "./rewrite/jevManager.mjs";
+import { runFullTextRewrite } from "./rewrite/pipeline.mjs";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const distDir = resolve(__dirname, "dist");
@@ -2747,8 +2749,32 @@ async function proxyStream({ url, apiKey, body, response, headers = {} }) {
   }
 }
 
-async function handleApi(request, response, pathname, dataFilePath, piHost, temporaryFilesRoot) {
+const activeJevManagers = new Set();
+let jevExitCleanupRegistered = false;
+function registerJevExitCleanup() {
+  if (jevExitCleanupRegistered) return;
+  jevExitCleanupRegistered = true;
+  const cleanup = () => {
+    for (const manager of activeJevManagers) {
+      void manager.dispose().catch(() => undefined);
+    }
+  };
+  process.once("SIGINT", () => {
+    cleanup();
+    process.exit(130);
+  });
+  process.once("SIGTERM", () => {
+    cleanup();
+    process.exit(143);
+  });
+}
+
+async function handleApi(request, response, pathname, dataFilePath, piHost, temporaryFilesRoot, jevManager) {
   try {
+    if (pathname === "/api/rewrite/jev/status" && request.method === "GET") {
+      sendJson(response, 200, await jevManager.getStatus());
+      return;
+    }
     if (pathname === "/api/computer-use/events" && request.method === "GET") {
       if (!isComputerUseRequestAllowed(request)) {
         sendJson(response, 403, { error: "电脑操控接口仅允许本机回环地址调用" });
@@ -3414,7 +3440,101 @@ async function handleApi(request, response, pathname, dataFilePath, piHost, temp
       return;
     }
 
+    if (pathname === "/api/rewrite/jev/start") {
+      try {
+        await jevManager.start({ waitReady: false });
+      } catch (err) {
+        sendJson(response, 500, {
+          ...(await jevManager.getStatus()),
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      sendJson(response, 200, await jevManager.getStatus());
+      return;
+    }
+
+    if (pathname === "/api/rewrite/jev/stop") {
+      sendJson(response, 200, await jevManager.stop());
+      return;
+    }
+
     const { apiBaseUrl, apiKey, apiType } = getProviderTarget(body);
+
+    if (pathname === "/api/rewrite/stream") {
+      const text = typeof body.text === "string" ? body.text : "";
+      const modelId = typeof body.modelId === "string" ? body.modelId.trim() : "";
+      if (!text.trim()) {
+        sendJson(response, 400, { error: "缺少待改写正文" });
+        return;
+      }
+      if (!apiBaseUrl) {
+        sendJson(response, 400, { error: "缺少供应商 API 地址" });
+        return;
+      }
+      if (!modelId) {
+        sendJson(response, 400, { error: "缺少改文模型 ID" });
+        return;
+      }
+      const preset = typeof body.preset === "string" ? body.preset : "medium";
+      const customInstruction = typeof body.customInstruction === "string" ? body.customInstruction : "";
+      const useJev = body.useJev !== false;
+      const protectionEnabled = body.protectionEnabled !== false;
+
+      response.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      });
+      response.flushHeaders?.();
+
+      const controller = new AbortController();
+      const onClose = () => {
+        if (!response.writableEnded) controller.abort();
+      };
+      request.once("close", onClose);
+      const keepalive = setInterval(() => {
+        if (!response.destroyed && !response.writableEnded) {
+          response.write(": keepalive\n\n");
+        }
+      }, 15_000);
+      keepalive.unref?.();
+
+      const writeEvent = (evt) => {
+        if (!response.destroyed && !response.writableEnded) {
+          response.write(`data: ${JSON.stringify(evt)}\n\n`);
+        }
+      };
+
+      try {
+        await runFullTextRewrite({
+          text,
+          provider: { apiBaseUrl, apiKey, apiType },
+          modelId,
+          preset,
+          customInstruction,
+          useJev,
+          protectionEnabled,
+          jevManager: useJev ? jevManager : null,
+          signal: controller.signal,
+          onEvent: writeEvent,
+        });
+      } catch (err) {
+        if (err?.name !== "AbortError" && !controller.signal.aborted) {
+          writeEvent({
+            type: "error",
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        clearInterval(keepalive);
+        request.off("close", onClose);
+        if (!response.destroyed && !response.writableEnded) {
+          response.end();
+        }
+      }
+      return;
+    }
 
     if (pathname === "/api/providers/models") {
       const upstream = await listProviderModels({
@@ -3952,6 +4072,9 @@ export function startRengeServer(options = {}) {
   const piAgentDir = resolve(options.piAgentDir ?? join(dataDir, ".pi", "agent"));
   const createPiHost = options.isolatePiHost ? createRengePiWorkerHost : createRengePiHost;
   const piHost = createPiHost({ defaultCwd: __dirname, dataDir, agentDir: piAgentDir, authorizeTool: options.authorizePiTool });
+  const jevManager = createJevManager({ dataDir, ...(options.jevOptions || {}) });
+  activeJevManagers.add(jevManager);
+  registerJevExitCleanup();
   const directImageDispatcher = createHtmlPreviewImageDispatcher();
   const serveHtmlPreviewImage = createHtmlPreviewImageHandler({ fetchImage: async (url, options) => {
     // Public image hosts may fail through the system proxy. Try the direct
@@ -4047,7 +4170,7 @@ export function startRengeServer(options = {}) {
     }
 
     if (url.pathname.startsWith("/api/")) {
-      await handleApi(request, response, url.pathname, dataFilePath, piHost, temporaryFilesRoot);
+      await handleApi(request, response, url.pathname, dataFilePath, piHost, temporaryFilesRoot, jevManager);
       return;
     }
 
@@ -4080,6 +4203,8 @@ export function startRengeServer(options = {}) {
     if (dataStoreRetained) releaseAppDataStore(dataFilePath);
     serverComputerUseManager?.dispose();
     serverComputerUseManager = null;
+    activeJevManagers.delete(jevManager);
+    void jevManager.dispose().catch(() => undefined);
     void disposePiHost().catch(() => undefined);
     void directImageDispatcher.close();
   });

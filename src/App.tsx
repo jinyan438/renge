@@ -502,6 +502,13 @@ import {
   type LlmContextSettings,
   type LlmContextSource,
 } from "./llmContextSettings";
+import { FullTextRewriteSettingsCard } from "./FullTextRewriteSettingsCard";
+import {
+  DEFAULT_FULL_TEXT_REWRITE_SETTINGS,
+  normalizeFullTextRewriteSettings,
+  resolveFullTextRewriteTarget,
+  type FullTextRewriteSettings,
+} from "./fullTextRewriteSettings";
 import { StatusBarSidebar } from "./StatusBarSidebar";
 import type { FileBrowserSource, FileBrowserSystemAction } from "./FilesSidebarPanel";
 import { desktopFileBrowserActions, httpFileBrowserActions, type FileBrowserMutationOptions } from "./fileBrowserActions";
@@ -1225,6 +1232,7 @@ type RengeAppData = {
   llmPushNotificationsEnabled?: boolean;
   llmContextSettings?: LlmContextSettings;
   contextCompressionSettings?: ContextCompressionSettings;
+  fullTextRewriteSettings?: FullTextRewriteSettings;
   chatPersonalization?: ChatPersonalizationSettings;
   mcpServers?: McpServerConfig[];
   skills?: SkillProfile[];
@@ -1790,6 +1798,7 @@ const LLM_FULL_ACCESS_ENABLED_STORAGE_KEY = "renge_llm_full_access_enabled";
 const LLM_PUSH_NOTIFICATIONS_ENABLED_STORAGE_KEY = "renge_llm_push_notifications_enabled";
 const LLM_CONTEXT_SETTINGS_STORAGE_KEY = "renge_llm_context_settings";
 const CONTEXT_COMPRESSION_SETTINGS_STORAGE_KEY = "renge_context_compression_settings";
+const FULL_TEXT_REWRITE_SETTINGS_STORAGE_KEY = "renge_full_text_rewrite_settings";
 const CHAT_PERSONALIZATION_STORAGE_KEY = "renge_chat_personalization";
 const MCP_SERVERS_STORAGE_KEY = "renge_mcp_servers";
 const SKILLS_STORAGE_KEY = "renge_skills";
@@ -2127,6 +2136,17 @@ function loadContextCompressionSettings() {
       : { ...DEFAULT_CONTEXT_COMPRESSION_SETTINGS };
   } catch {
     return { ...DEFAULT_CONTEXT_COMPRESSION_SETTINGS };
+  }
+}
+
+function loadFullTextRewriteSettings() {
+  try {
+    const rawValue = localStorage.getItem(FULL_TEXT_REWRITE_SETTINGS_STORAGE_KEY);
+    return rawValue
+      ? normalizeFullTextRewriteSettings(JSON.parse(rawValue))
+      : { ...DEFAULT_FULL_TEXT_REWRITE_SETTINGS };
+  } catch {
+    return { ...DEFAULT_FULL_TEXT_REWRITE_SETTINGS };
   }
 }
 
@@ -3886,6 +3906,10 @@ function persistAppDataToLocalStores(
   setLocalStorageJsonSafely(
     CONTEXT_COMPRESSION_SETTINGS_STORAGE_KEY,
     data.contextCompressionSettings ?? DEFAULT_CONTEXT_COMPRESSION_SETTINGS,
+  );
+  setLocalStorageJsonSafely(
+    FULL_TEXT_REWRITE_SETTINGS_STORAGE_KEY,
+    normalizeFullTextRewriteSettings(data.fullTextRewriteSettings),
   );
   setLocalStorageJsonSafely(
     CHAT_PERSONALIZATION_STORAGE_KEY,
@@ -13870,6 +13894,8 @@ export function App() {
     useState<LlmContextMode>("ai");
   const [contextCompressionSettings, setContextCompressionSettings] =
     useState<ContextCompressionSettings>(loadContextCompressionSettings);
+  const [fullTextRewriteSettings, setFullTextRewriteSettings] =
+    useState<FullTextRewriteSettings>(loadFullTextRewriteSettings);
   const contextSummaryCacheRef = useRef(new Map<string, string>());
   const androidPiContextRequestsRef = useRef(new Map<string, {
     messages: ChatApiMessage[]; provider: ModelProviderChannel; modelId: string;
@@ -16474,6 +16500,7 @@ export function App() {
       llmPushNotificationsEnabled,
       llmContextSettings,
       contextCompressionSettings,
+      fullTextRewriteSettings,
       chatPersonalization,
       mcpServers,
       skills,
@@ -16484,7 +16511,7 @@ export function App() {
       pocketTimelineDefaultCollapsed,
       updatedAt: snapshotUpdatedAt,
     };
-  }, [activeCharacterCardId, activeChatPresetId, activePersonaId, activeProviderId, activeSystemPromptId, activeSystemPromptIds, activeWorldBookIds, appDataPcConnection, characterCards, characterTranslationAdditionalPrompt, characterTranslationPromptEnabled, chatChoiceToolsEnabled, chatDialogueRewriteEnabled, chatHeartbeatReminderVisible, chatHtmlRenderEnabled, chatMode, chatMultiBubbleEnabled, chatPersonalization, chatPresetEnabled, chatPresets, chatReasoningVisible, chatRenderedEditingEnabled, chatSender, contextCompressionSettings, extensions, favoriteChatPresetPrompts, llmContextSettings, llmFullAccessEnabled, llmPushNotificationsEnabled, mcpServers, multiAgentAutoStopEnabled, multiAgentModelConfigs, multiAgentPersonaIds, multiAgentPrimaryPersonaId, multiAgentRounds, multiAgentStopCondition, multiAgentSubPersonaIds, multiAgentWorkflow, personas, pocketFriendLibrary, pocketPromptOverrides, pocketTimelineDefaultCollapsed, providers, chatSessions, regexScripts, skills, statusBarPresets, systemPrompts, tavernGlobalVariables, tavernScripts, tavernExtensionSettings, tavernSettingsStore, userProfile, userProfiles, activeUserProfileId, worldBooks]);
+  }, [activeCharacterCardId, activeChatPresetId, activePersonaId, activeProviderId, activeSystemPromptId, activeSystemPromptIds, activeWorldBookIds, appDataPcConnection, characterCards, characterTranslationAdditionalPrompt, characterTranslationPromptEnabled, chatChoiceToolsEnabled, chatDialogueRewriteEnabled, chatHeartbeatReminderVisible, chatHtmlRenderEnabled, chatMode, chatMultiBubbleEnabled, chatPersonalization, chatPresetEnabled, chatPresets, chatReasoningVisible, chatRenderedEditingEnabled, chatSender, contextCompressionSettings, extensions, favoriteChatPresetPrompts, fullTextRewriteSettings, llmContextSettings, llmFullAccessEnabled, llmPushNotificationsEnabled, mcpServers, multiAgentAutoStopEnabled, multiAgentModelConfigs, multiAgentPersonaIds, multiAgentPrimaryPersonaId, multiAgentRounds, multiAgentStopCondition, multiAgentSubPersonaIds, multiAgentWorkflow, personas, pocketFriendLibrary, pocketPromptOverrides, pocketTimelineDefaultCollapsed, providers, chatSessions, regexScripts, skills, statusBarPresets, systemPrompts, tavernGlobalVariables, tavernScripts, tavernExtensionSettings, tavernSettingsStore, userProfile, userProfiles, activeUserProfileId, worldBooks]);
 
   flushTavernPersistenceRef.current = async () => {
     if (!appDataLoaded || appDataPersistenceSuspendedRef.current) {
@@ -16771,6 +16798,9 @@ export function App() {
       const nextContextCompressionSettings = normalizeContextCompressionSettings(
         persistentData?.contextCompressionSettings ?? loadContextCompressionSettings(),
       );
+      const nextFullTextRewriteSettings = normalizeFullTextRewriteSettings(
+        persistentData?.fullTextRewriteSettings ?? loadFullTextRewriteSettings(),
+      );
       let nextChatPersonalization = persistentData?.chatPersonalization
         ? normalizeChatPersonalization(persistentData.chatPersonalization)
         : loadChatPersonalization();
@@ -17038,6 +17068,7 @@ export function App() {
       setLlmPushNotificationsEnabled(nextLlmPushNotificationsEnabled);
       setLlmContextSettings(nextLlmContextSettings);
       setContextCompressionSettings(nextContextCompressionSettings);
+      setFullTextRewriteSettings(nextFullTextRewriteSettings);
       setChatPersonalization(nextChatPersonalization);
       setMcpServers(nextMcpServers);
       setActiveMcpServerId(nextMcpServers[0]?.id ?? "");
@@ -23871,7 +23902,7 @@ export function App() {
       messageId,
       copyText: copyContent.text,
       x: clamp(menuAnchor ? menuAnchor.right - 180 : event.clientX, 8, window.innerWidth - 180),
-      y: clamp(menuAnchor ? menuAnchor.bottom + 4 : event.clientY, 8, Math.max(8, window.innerHeight - 248)),
+      y: clamp(menuAnchor ? menuAnchor.bottom + 4 : event.clientY, 8, Math.max(8, window.innerHeight - 288)),
     });
   });
 
@@ -33560,6 +33591,213 @@ export function App() {
     if (result) await resetPiSession(requestSessionId);
   };
 
+  const rewriteAssistantFullText = async (messageId: string) => {
+    if (chatStatus.status === "loading") return;
+    const requestSessionId = activeChatSessionIdRef.current;
+    const { commitChatMessages, emitTavernEvent } = createSessionBindings(requestSessionId);
+    const setStatus = (status: SessionRunStatus) => setSessionChatStatus(requestSessionId, status);
+
+    const messageIndex = chatMessagesRef.current.findIndex(
+      (message) => message.id === messageId,
+    );
+    const originalMessage = chatMessagesRef.current[messageIndex];
+    if (
+      !originalMessage ||
+      originalMessage.role !== "assistant" ||
+      originalMessage.toolVisualization ||
+      !originalMessage.content.trim()
+    ) {
+      setStatus({ status: "error", message: "这条消息没有可重写的正文。" });
+      return;
+    }
+
+    const target = resolveFullTextRewriteTarget(fullTextRewriteSettings, providers);
+    setChatMessageMenu(null);
+    setEditingChatMessage(null);
+    if (!target.ready || !target.provider) {
+      setStatus({
+        status: "error",
+        message: "请先在设置 → LLM → 全文重写中选择改文模型的供应商与模型。",
+      });
+      return;
+    }
+
+    const controller = beginChatGeneration(requestSessionId);
+    const originalReasoning = originalMessage.reasoning ?? "";
+    const reasoningPrefix = originalReasoning
+      ? `${originalReasoning}\n\n〔全文重写思维链〕\n\n`
+      : "〔全文重写思维链〕\n\n";
+    let rewriteReasoning = "";
+    let finalContent = "";
+    let warningMessage = "";
+
+    const restoreOriginal = () => {
+      commitChatMessages((current) =>
+        current.map((item) => (item.id === messageId ? originalMessage : item)),
+      );
+    };
+
+    setStatus({
+      status: "loading",
+      message: fullTextRewriteSettings.useJev
+        ? "正在启动 jevnovel 逐句打分..."
+        : "正在全文重写...",
+    });
+    commitChatMessages((current) =>
+      current.map((item) =>
+        item.id === messageId
+          ? { ...item, outputStatus: "running", reasoningStatus: "running" }
+          : item,
+      ),
+    );
+
+    try {
+      const response = await fetch("/api/rewrite/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          apiBaseUrl: target.provider.apiBaseUrl,
+          apiKey: target.provider.apiKey,
+          apiType: target.provider.apiType,
+          modelId: target.modelId,
+          text: originalMessage.content,
+          preset: fullTextRewriteSettings.preset,
+          customInstruction: fullTextRewriteSettings.customInstruction,
+          useJev: fullTextRewriteSettings.useJev,
+          protectionEnabled: fullTextRewriteSettings.protectionEnabled,
+        }),
+      });
+      if (!response.ok || !response.body) {
+        const errPayload = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errPayload?.error || `全文重写请求失败（HTTP ${response.status}）`);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      let streamError = "";
+
+      const handleEvent = (evt: Record<string, unknown>) => {
+        const type = evt.type;
+        if (type === "stage") {
+          if (evt.stage === "jev:start") {
+            setStatus({ status: "loading", message: "正在使用 jevnovel 逐句打分..." });
+          } else if (evt.stage === "jev:done") {
+            setStatus({ status: "loading", message: "打分完成，正在改写正文..." });
+          } else if (evt.stage === "rewrite:start") {
+            setStatus({ status: "loading", message: "正在改写正文..." });
+          }
+        } else if (type === "warning" && typeof evt.message === "string") {
+          warningMessage = evt.message;
+        } else if (type === "reasoning" && typeof evt.delta === "string" && evt.delta) {
+          rewriteReasoning += evt.delta;
+          commitChatMessages((current) =>
+            current.map((item) =>
+              item.id === messageId
+                ? {
+                    ...item,
+                    reasoning: reasoningPrefix + rewriteReasoning,
+                    reasoningStatus: "running",
+                    outputStatus: "running",
+                  }
+                : item,
+            ),
+          );
+        } else if (type === "done") {
+          if (typeof evt.content === "string") finalContent = evt.content;
+        } else if (type === "error") {
+          streamError = typeof evt.error === "string" ? evt.error : "全文重写失败";
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+        for (const rawLine of lines) {
+          if (!rawLine.startsWith("data:")) continue;
+          const data = rawLine.slice(5).trim();
+          if (!data || data === "[DONE]") continue;
+          try {
+            handleEvent(JSON.parse(data) as Record<string, unknown>);
+          } catch {
+            // ignore malformed event
+          }
+        }
+      }
+      const trailing = buffer.trim();
+      if (trailing.startsWith("data:")) {
+        const data = trailing.slice(5).trim();
+        if (data && data !== "[DONE]") {
+          try {
+            handleEvent(JSON.parse(data) as Record<string, unknown>);
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      if (streamError) throw new Error(streamError);
+      if (!finalContent.trim()) throw new Error("改文模型没有返回正文");
+
+      const currentMessages = getMessagesForSession(requestSessionId);
+      const nextMessages = currentMessages.map((message) => {
+        const patchSourceMessageIds = message.extra?.statusBarPatchSourceMessageIds;
+        const messageWithoutDependentPatch =
+          Array.isArray(patchSourceMessageIds) && patchSourceMessageIds.includes(messageId)
+            ? removeStatusBarPatchFromMessage(message)
+            : message;
+        if (message.id !== messageId) return messageWithoutDependentPatch;
+        const updatedMessage = removeStatusBarPatchFromMessage({
+          ...messageWithoutDependentPatch,
+          content: finalContent,
+          reasoning: rewriteReasoning ? reasoningPrefix + rewriteReasoning : originalMessage.reasoning,
+          reasoningStatus: "complete" as const,
+          outputStatus: "complete" as const,
+        });
+        const dialoguePlaceholderCount = countDialoguePlaceholders(finalContent);
+        return dialoguePlaceholderCount > 0
+          ? {
+              ...updatedMessage,
+              dialogueRewritePending: true,
+              dialoguePlaceholderCount,
+            }
+          : withoutDialogueRewriteMetadata(updatedMessage);
+      });
+      commitActiveSessionMessagesAndStatusBar(
+        requestSessionId,
+        nextMessages,
+        (current) => rebuildStatusBarStateFromMessages(current, nextMessages),
+      );
+      void resetPiSession(requestSessionId).catch(() => undefined);
+      setStatus({
+        status: "success",
+        message: warningMessage ? `全文重写已完成（${warningMessage}）` : "全文重写已完成。",
+      });
+      const updatedIndex = nextMessages.findIndex((item) => item.id === messageId);
+      if (updatedIndex >= 0) {
+        await emitTavernEvent(TAVERN_EVENTS.MESSAGE_EDITED, updatedIndex);
+        await emitTavernEvent(TAVERN_EVENTS.MESSAGE_UPDATED, updatedIndex);
+        await emitTavernEvent(TAVERN_EVENTS.CHAT_CHANGED, requestSessionId);
+      }
+    } catch (error) {
+      restoreOriginal();
+      if (isChatAbortError(error) || controller.signal.aborted) {
+        setStatus({ status: "idle", message: "已取消全文重写。" });
+      } else {
+        setStatus({
+          status: "error",
+          message: error instanceof Error ? `全文重写失败：${error.message}` : "全文重写失败。",
+        });
+      }
+    } finally {
+      await finishChatGeneration(controller, messageId, { emitTavernLifecycleEvents: false });
+    }
+  };
+
   const rewriteAssistantLocally = async (messageId: string) => {
     if (chatStatus.status === "loading") return;
     const requestSessionId = activeChatSessionIdRef.current;
@@ -36652,6 +36890,13 @@ export function App() {
                   <span>开启</span>
                 </label>
               </article>
+              <FullTextRewriteSettingsCard
+                settings={fullTextRewriteSettings}
+                providers={providers}
+                onChange={(patch) =>
+                  setFullTextRewriteSettings((current) => ({ ...current, ...patch }))
+                }
+              />
               <article className="llm-setting-card">
                 <div className="llm-setting-copy">
                   <h3>渲染编辑</h3>
@@ -41099,6 +41344,19 @@ export function App() {
                       >
                         <Languages size={14} />
                         重写对话
+                      </button>
+                    )}
+                  {fullTextRewriteSettings.enabled &&
+                    chatMessageMenuMessage.role === "assistant" &&
+                    !chatMessageMenuMessage.toolVisualization &&
+                    Boolean(chatMessageMenuMessage.content.trim()) && (
+                      <button
+                        type="button"
+                        disabled={chatStatus.status === "loading"}
+                        onClick={() => void rewriteAssistantFullText(chatMessageMenuMessage.id)}
+                      >
+                        <Sparkles size={14} />
+                        全文重写
                       </button>
                     )}
                   {chatMessageMenuMessage.role === "assistant" &&
