@@ -78,6 +78,16 @@ export function extractTavernMvuInitVariables(
   return { variables, errors };
 }
 
+export function createTavernMvuData(statData: Record<string, unknown> = {}) {
+  return {
+    display_data: {},
+    initialized_lorebooks: {},
+    stat_data: statData,
+    delta_data: {},
+    schema: { type: "object", properties: {} },
+  };
+}
+
 export function initializeTavernMvuMessages<T extends TavernMvuInitMessage>(
   messages: T[],
   parseYaml: ParseYaml,
@@ -99,13 +109,7 @@ export function initializeTavernMvuMessages<T extends TavernMvuInitMessage>(
     );
     if (!extracted.variables) return;
 
-    const variables = {
-      display_data: {},
-      initialized_lorebooks: {},
-      stat_data: extracted.variables,
-      delta_data: {},
-      schema: { type: "object", properties: {} },
-    };
+    const variables = createTavernMvuData(extracted.variables);
     nextMessages[messageIndex] = { ...message, variables };
     initializations.push({ messageIndex, variables: cloneValue(variables) });
   });

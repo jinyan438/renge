@@ -15,8 +15,27 @@ try {
   const now = new Date().toISOString();
   const unused = "UNUSED_LIBRARY_BLOB_" + "x".repeat(256 * 1024);
   const hostScript = `
+    const listeners = new Set();
+    let locationName = '';
+    parent.Mvu = {
+      async reloadInitVar(data) {
+        data.stat_data.name = 'New opening';
+      },
+    };
     parent.FixtureCard = {
       engine: 'fixture-v1',
+      diagnostics: () => ({listeners:listeners.size}),
+      subscribe(fn) {
+        if(typeof fn !== 'function') throw Error('Missing subscription callback');
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      getLocation: () => locationName,
+      async setLocation(value) {
+        locationName = value;
+        await SillyTavern.getContext().saveChat();
+        for(const fn of listeners) fn('location');
+      },
       view: floor => ({floor, name: getVariables({type:'message',message_id:floor}).name || 'Traveller'}),
       latestFrame: () => null,
       async opening(data) {
@@ -32,6 +51,11 @@ try {
     let owner = window, runtime;
     for(let i=0;i<5;i++) { try { if(owner.FixtureCard) {runtime=owner.FixtureCard;break;} if(owner.parent===owner)break;owner=owner.parent; } catch {break;} }
     if(!runtime) throw Error('Card-owned runtime unavailable');
+    const chat = SillyTavern.getContext().chat;
+    window.opening = { chat, row:chat[0] };
+    window.unsubscribe = runtime.subscribe(event => {
+      if(event==='location') window.lastLocation=runtime.getLocation();
+    });
     const floor = getCurrentMessageId(), current = runtime.view(floor);
     const preset = getPreset('in_use');
     if(getCharData().name !== 'Runtime fixture') throw Error('Current character data not hydrated');
@@ -44,20 +68,23 @@ try {
     /* AUTHOR_FRONTEND_${"compiled frontend ".repeat(40_000)} */
   `;
   const html = `<html><body><div id="app"></div><script type="module" src="data:text/javascript;base64,${Buffer.from(module).toString('base64')}"></script></body></html>`;
-  const card = { id: "card", name: "Runtime fixture", firstMessage: "Opening prose.\n\n<FixtureOpening/>", createdAt: now, updatedAt: now,
+  const card = { id: "card", name: "Runtime fixture", firstMessage: "[Welcome]", alternateGreetings:["Opening prose.\n\n<FixtureOpening/>"], createdAt: now, updatedAt: now,
     characterBook: { id: "book", name: "Fixture World", entries: Array.from({length:41}, (_,i)=>({uid:String(i),keys:[`entry-${i}`],content:`Entry ${i}`})) },
     tavernScripts: [{ id: "runtime", name: "Card runtime", enabled: true, content: hostScript }],
     regexScripts: [{ id: "opening", scriptName: "Opening", findRegex: "<FixtureOpening/>", replaceString: `\`\`\`html\n${html}\n\`\`\``, placement: [2], markdownOnly: true },
       ...Array.from({length:4}, (_,i)=>({id:`unused-${i}`,scriptName:`Unused ${i}`,findRegex:"never-matches",replaceString:unused,placement:[2],disabled:true}))],
   };
   const seed = { version: 1, chatMode: "roleplay", chatHtmlRenderEnabled: true, chatMultiBubbleEnabled: false,
+    activeProviderId: "fixture", providers: [{id:"fixture",name:"Fixture",apiBaseUrl:"http://fixture.invalid/v1",
+      apiKey:"fixture",apiType:"chat-completions",modelId:"fixture",models:["fixture"],updatedAt:now}],
+    llmContextSettings: {skills:false,mcpTools:false,workspaceTools:false},
     activeCharacterCardId: card.id, characterCards: [card, ...Array.from({length:48}, (_,i)=>({
       id:`library-${i}`,name:`Library ${i}`,firstMessage:"Unused opening",extensions:{unused},createdAt:now,updatedAt:now,
     }))], chatSessions: [{ id: "runtime-chat", title: "Runtime bridge", mode: "roleplay", roleplayCharacterCardId: card.id,
-      messages: [{id:"greeting",role:"assistant",source:"roleplay-greeting",content:card.firstMessage,createdAt:now}],createdAt:now,updatedAt:now }],
+      messages: [{id:"greeting",role:"assistant",source:"roleplay-greeting",content:card.firstMessage,
+        variables:{stat_data:{name:"Traveller"}, initialized_lorebooks:{"Fixture World":[]}}, createdAt:now}],createdAt:now,updatedAt:now }],
   };
   server = await startRengeServer({host:"127.0.0.1",port:0,dataDir:join(root,"data")});
-  assert.ok((await fetch(`${server.url}/api/app-data`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({data:seed})})).ok);
   const bundles = await Promise.all(["zod","yaml"].map(async name => {
     const result=await build({stdin:{contents:`export * from '${name}';`,resolveDir:process.cwd()},bundle:true,format:"esm",write:false});
     return [name,result.outputFiles[0].text];
@@ -68,13 +95,20 @@ try {
   Object.assign(libraries,Object.fromEntries(bundles));
   browser = await chromium.launch({headless:true});
   for (const opaque of [false,true]) {
+    assert.ok((await fetch(`${server.url}/api/app-data`,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({data:seed})})).ok);
     const page=await browser.newPage({viewport:{width:1440,height:1000}});
     page.setDefaultTimeout(25_000);
     const errors=[];
+    const requests=[];
     page.on("pageerror",error=>{errors.push(error.message);console.error("PAGE ERROR",opaque,error.message);});
     page.on("console",message=>{if(message.type()==="error"){errors.push(message.text());console.error("CONSOLE ERROR",opaque,message.text().slice(0,500));}});
     await page.route("**/*",async route=>{
       const url=new URL(route.request().url());
+      if(url.pathname==="/api/pi/chat") {
+        requests.push(route.request().postDataJSON().request.messages);
+        return route.fulfill({contentType:"text/event-stream", body:
+          'data: {"choices":[{"index":0,"delta":{"content":"Opening reply"},"finish_reason":null}]}\n\ndata: [DONE]\n\n'});
+      }
       if(url.hostname==="fixture.renge.test") {
         const response=await route.fetch({url:server.url+url.pathname+url.search});
         return route.fulfill({response});
@@ -87,6 +121,7 @@ try {
     await page.goto(opaque?"https://fixture.renge.test":server.url);
     await page.getByRole("button",{name:"打开Agent Chat",exact:true}).click();
     await page.waitForFunction(()=>window.__fixtureRuntimeReady);
+    await page.evaluate(()=>TavernHelper.setChatMessages([{message_id:0, swipe_id:1}]));
     const message=page.locator("#chat .mes").first();
     await message.locator(".chat-html-preview-placeholder button").evaluateAll(buttons=>buttons.forEach(button=>button.click()));
     const iframe=message.locator("iframe.chat-html-frame");
@@ -98,6 +133,8 @@ try {
     await frame.getByRole("heading",{name:"Opening form",exact:true}).waitFor({state:"visible"});
     assert.equal(await frame.evaluate(()=>{try {void parent.document;return false;} catch {return true;}}),true,
       "the custom API bridge must preserve isolation from the React host document");
+    assert.equal(await frame.evaluate(()=>window.frameElement?.isConnected && window.frameElement.contentWindow===window),true);
+    assert.equal(await frame.evaluate(()=>opening.row.variables[1]?.stat_data.name),"New opening");
     await frame.getByRole("textbox",{name:"Name",exact:true}).fill(opaque?"Casey":"Alex");
     await frame.getByRole("button",{name:"Save opening",exact:true}).click();
     const expected=opaque?"Casey":"Alex";
@@ -117,8 +154,43 @@ try {
     },"Updated for "+expected);
     await frame.waitForFunction(description=>getCharData().description===description,"Updated for "+expected,{polling:100});
     assert.equal(await page.getByText("界面加载失败",{exact:true}).count(),0);
-    assert.deepEqual(errors,[]);
     if(!opaque)await page.screenshot({path:".runtime/html-preview-runtime-bridge.png"});
+
+    // A host-side save immediately following a frame write must not restore
+    // the previous MVU state or invalidate the opening form's references.
+    await frame.evaluate(async name=>{
+      await Mvu.replaceMvuData({stat_data:{name}},{type:"message",message_id:0});
+      await FixtureCard.setLocation("Library");
+    },expected);
+    await frame.waitForFunction(()=>window.lastLocation==="Library");
+    assert.deepEqual(await frame.evaluate(()=>({
+      sameChat:opening.chat===SillyTavern.getContext().chat,
+      sameRow:opening.row===SillyTavern.chat[0],
+      name:opening.row.variables[opening.row.swipe_id]?.stat_data?.name,
+      listeners:FixtureCard.diagnostics().listeners,
+    })),{sameChat:true,sameRow:true,name:expected,listeners:1});
+    assert.equal(await page.evaluate(()=>TavernHelper.getChatMessages(0)[0].data.stat_data.name),expected);
+    await frame.evaluate(()=>window.unsubscribe());
+    await page.waitForFunction(()=>FixtureCard.diagnostics().listeners===0);
+    await frame.evaluate(()=>{FixtureCard.subscribe(()=>{});});
+    await page.waitForFunction(()=>FixtureCard.diagnostics().listeners===1);
+
+    await page.getByPlaceholder("输入消息，可粘贴图片").fill("");
+    const profile = "Opening profile for "+expected;
+    assert.deepEqual(await frame.evaluate(async message=>{
+      const data=Mvu.getMvuData({type:"message",message_id:0});
+      await createChatMessages([{role:"system",message,data}],{insert_before:"end",refresh:"affected"});
+      const [first,row]=opening.chat;
+      return {sameRow:first===opening.row,content:row?.mes,hidden:row?.is_system,user:row?.is_user,
+        name:row?.variables[row.swipe_id]?.stat_data?.name,role:getChatMessages(1)[0]?.role};
+    },profile),{sameRow:true,content:profile,hidden:false,user:false,name:expected,role:"system"});
+    await frame.evaluate(()=>{void triggerSlash("/cut 0 | /trigger");});
+    await page.waitForFunction(()=>TavernHelper.getChatMessages(-1)[0]?.message==="Opening reply");
+    assert.equal(requests.length,1);
+    assert.ok(requests[0].some(message=>message.role==="system" && message.content.includes(profile)));
+    assert.equal(await page.evaluate(()=>FixtureCard.diagnostics().listeners),0,"frame removal releases subscriptions");
+    assert.deepEqual(await page.evaluate(()=>TavernHelper.getChatMessages().map(row=>row.message)),[profile,"Opening reply"]);
+    assert.deepEqual(errors,[]);
     await page.close();
   }
   console.log("PASS: compiled large-card forms render and save through script-owned APIs, heavy data loads on demand, inline scripts stay bounded, isolated and opaque frames retain API data without console errors");

@@ -26,7 +26,7 @@ import {
   scopeTavernClassicScript,
   usesTavernModuleSyntax,
 } from "./tavernScriptModuleUtils";
-import { initializeTavernMvuMessages } from "./tavernMvuInitUtils";
+import { createTavernMvuData, initializeTavernMvuMessages } from "./tavernMvuInitUtils";
 import {
   getTavernGreetingSwipeIndex,
   getTavernMessageSwipeState,
@@ -1922,6 +1922,30 @@ export class TavernScriptRuntime {
   async initializeGreeting(swipeIndex: number) {
     if (this.destroyed) return;
     await this.initializeMvuMessageVariables(swipeIndex);
+    // Some cards initialize from worldbook [initvar] entries only on chat
+    // load. Switching openings creates a blank row without a chat change.
+    const mvu = (this.hostWindow as RuntimeWindow).Mvu;
+    if (!isRecord(mvu) || typeof mvu.reloadInitVar !== "function") return;
+    const greeting = this.adapter.getMessages()[0];
+    if (greeting?.source !== "roleplay-greeting" || Object.keys(greeting.variables ?? {}).length) return;
+    const isBlankOpening = () => {
+      const messages = this.adapter.getMessages();
+      return !this.destroyed && messages.length === 1 && messages[0] === greeting &&
+        this.adapter.getGreetingState?.()?.index === swipeIndex &&
+        !Object.keys(greeting.variables ?? {}).length;
+    };
+    if (!isBlankOpening()) return;
+    this.syncChat();
+    const variables = createTavernMvuData();
+    try {
+      await mvu.reloadInitVar(variables);
+      if (!isBlankOpening() || !Object.keys(variables.stat_data).length) return;
+      const events = isRecord(mvu.events) ? mvu.events : {};
+      await this.emit(String(events.VARIABLE_INITIALIZED ?? "mag_variable_initialized"), variables, swipeIndex);
+      if (isBlankOpening()) this.saveVariables({ type: "message", message_id: 0 }, "", variables);
+    } catch (error) {
+      this.writeRuntimeLog("warn", `开场世界书变量初始化失败：${toErrorMessage(error)}`);
+    }
   }
 
   async initialize() {

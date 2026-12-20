@@ -8,10 +8,13 @@ type ParentFrameSnapshot = {
 function installHtmlPreviewParentBridge(snapshot: ParentFrameSnapshot) {
   let mirrorKey = "";
   let mirror: Document;
+  let currentFrame: HTMLIFrameElement | null = null;
   const getMessageDocument = () => {
     const frames = snapshot.parentMessageFrames ?? [{ partIndex: snapshot.currentHtmlPartIndex ?? 0, attributes: {} }];
     const key = JSON.stringify([snapshot.currentMessageIndex, snapshot.currentHtmlPartIndex, frames]);
     if (mirror && key === mirrorKey) return mirror;
+    currentFrame?.remove();
+    currentFrame = null;
     mirrorKey = key;
     mirror = document.implementation.createHTMLDocument("Message context");
     const chat = mirror.createElement("div");
@@ -26,6 +29,7 @@ function installHtmlPreviewParentBridge(snapshot: ParentFrameSnapshot) {
     mirror.body.append(chat);
     frames.forEach(({ partIndex, attributes }) => {
       const frame = mirror.createElement("iframe");
+      if (partIndex === (snapshot.currentHtmlPartIndex ?? 0)) currentFrame = frame;
       const frameDocument = document.implementation.createHTMLDocument("");
       Object.entries(attributes).forEach(([name, value]) => frameDocument.documentElement.setAttribute(name, value));
       Object.defineProperty(frame, "contentDocument", { value: frameDocument });
@@ -36,6 +40,19 @@ function installHtmlPreviewParentBridge(snapshot: ParentFrameSnapshot) {
     });
     return mirror;
   };
+  // Cross-origin previews have no native frameElement. Use the same frame
+  // that a card finds through its message document, never the host DOM.
+  if (!window.frameElement && window.parent !== window) {
+    Object.defineProperty(window, "frameElement", {
+      configurable: true,
+      get() {
+        if (window.closed) return null;
+        getMessageDocument();
+        return currentFrame;
+      },
+    });
+    window.addEventListener("pagehide", () => currentFrame?.remove(), { once: true });
+  }
   // A detached message snapshot supports legacy parent aliases without exposing
   // the host document or weakening the preview's separate origin.
   const parentFacade = new Proxy(window, {

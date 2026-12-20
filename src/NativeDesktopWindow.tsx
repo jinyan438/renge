@@ -126,7 +126,7 @@ export function NativeDesktopWindow({
       popup.addEventListener("keyup", forwardKey);
       const forwardMessage = (event: MessageEvent) => {
         window.dispatchEvent(new MessageEvent("message", {
-          data: event.data, origin: event.origin, source: event.source,
+          data: event.data, origin: event.origin, source: event.source, ports: [...event.ports],
         }));
       };
       popup.addEventListener("message", forwardMessage);

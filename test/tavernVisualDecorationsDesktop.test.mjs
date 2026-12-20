@@ -17,7 +17,21 @@ Object.assign(env, {
 let app;
 try {
   await mkdir(join(root, "data"));
-  await writeFile(join(root, "data", "app-data.json"), JSON.stringify(createTavernVisualSeed()));
+  const seed = createTavernVisualSeed();
+  const card = seed.characterCards[0];
+  card.tavernScripts[0].content += `
+    parent.SceneEvents = {
+      subscribe(fn) {
+        fn("ready");
+        parent.hasSceneSubscription = true;
+        return () => { parent.hasSceneSubscription = false; };
+      },
+    };
+  `;
+  card.firstMessage = card.firstMessage.replace("</button>", `</button>
+    <script>window.parent.SceneEvents.subscribe(state => document.body.dataset.scene = state);</script>`);
+  seed.chatSessions[0].messages[0].content = card.firstMessage;
+  await writeFile(join(root, "data", "app-data.json"), JSON.stringify(seed));
   app = await electron.launch({args:[resolve("electron/main.mjs"), `--user-data-dir=${join(root, "profile")}`], env, timeout:60_000});
   const home = await app.firstWindow();
   await home.getByRole("button", {name:"开始对话", exact:true}).waitFor();
@@ -50,8 +64,11 @@ try {
       ["rgb(255, 207, 154)", "rgb(159, 216, 255)"]);
     assert.equal(await message.locator(".visual-dialogue").first().evaluate(element => getComputedStyle(element).color), "rgb(32, 42, 51)");
   };
-  await chat.frameLocator(".chat-html-frame").getByRole("button", {name:"进入清晨", exact:true}).click();
+  const chooser = chat.frameLocator(".chat-html-frame");
+  await chooser.locator('body[data-scene="ready"]').waitFor();
+  await chooser.getByRole("button", {name:"进入清晨", exact:true}).click();
   await assertVisuals("清晨", "07:20 · 旅店");
+  assert.equal(await chat.evaluate(() => window.hasSceneSubscription), false);
   assert.equal(await chat.evaluate(() => window.__visualProtectionProbe()), "NoModificationAllowedError",
     "Tavern UI protection uses the native chat window's DOM realm");
   await chat.getByRole("button", {name:/^切换到下一条开场白/}).click();

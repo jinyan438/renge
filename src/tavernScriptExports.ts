@@ -5,7 +5,7 @@ export type TavernScriptExportSnapshot = {
 export type TavernScriptExportSnapshots = Record<string, TavernScriptExportSnapshot>;
 
 const forbidden = new Set(["__proto__", "constructor", "prototype", "then", "Mvu", "SillyTavern", "TavernHelper", "tavernHelper", "tavernHelperAPI", "th"]);
-const readMethod = /^(?:get(?:[A-Z_$]|$)|read(?:[A-Z_$]|$)|view$|latest(?:[A-Z_$]|$)|list(?:[A-Z_$]|$)|is[A-Z]|has[A-Z]|can[A-Z])/;
+const readMethod = /^(?:get(?:[A-Z_$]|$)|read(?:[A-Z_$]|$)|view$|diagnostics$|latest(?:[A-Z_$]|$)|list(?:[A-Z_$]|$)|is[A-Z]|has[A-Z]|can[A-Z])/;
 
 /** Only globals created by this runtime's scripts may cross the preview bridge. */
 export function createTavernScriptExports(host: Record<string, unknown>, baseline: Set<string>) {

@@ -126,7 +126,7 @@ import { HTML_PREVIEW_TAVERN_SCRIPTS_SOURCE } from "./htmlPreviewTavernScripts";
 import { serializeHtmlPreviewValue } from "./htmlPreviewSerialization";
 import htmlPreviewFrameBootstrapDocument from "../public/html-preview-frame.html?raw";
 import { getHtmlPreviewDataRequest, loadHtmlPreviewContextData, type HtmlPreviewDataRequest } from "./htmlPreviewContextData";
-import { HTML_PREVIEW_SCRIPT_EXPORTS_SOURCE } from "./htmlPreviewScriptExports";
+import { disconnectHtmlPreviewScripts, HTML_PREVIEW_SCRIPT_EXPORTS_SOURCE, subscribeHtmlPreviewScript } from "./htmlPreviewScriptExports";
 import type { TavernScriptExportSnapshots } from "./tavernScriptExports";
 import {
   getTavernScriptTrees,
@@ -4518,6 +4518,7 @@ type HtmlPreviewContext = {
   scriptExports?: TavernScriptExportSnapshots;
   contextDataRevision?: string;
   messages: Array<{
+    id: string;
     role: ChatRole;
     content: string;
     source?: string;
@@ -5083,7 +5084,7 @@ function buildHtmlPreviewVariablesScript(previewId: string, context: HtmlPreview
     "  return window.innerWidth || document.documentElement.clientWidth || 0;",
     "};",
     "try { updateParentViewport(getInitialViewportWidth(), window.parent.innerHeight); } catch { updateParentViewport(getInitialViewportWidth(), window.innerHeight); }",
-    "const requestParentCommand = (operation, data = {}) => new Promise((resolve, reject) => {",
+    "const requestParentCommand = (operation, data = {}, transfer = []) => new Promise((resolve, reject) => {",
     "  const requestId = `${previewId}:${Date.now()}:${++commandRequestSequence}`;",
     "  const timeoutMs = operation === \"generate\" || operation === \"triggerSlash\" ? 10 * 60 * 1000 : 15000;",
     "  const timeoutId = setTimeout(() => {",
@@ -5092,7 +5093,7 @@ function buildHtmlPreviewVariablesScript(previewId: string, context: HtmlPreview
     "  }, timeoutMs);",
     "  pendingCommandRequests.set(requestId, { resolve, reject, timeoutId });",
     "  try {",
-    "    parent.postMessage({ type: commandMessageType, id: previewId, requestId, operation, ...clone(data) }, \"*\");",
+    "    parent.postMessage({ type: commandMessageType, id: previewId, requestId, operation, ...clone(data) }, \"*\", transfer);",
     "  } catch (error) {",
     "    clearTimeout(timeoutId);",
     "    pendingCommandRequests.delete(requestId);",
@@ -5188,7 +5189,13 @@ function buildHtmlPreviewVariablesScript(previewId: string, context: HtmlPreview
     "  }",
     "  else {",
     "    const index = normalizeMessageId(normalized.message_id, true);",
-    "    if (snapshot.messages[index]) snapshot.messages[index].variables = next;",
+    "    const message = snapshot.messages[index];",
+    "    if (message) {",
+    "      message.variables = next;",
+    "      const state = message.tavernSwipeState;",
+    "      if (state) state.swipesData[state.swipeId] = next;",
+    "      refreshSillyTavernChatCache();",
+    "    }",
     "  }",
     "  void scriptExportsBridge.refresh().then(emitVariableUpdate).catch(console.error);",
     "  try {",
@@ -5248,9 +5255,11 @@ function buildHtmlPreviewVariablesScript(previewId: string, context: HtmlPreview
     "    ...extra,",
     "    message_id: index, mesid: index, id: index,",
     "    name: tavernName || (message.role === \"user\" ? snapshot.userName : snapshot.characterName),",
-    "    role: isSystem ? \"system\" : message.role, is_user: message.role === \"user\" && !isSystem, is_system: isSystem, is_hidden: isHidden,",
+    // Raw SillyTavern rows use is_system for exclusion from prompts. A
+    // visible narrator message still has the Tavern Helper role "system".
+    "    role: isSystem ? \"system\" : message.role, is_user: message.role === \"user\" && !isSystem, is_system: sillyTavern ? isHidden : isSystem, is_hidden: isHidden,",
     "    message: message.content, mes: message.content, data: variables,",
-    "    variables: sillyTavern ? [clone(variables)] : variables, extra, swipe_id: swipeId,",
+    "    variables: sillyTavern ? clone(swipesData) : variables, extra, swipe_id: swipeId,",
     "    swipes, swipes_data: swipesData, swipes_info: swipesInfo,",
     "  };",
     "};",
@@ -5327,6 +5336,8 @@ function buildHtmlPreviewVariablesScript(previewId: string, context: HtmlPreview
     `const normalizeSetChatMessageUpdate = ${normalizeTavernSetChatMessageUpdate.toString()};`,
     "const setChatMessage = async (messageOrId, idOrContent, options) => setChatMessages([normalizeSetChatMessageUpdate(messageOrId, idOrContent, options)]);",
     "let sillyTavernChatCache = null;",
+    "let sillyTavernChatId;",
+    "let sillyTavernRowKeys = [];",
     "let sillyTavernChatDigests = [];",
     "let sillyTavernChatDirty = true;",
     "const getMessageDigest = (message) => {",
@@ -5334,21 +5345,31 @@ function buildHtmlPreviewVariablesScript(previewId: string, context: HtmlPreview
     "  return `${message.role ?? \"\"}\\u0000${message.source ?? \"\"}\\u0000${message.content ?? \"\"}\\u0000${JSON.stringify(message.variables ?? {})}\\u0000${JSON.stringify(message.extra ?? {})}\\u0000${JSON.stringify(message.tavernSwipeState ?? null)}`;",
     "};",
     "const ensureSillyTavernChatCache = () => {",
-    "  if (!sillyTavernChatCache) {",
-    "    sillyTavernChatCache = snapshot.messages.map((message, index) => formatMessage(message, index, true));",
-    "    sillyTavernChatDigests = snapshot.messages.map(getMessageDigest);",
-    "    sillyTavernChatDirty = false;",
-    "    return sillyTavernChatCache;",
+    "  if (!sillyTavernChatCache || sillyTavernChatId !== snapshot.chatId) {",
+    "    sillyTavernChatId = snapshot.chatId;",
+    "    sillyTavernChatCache = [];",
+    "    sillyTavernRowKeys = [];",
+    "    sillyTavernChatDigests = [];",
+    "    sillyTavernChatDirty = true;",
     "  }",
     "  if (!sillyTavernChatDirty) return sillyTavernChatCache;",
     "  snapshot.messages.forEach((message, index) => {",
     "    const digest = getMessageDigest(message);",
-    "    if (digest !== sillyTavernChatDigests[index]) {",
-    "      sillyTavernChatCache[index] = formatMessage(message, index, true);",
-    "      sillyTavernChatDigests[index] = digest;",
-    "    }",
+    "    const key = JSON.stringify([message.id, message.tavernSwipeState?.swipeId ?? 0]);",
+    "    const row = sillyTavernChatCache[index];",
+    "    const sameRow = row && key === sillyTavernRowKeys[index];",
+    "    if (sameRow && digest === sillyTavernChatDigests[index]) return;",
+    "    const updated = formatMessage(message, index, true);",
+    // MVU forms keep a reference to the opening row to detect real swipes.
+    "    if (sameRow) {",
+    "      for (const name of Object.keys(row)) if (!Object.hasOwn(updated, name)) delete row[name];",
+    "      Object.assign(row, updated);",
+    "    } else sillyTavernChatCache[index] = updated;",
+    "    sillyTavernRowKeys[index] = key;",
+    "    sillyTavernChatDigests[index] = digest;",
     "  });",
     "  sillyTavernChatCache.length = snapshot.messages.length;",
+    "  sillyTavernRowKeys.length = snapshot.messages.length;",
     "  sillyTavernChatDigests.length = snapshot.messages.length;",
     "  sillyTavernChatDirty = false;",
     "  return sillyTavernChatCache;",
@@ -5549,7 +5570,7 @@ function buildHtmlPreviewVariablesScript(previewId: string, context: HtmlPreview
     "window.TavernHelper = window.tavernHelper = window.tavernHelperAPI = window.th = api;",
     `const sillyTavern = { version: ${JSON.stringify(SILLYTAVERN_VERSION)}, versionInfo: helperBridge.versionInfo, eventSource: helperBridge.eventSource, eventTypes: api.tavern_events, event_types: api.tavern_events, getContext, getCurrentChatId: () => snapshot.chatId, saveChat: saveSillyTavernChat, setChatMessages, deleteLastMessage, stopGeneration: stopAllGeneration, updateChatMetadata, substituteParams: helperBridge.substitudeMacros, loadWorldInfo: api.loadWorldInfo, saveWorldInfo: api.saveWorldInfo, reloadCurrentChat: async () => { await api.refreshOneMessage(); return true; }, getRequestHeaders: () => ({ \"Content-Type\": \"application/json\" }) };`,
     "Object.defineProperties(sillyTavern, {",
-    "  chat: { get: () => sillyTavernChatCache, configurable: true },",
+    "  chat: { get: ensureSillyTavernChatCache, configurable: true },",
     "  characters: { get: () => helperBridge.getCharactersForContext(), configurable: true },",
     "  characterId: { get: () => snapshot.characterName ? \"0\" : undefined, configurable: true },",
     "  this_chid: { get: () => snapshot.characterName ? 0 : undefined, configurable: true },",
@@ -7982,6 +8003,7 @@ const ChatHtmlPreview = memo(function ChatHtmlPreview({
     (frame: HTMLIFrameElement | null) => {
       const previousFrame = frameRef.current;
       if (previousFrame !== frame) {
+        if (previousFrame) disconnectHtmlPreviewScripts(previousFrame);
         loadSyncTimersRef.current.forEach((cancel) => cancel());
         loadSyncTimersRef.current = [];
         if (!frame) initializedFrameRef.current = null;
@@ -15419,6 +15441,7 @@ export function App() {
         deleteMessages: (indexes) => {
           const indexSet = new Set(indexes);
           commitChatMessages(chatMessagesRef.current.filter((_message, index) => !indexSet.has(index)));
+          tavernScriptRuntimeRef.current?.syncChat();
         },
         generate: async (prompt, options) =>
           await generateHtmlPreviewTextRef.current({
@@ -15491,6 +15514,14 @@ export function App() {
         "*",
       );
     };
+
+    // A script may call SillyTavern.saveChat() immediately after a preview
+    // write. Keep its mutable chat cache current before it can save stale rows.
+    function updatePreviewMessages(messages: ChatMessage[]) {
+      chatMessagesRef.current = messages;
+      setChatMessages(messages);
+      tavernScriptRuntimeRef.current?.syncChat();
+    }
 
     async function handleHtmlPreviewMessage(event: MessageEvent) {
       const data = event.data;
@@ -15635,9 +15666,20 @@ export function App() {
               const call = payload as { name?: unknown; method?: unknown; args?: unknown };
               const name = String(call.name ?? "");
               if (!request.globals.includes(name)) throw new Error("未请求的脚本接口。");
-              const value = await runtime.callScriptExport(name, String(call.method ?? ""), Array.isArray(call.args) ? call.args : []);
-              await flushTavernPersistenceRef.current();
-              result = { result: value, scriptExports: getExports() };
+              if (call.method === "subscribe" && event.ports[0]) {
+                const owner = runtime;
+                const index = context.currentMessageIndex;
+                if (htmlPreviewFrameRefs.current.get(payload.id) !== frame) return;
+                await subscribeHtmlPreviewScript(frame, event.ports[0],
+                  notify => owner.callScriptExport(name, "subscribe", [notify]),
+                  () => owner.getScriptExportSnapshots([name], index),
+                );
+                result = true;
+              } else {
+                const value = await runtime.callScriptExport(name, String(call.method ?? ""), Array.isArray(call.args) ? call.args : []);
+                await flushTavernPersistenceRef.current();
+                result = { result: value, scriptExports: getExports() };
+              }
             }
           } else if (payload.operation === "triggerSlash") {
             if (typeof payload.command !== "string") throw new Error("酒馆命令内容为空。");
@@ -15684,8 +15726,7 @@ export function App() {
               };
             });
             messages.splice(resolveTavernCreateMessageInsertionIndex(payload.option, messages.length), 0, ...created);
-            chatMessagesRef.current = messages;
-            setChatMessages(messages);
+            updatePreviewMessages(messages);
             await flushTavernPersistenceRef.current();
             await waitForToolProgressPaint();
             result = true;
@@ -15703,8 +15744,7 @@ export function App() {
             const indexes = new Set(ids.map(Number).filter(Number.isInteger)
               .map((index) => index < 0 ? messages.length + index : index));
             const next = messages.filter((_, index) => !indexes.has(index));
-            chatMessagesRef.current = next;
-            setChatMessages(next);
+            updatePreviewMessages(next);
             await flushTavernPersistenceRef.current();
             result = true;
           } else if (payload.operation === "injectPrompts" || payload.operation === "uninjectPrompts") {
@@ -15957,8 +15997,7 @@ export function App() {
           const nextMessages = messages.map((message, index) =>
             index === messageIndex ? { ...message, variables: nextVariables } : message,
           );
-          chatMessagesRef.current = nextMessages;
-          setChatMessages(nextMessages);
+          updatePreviewMessages(nextMessages);
           return;
         }
 
@@ -16051,14 +16090,16 @@ export function App() {
           });
           if (requestedGreetingIndex !== null) {
             await selectRoleplayGreetingRef.current(requestedGreetingIndex);
+            // The selection owns the new row. Never replay the old message
+            // list after asynchronous worldbook initialization or a chat switch.
+            if (payload.updates.length === 1 || currentSession?.id !== activeChatSessionIdRef.current) return;
             nextMessages.forEach((message, index) => {
               if (message.source !== "roleplay-greeting") return;
               nextMessages[index] = chatMessagesRef.current.find((current) => current.id === message.id) ?? message;
             });
           }
           if (valuesEqual(messages, nextMessages)) return;
-          chatMessagesRef.current = nextMessages;
-          setChatMessages(nextMessages);
+          updatePreviewMessages(nextMessages);
         }
         return;
       }
@@ -23089,6 +23130,7 @@ export function App() {
         return cached.value;
       }
       const value: HtmlPreviewContext["messages"][number] = {
+        id: message.id,
         role: message.role,
         content: message.content,
         source: message.source,
@@ -27001,7 +27043,7 @@ export function App() {
       // frontend must still receive its own raw source at the matching index.
       const messages = [...htmlPreviewContextBase.messages];
       const formatPreviewMessage = (message: ChatMessage) => ({
-        role: message.role, content: message.content, source: message.source,
+        id: message.id, role: message.role, content: message.content, source: message.source,
         variables: message.variables ?? {}, extra: message.extra ?? {},
         ...(message.source === "roleplay-greeting" ? { tavernSwipeState: getTavernMessageSwipeState(message, {
           index: activeRoleplayGreetingIndex, greetings: activeRoleplayGreetings,
@@ -30665,9 +30707,13 @@ export function App() {
       throw new Error("已有生成任务正在运行，请等待完成或先停止当前生成。");
     }
     const triggerMessage = chatMessagesRef.current.at(-1);
-    if (!triggerMessage || triggerMessage.role !== "user" || !triggerMessage.content.trim()) {
+    if (!triggerMessage || isTavernHiddenMessage(triggerMessage) || !triggerMessage.content.trim()) {
       return false;
     }
+    if (isTavernSystemMessage(triggerMessage)) {
+      return Boolean(await generateTavernCommandMessageRef.current(chatMessagesRef.current, triggerMessage));
+    }
+    if (triggerMessage.role !== "user") return false;
     const prepared = await runTavernPreSendHooks(triggerMessage, triggerMessage.content);
     const preparedTriggerMessage = prepared.messages.find(
       (message) => message.id === triggerMessage.id,
