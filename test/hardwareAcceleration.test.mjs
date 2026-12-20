@@ -1,15 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hasVirtualDisplayAdapter, shouldDisableGpuCompositing, shouldDisableHardwareAcceleration } from "../electron/hardware-acceleration.mjs";
+import { shouldDisableHardwareAcceleration, shouldProbeWindowsDisplays, windowsDisplayCompatibilitySwitch } from "../electron/hardware-acceleration.mjs";
 
-test("Windows virtual displays use software window composition without disabling hardware acceleration", () => {
-  assert.equal(hasVirtualDisplayAdapter(["NVIDIA GeForce RTX 4090", "Intel(R) UHD Graphics 770"]), false);
-  for (const name of ["Parsec Virtual Display Adapter", "GameViewer Virtual Display Adapter", "MuMu Virtual Display Adapter", "Zako Display Adapter", "Indirect Display Device"]) assert.equal(hasVirtualDisplayAdapter([name]), true);
-  assert.equal(shouldDisableGpuCompositing({ platform: "win32", env: {}, virtualDisplayAdapterPresent: true }), true);
+test("idle and disabled virtual adapters do not force software composition on a physical screen", () => {
+  const active = { ConfigManagerErrorCode: 0, CurrentHorizontalResolution: 3840, CurrentVerticalResolution: 2160 };
+  const controllers = [
+    { ...active, Name: "NVIDIA GeForce RTX 4090" },
+    { ...active, Name: "MuMu Virtual Display Adapter", ConfigManagerErrorCode: 22 },
+    { Name: "GameViewer Virtual Display Adapter", ConfigManagerErrorCode: 0, CurrentHorizontalResolution: null, CurrentVerticalResolution: null },
+  ];
+  assert.equal(windowsDisplayCompatibilitySwitch([]), undefined);
+  assert.equal(windowsDisplayCompatibilitySwitch([controllers[0]]), undefined);
+  assert.equal(windowsDisplayCompatibilitySwitch(controllers), "disable-gpu-rasterization");
+  for (const Name of ["Parsec Virtual Display Adapter", "GameViewer Virtual Display Adapter", "MuMu Virtual Display Adapter", "Zako Display Adapter", "Indirect Display Device"]) {
+    assert.equal(windowsDisplayCompatibilitySwitch([...controllers, { ...active, Name }]), "disable-gpu-compositing");
+  }
+});
+
+test("Windows display compatibility preserves hardware acceleration and skips explicit overrides", () => {
+  assert.equal(shouldProbeWindowsDisplays({ platform: "win32", env: {} }), true);
   assert.equal(shouldDisableHardwareAcceleration({ platform: "win32", env: {} }), false, "WebGL and video acceleration stay available");
-  assert.equal(shouldDisableGpuCompositing({ platform: "win32", env: {}, virtualDisplayAdapterPresent: false }), false);
-  assert.equal(shouldDisableGpuCompositing({ platform: "linux", env: {}, virtualDisplayAdapterPresent: true }), false);
-  for (const value of ["1", "true", "on", "0", "false", "off"]) assert.equal(shouldDisableGpuCompositing({ platform: "win32", env: { RENGE_HARDWARE_ACCELERATION: value }, virtualDisplayAdapterPresent: true }), false);
+  assert.equal(shouldProbeWindowsDisplays({ platform: "linux", env: {} }), false);
+  for (const value of ["1", "true", "on", "0", "false", "off"]) assert.equal(shouldProbeWindowsDisplays({ platform: "win32", env: { RENGE_HARDWARE_ACCELERATION: value } }), false);
 });
 
 test("disables hardware acceleration for NVIDIA on Linux X11", () => {

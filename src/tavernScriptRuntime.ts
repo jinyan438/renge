@@ -445,6 +445,28 @@ function installParentSideEffectTracker(
           (node instanceof hostGlobal.Element && node.contains(protectedAppRoot))),
     );
 
+  // A floating handbook can keep the entire chat repainting at the monitor's
+  // refresh rate for a single blinking alert. Let it blink twice, then leave
+  // the badge visible. Listen for iterations so late alerts and re-created
+  // frames work without polling or walking the card's DOM.
+  const overlayListeners = new hostGlobal.AbortController();
+  const limitBadgeBlink = (event: AnimationEvent) => {
+    const badge = event.target as Element | null;
+    if (!/blink/i.test(event.animationName) || !badge?.matches?.('button[aria-expanded] > svg[aria-hidden="true"]')) return;
+    for (const animation of badge.getAnimations()) {
+      if (!("animationName" in animation) || animation.animationName !== event.animationName) continue;
+      const effect = animation.effect;
+      if (effect?.getTiming().iterations === Infinity) effect.updateTiming({ iterations: 2 });
+    }
+  };
+  hostDocument.addEventListener("load", (event) => {
+    const frame = event.target;
+    if (!(frame instanceof hostGlobal.HTMLIFrameElement) || frame.style.position !== "fixed" ||
+        baselineNodes.has(frame) || isProtectedTree(frame)) return;
+    frame.contentDocument?.addEventListener("animationiteration", limitBadgeBlink, { signal: overlayListeners.signal });
+  }, { capture: true, signal: overlayListeners.signal });
+  restoreCallbacks.push(() => overlayListeners.abort());
+
   const isMessageContentTarget = (node: Node, replaceContents: boolean) => {
     const element = node instanceof hostGlobal.Element ? node : node.parentElement;
     const messageText = element?.closest(".mes_text");

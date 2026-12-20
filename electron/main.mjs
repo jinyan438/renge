@@ -58,7 +58,7 @@ import {
 } from "./sidebar-files.mjs";
 import { createSidebarTerminalManager } from "./sidebar-terminal.mjs";
 import { workspaceFileOperation } from "../workspace-files-store.mjs";
-import { hasVirtualDisplayAdapter, shouldDisableGpuCompositing, shouldDisableHardwareAcceleration } from "./hardware-acceleration.mjs";
+import { shouldDisableHardwareAcceleration, shouldProbeWindowsDisplays, windowsDisplayCompatibilitySwitch } from "./hardware-acceleration.mjs";
 import { createTextContextMenuTemplate } from "./text-context-menu.mjs";
 import { createDesktopWindowManager } from "./desktop-windows.mjs";
 import { createComputerUseManager } from "./computer-use.mjs";
@@ -491,12 +491,13 @@ function configureElectronRendering() {
     app.disableHardwareAcceleration();
     return;
   }
-  if (shouldDisableGpuCompositing({ virtualDisplayAdapterPresent: true })) {
+  if (shouldProbeWindowsDisplays()) {
     try {
-      const names = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-        "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name"],
-      { encoding: "utf8", windowsHide: true, timeout: 3_000, stdio: ["ignore", "pipe", "ignore"] }).split(/\r?\n/);
-      if (hasVirtualDisplayAdapter(names)) app.commandLine.appendSwitch("disable-gpu-compositing");
+      const controllers = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_VideoController | Select-Object Name,ConfigManagerErrorCode,CurrentHorizontalResolution,CurrentVerticalResolution)"],
+      { encoding: "utf8", windowsHide: true, timeout: 3_000, stdio: ["ignore", "pipe", "ignore"] });
+      const compatibilitySwitch = windowsDisplayCompatibilitySwitch(JSON.parse(controllers));
+      if (compatibilitySwitch) app.commandLine.appendSwitch(compatibilitySwitch);
     } catch {
       // Keep the configured renderer if Windows cannot enumerate adapters.
     }

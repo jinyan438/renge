@@ -20,6 +20,16 @@ try {
   const seed = createTavernVisualSeed();
   const card = seed.characterCards[0];
   card.tavernScripts[0].content += `
+    const handbook = host.createElement("iframe");
+    handbook.id = "floating-handbook";
+    handbook.style.cssText = "position:fixed;left:0;bottom:0;width:60px;height:60px;pointer-events:none";
+    host.body.appendChild(handbook);
+    const panel = handbook.contentDocument;
+    panel.open();
+    panel.write('<style>@keyframes inkBlink{50%{opacity:.3}} @keyframes spin{to{transform:rotate(1turn)}}' +
+      '#alert{animation:inkBlink 80ms infinite forwards} #progress{animation:spin 1s infinite} #finite{animation:inkBlink 80ms 4 forwards}</style>' +
+      '<button aria-expanded="false"><svg aria-hidden="true" id="alert"></svg><svg aria-hidden="true" id="progress"></svg><svg aria-hidden="true" id="finite"></svg></button>');
+    panel.close();
     parent.SceneEvents = {
       subscribe(fn) {
         fn("ready");
@@ -66,6 +76,14 @@ try {
   };
   const chooser = chat.frameLocator(".chat-html-frame");
   await chooser.locator('body[data-scene="ready"]').waitFor();
+  await chat.waitForFunction(() => {
+    const panel = document.querySelector("#floating-handbook")?.contentDocument;
+    return panel?.getElementById("alert")?.getAnimations()[0]?.playState === "finished";
+  });
+  assert.deepEqual(await chat.locator("#floating-handbook").evaluate(frame => {
+    const panel = frame.contentDocument;
+    return ["alert", "progress", "finite"].map(id => panel.getElementById(id).getAnimations()[0].effect.getTiming().iterations);
+  }), [2, Infinity, 4], "idle alert blinks settle while progress indicators and finite animations keep their timing");
   await chooser.getByRole("button", {name:"进入清晨", exact:true}).click();
   await assertVisuals("清晨", "07:20 · 旅店");
   assert.equal(await chat.evaluate(() => window.hasSceneSubscription), false);
