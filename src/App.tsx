@@ -387,8 +387,7 @@ import {
 import { getChatBubbleCopyContent, writeTextToClipboard } from "./chatClipboardUtils";
 import {
   areJsonValuesEqual,
-  canPreservePersistentCharacterCards,
-  compactCharacterCardsForPersistentStore,
+  persistCharacterCardCovers,
   createPersistentReferenceBaseline,
   createChatSessionPatch,
   createShallowReferencePatch,
@@ -3479,7 +3478,6 @@ async function loadPersistentAppData(): Promise<PersistentAppDataLoadResult> {
 
 type CoalescedAppDataSave = {
   data: RengeAppData;
-  characterCardsStored: boolean;
   omitCharacterCards: boolean;
   promise: Promise<boolean>;
   resolve: (ok: boolean) => void;
@@ -3487,7 +3485,7 @@ type CoalescedAppDataSave = {
 
 let persistentAppDataSaveQueue: Promise<void> = Promise.resolve();
 let coalescedPendingAppDataSave: CoalescedAppDataSave | null = null;
-let lastCharacterCardsForPersistentStore: CharacterCard[] | null = null;
+const storedCharacterCovers = new Map<string, { source: string; url: string }>();
 let lastAppDataForPersistentStore: RengeAppData | null = null;
 let lastChatSessionsForPersistentStore: ChatSession[] = [];
 let persistentChatSessionVersions: Record<string, string> = {};
@@ -3507,47 +3505,29 @@ function reportAppDataSaveError(message: string) {
   window.dispatchEvent(new CustomEvent("renge-app-data-save-error", { detail: message }));
 }
 
-function compactAppDataForPersistentStore(
-  data: RengeAppData,
-  characterCardsStored: boolean,
-): RengeAppData {
-  if (!characterCardsStored) return data;
-  const characterCards = data.characterCards ?? [];
-  if (
-    !characterCards.some(
-      (card) =>
-        typeof card.avatarDataUrl === "string" &&
-        card.avatarDataUrl.startsWith("data:image/"),
-    )
-  ) {
-    return data;
-  }
-  return {
-    ...data,
-    characterCards: compactCharacterCardsForPersistentStore(characterCards),
-  };
-}
-
 async function executePersistentAppDataSave(
   data: RengeAppData,
-  characterCardsStored: boolean,
   replaceExistingData: boolean,
   omitCharacterCards: boolean,
 ): Promise<boolean> {
   try {
-    const persistentData = compactAppDataForPersistentStore(data, characterCardsStored);
-    const characterCards = data.characterCards ?? [];
-    const preserveStoredCharacterCards =
-      omitCharacterCards || lastCharacterCardsForPersistentStore === characterCards;
     const requestData = replaceExistingData
-      ? persistentData
+      ? { ...data }
       : createShallowReferencePatch(
-          persistentData,
+          data,
           lastAppDataForPersistentStore,
-          preserveStoredCharacterCards
-            ? new Set<keyof RengeAppData>(["characterCards"])
-            : undefined,
+          omitCharacterCards ? new Set<keyof RengeAppData>(["characterCards"]) : undefined,
         );
+    // A session-only save must not mark pending character changes as saved.
+    const baseline = omitCharacterCards && !replaceExistingData
+      ? { ...data, characterCards: lastAppDataForPersistentStore?.characterCards }
+      : data;
+    if (requestData.characterCards) {
+      requestData.characterCards = await persistCharacterCardCovers(
+        requestData.characterCards,
+        storedCharacterCovers,
+      );
+    }
     const patchExistingData = !replaceExistingData;
     const sessionPatch = patchExistingData ? createChatSessionPatch(
       data.chatSessions ?? [], lastChatSessionsForPersistentStore, persistentChatSessionVersions,
@@ -3562,8 +3542,7 @@ async function executePersistentAppDataSave(
         new Set<keyof RengeAppData>(["updatedAt"]),
       )
     ) {
-      lastCharacterCardsForPersistentStore = characterCards;
-      lastAppDataForPersistentStore = data;
+      lastAppDataForPersistentStore = baseline;
       lastChatSessionsForPersistentStore = data.chatSessions ?? [];
       return true;
     }
@@ -3574,8 +3553,7 @@ async function executePersistentAppDataSave(
       error?: string; sessionVersions?: Record<string, string>;
     };
     if (response.ok) {
-      lastCharacterCardsForPersistentStore = characterCards;
-      lastAppDataForPersistentStore = data;
+      lastAppDataForPersistentStore = baseline;
       lastChatSessionsForPersistentStore = data.chatSessions ?? [];
       if (replaceExistingData) persistentChatSessionVersions = payload.sessionVersions ?? {};
       // Unchanged local sessions retain their original versions: adopting a
@@ -3600,14 +3578,12 @@ async function executePersistentAppDataSave(
 
 async function savePersistentAppData(
   data: RengeAppData,
-  characterCardsStored = false,
   replaceExistingData = false,
   omitCharacterCards = false,
 ): Promise<boolean> {
   if (!replaceExistingData && coalescedPendingAppDataSave) {
     coalescedPendingAppDataSave.data = data;
-    coalescedPendingAppDataSave.characterCardsStored = characterCardsStored;
-    coalescedPendingAppDataSave.omitCharacterCards = omitCharacterCards;
+    coalescedPendingAppDataSave.omitCharacterCards &&= omitCharacterCards;
     return coalescedPendingAppDataSave.promise;
   }
 
@@ -3618,7 +3594,6 @@ async function savePersistentAppData(
     });
     const slot: CoalescedAppDataSave = {
       data,
-      characterCardsStored,
       omitCharacterCards,
       promise,
       resolve: resolvePending,
@@ -3631,7 +3606,6 @@ async function savePersistentAppData(
       const capturedPocketRevisions = capturePocketPendingRevisions();
       const ok = await executePersistentAppDataSave(
         slot.data,
-        slot.characterCardsStored,
         false,
         slot.omitCharacterCards,
       );
@@ -3648,7 +3622,7 @@ async function savePersistentAppData(
   coalescedPendingAppDataSave = null;
   const capturedPocketRevisions = capturePocketPendingRevisions();
   const operation = persistentAppDataSaveQueue.then(async () => {
-    const ok = await executePersistentAppDataSave(data, characterCardsStored, true, omitCharacterCards);
+    const ok = await executePersistentAppDataSave(data, true, omitCharacterCards);
     if (ok) clearPocketPendingRevisions(capturedPocketRevisions);
     return ok;
   });
@@ -3664,7 +3638,7 @@ async function clearPersistentAppData(): Promise<boolean> {
     try {
       const response = await fetch("/api/app-data", { method: "DELETE" });
       if (response.ok) {
-        lastCharacterCardsForPersistentStore = null;
+        storedCharacterCovers.clear();
         lastAppDataForPersistentStore = null;
         lastChatSessionsForPersistentStore = [];
         persistentChatSessionVersions = {};
@@ -3843,7 +3817,9 @@ function persistAppDataToLocalStores(
     lastCharacterCardsForLocalStorage = characterCards;
     setLocalStorageJsonSafely(
       CHARACTER_CARDS_STORAGE_KEY,
-      characterCards.map((card) => ({ ...card, avatarDataUrl: "" })),
+      characterCards.map((card) =>
+        card.avatarDataUrl.startsWith("data:image/") ? { ...card, avatarDataUrl: "" } : card,
+      ),
     );
   }
   setLocalStorageValueSafely(
@@ -16562,7 +16538,8 @@ export function App() {
     const blocked = characterCardsPersistenceBlockedRef.current;
     const cardsStored = persistAppDataToLocalStores(snapshot, false, blocked, !persistentStoreReadyRef.current);
     if (persistentStoreReadyRef.current) {
-      if (!await savePersistentAppData(snapshot, await cardsStored, false, blocked)) {
+      await cardsStored;
+      if (!await savePersistentAppData(snapshot, false, blocked)) {
         throw new Error("酒馆脚本数据写入磁盘失败，请重试保存。");
       }
     } else if (
@@ -16597,22 +16574,16 @@ export function App() {
         ? persistentData.characterCards
         : [];
       const hasPersistentCharacterCards = persistentCharacterCards.length > 0;
-      const persistentCharacterCardsAlreadyCompacted =
-        canPreservePersistentCharacterCards(persistentCharacterCards);
-      const characterCardsNeedMigration =
-        hasPersistentCharacterCards && !persistentCharacterCardsAlreadyCompacted;
       const loadedDatabaseCharacterCards = hasPersistentCharacterCards
         ? []
         : await loadCharacterCardsFromDatabase();
       const characterCardDatabaseReadFailed = loadedDatabaseCharacterCards === null;
       const databaseCharacterCards = loadedDatabaseCharacterCards ?? [];
-      const loadedDatabaseCharacterCardAvatars =
-        hasPersistentCharacterCards &&
-        persistentCharacterCards.some(
-          (card) => isObjectRecord(card) && !String(card.avatarDataUrl ?? ""),
-        )
-          ? await loadCharacterCardAvatarsFromDatabase()
-          : new Map<string, string>();
+      const loadedDatabaseCharacterCardAvatars = await loadCharacterCardAvatarsFromDatabase(
+        persistentCharacterCards
+          .filter((card) => typeof card?.id === "string" && !card.avatarDataUrl)
+          .map((card) => card.id),
+      );
       const characterCardAvatarDatabaseReadFailed =
         loadedDatabaseCharacterCardAvatars === null;
       const databaseCharacterCardAvatars =
@@ -16706,23 +16677,23 @@ export function App() {
           }
         })(),
       );
-      const normalizedCharacterCards =
-        hasPersistentCharacterCards
+      const localCovers = new Map(characterCards.map((card) => [card.id, card.avatarDataUrl]));
+      const normalizedCharacterCards = hasPersistentCharacterCards
         ? persistentCharacterCards
             .map((card, index) => normalizeStoredCharacterCard(card, index))
             .map((card) => {
               if (card.avatarDataUrl) return card;
-              const databaseAvatar = databaseCharacterCardAvatars.get(card.id);
-              return databaseAvatar
-                ? { ...card, avatarDataUrl: databaseAvatar }
-                : card;
+              const cover = databaseCharacterCardAvatars.get(card.id) || localCovers.get(card.id);
+              return cover ? { ...card, avatarDataUrl: cover } : card;
             })
         : databaseCharacterCards.length > 0
           ? databaseCharacterCards
           : loadCharacterCardsFromStorage(CHARACTER_CARDS_STORAGE_KEY);
-      const characterCardsAlreadyStored =
-        persistentCharacterCardsAlreadyCompacted ||
-        (!hasPersistentCharacterCards && databaseCharacterCards.length > 0);
+      const characterCardsAlreadyStored = hasPersistentCharacterCards
+        ? !persistentCharacterCards.some((card) =>
+            typeof card?.avatarDataUrl === "string" && card.avatarDataUrl.startsWith("data:image/"),
+          )
+        : databaseCharacterCards.length > 0;
       if (characterCardsAlreadyStored) {
         lastCharacterCardsForDatabase = normalizedCharacterCards;
         lastCharacterCardsDatabaseSave = Promise.resolve(true);
@@ -16730,9 +16701,6 @@ export function App() {
       const characterCardsPersistenceBlocked =
         characterCardDatabaseReadFailed || characterCardAvatarDatabaseReadFailed;
       characterCardsPersistenceBlockedRef.current = characterCardsPersistenceBlocked;
-      lastCharacterCardsForPersistentStore = characterCardsPersistenceBlocked
-        ? normalizedCharacterCards
-        : null;
       const normalizedUserProfileState = persistentData && ("userProfiles" in persistentData || "userProfile" in persistentData)
         ? normalizeUserProfiles(persistentData.userProfiles, persistentData.activeUserProfileId, persistentData.userProfile)
         : loadUserProfiles();
@@ -16887,11 +16855,7 @@ export function App() {
           aiAvatarSettings: compactedAiAvatars.settings,
         };
       }
-      if (
-        persistentData &&
-        Object.keys(persistentData).length > 0 &&
-        (!characterCardsNeedMigration || characterCardsPersistenceBlocked)
-      ) {
+      if (persistentData && Object.keys(persistentData).length > 0) {
         const dirtyKeys = new Set<keyof RengeAppData>();
         if (aiAvatarsNeedMigration) {
           dirtyKeys.add("chatSessions");
@@ -17195,20 +17159,10 @@ export function App() {
       pendingBaseline.persistedData,
       pendingBaseline.dirtyKeys,
     );
-    const currentCharacterCards = currentData.characterCards ?? [];
-    const compactedCharacterCards = compactCharacterCardsForPersistentStore(
-      currentCharacterCards,
-    );
-    const persistedCharacterCards = pendingBaseline.persistedData.characterCards;
-    const preservePersistentCharacterCards =
-      characterCardsPersistenceBlockedRef.current ||
-      (Array.isArray(persistedCharacterCards) &&
-        areJsonValuesEqual(compactedCharacterCards, persistedCharacterCards));
-    if (preservePersistentCharacterCards) {
-      baseline.characterCards = currentCharacterCards;
-      lastCharacterCardsForPersistentStore = currentCharacterCards;
-    } else {
-      lastCharacterCardsForPersistentStore = null;
+    // Compare restored covers with the actual disk values. An IndexedDB-only
+    // image must remain dirty until it has a durable copy in app data.
+    if (characterCardsPersistenceBlockedRef.current) {
+      baseline.characterCards = currentData.characterCards;
     }
     lastAppDataForPersistentStore = baseline;
   }, [appDataLoaded, buildCurrentAppData]);
@@ -17227,14 +17181,9 @@ export function App() {
           !persistentStoreReadyRef.current,
         );
         if (persistentStoreReadyRef.current) {
-          void characterCardsStored.then((stored) => {
+          void characterCardsStored.then(() => {
             if (appDataPersistenceSuspendedRef.current) return false;
-            return savePersistentAppData(
-              snapshot,
-              stored,
-              false,
-              characterCardsPersistenceBlocked,
-            );
+            return savePersistentAppData(snapshot, false, characterCardsPersistenceBlocked);
           });
         }
       },
@@ -17256,14 +17205,9 @@ export function App() {
         !persistentStoreReadyRef.current,
       );
       if (persistentStoreReadyRef.current) {
-        void characterCardsStored.then((stored) => {
+        void characterCardsStored.then(() => {
           if (appDataPersistenceSuspendedRef.current) return false;
-          return savePersistentAppData(
-            snapshot,
-            stored,
-            false,
-            characterCardsPersistenceBlocked,
-          );
+          return savePersistentAppData(snapshot, false, characterCardsPersistenceBlocked);
         });
       }
     };
@@ -40075,7 +40019,7 @@ export function App() {
         // Save through the existing version-checked queue without rewriting
         // the character database or waiting for unrelated local stores.
         if (!persistentStoreReadyRef.current) { resolve(); return; }
-        void savePersistentAppData(buildCurrentAppData(), false, false, true).then((saved) => {
+        void savePersistentAppData(buildCurrentAppData(), false, true).then((saved) => {
           if (saved) resolve();
           else reject(new Error("会话保存失败，请重试重置"));
         }, reject);

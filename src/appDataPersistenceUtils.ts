@@ -119,22 +119,49 @@ export function createChatSessionPatch<T extends { id: string }>(
   };
 }
 
-export function canPreservePersistentCharacterCards(
-  cards: ReadonlyArray<{ avatarDataUrl?: unknown }>,
-) {
-  return cards.length > 0 && !cards.some(
-    (card) =>
-      typeof card.avatarDataUrl === "string" &&
-      card.avatarDataUrl.startsWith("data:image/"),
-  );
+export async function persistAppImageDataUrl(dataUrl: string): Promise<string> {
+  if (!dataUrl.startsWith("data:image/") || typeof fetch !== "function") return dataUrl;
+  // Both the desktop and Android asset endpoints accept at most 8 MiB.
+  if (dataUrl.length > Math.ceil(8 * 1024 * 1024 / 3) * 4 + 64) return dataUrl;
+  try {
+    const response = await fetch("/api/app-data/assets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dataUrl }),
+    });
+    if (!response.ok) return dataUrl;
+    const payload = (await response.json()) as { url?: unknown };
+    if (typeof payload.url === "string" && /^\/api\/app-data\/assets\/[\w-][\w.-]*$/.test(payload.url)) {
+      return payload.url;
+    }
+  } catch {
+    // Offline fallback keeps the original image in app data.
+  }
+  return dataUrl;
 }
 
-export function compactCharacterCardsForPersistentStore<
-  Card extends { avatarDataUrl?: unknown },
->(cards: readonly Card[]): Card[] {
-  return cards.map((card) =>
-    typeof card.avatarDataUrl === "string" && card.avatarDataUrl.startsWith("data:image/")
-      ? { ...card, avatarDataUrl: "" }
-      : card,
-  );
+type StoredCover = { source: string; url: string };
+
+export async function persistCharacterCardCovers<Card extends { id: string; avatarDataUrl: string }>(
+  cards: readonly Card[],
+  cache: Map<string, StoredCover>,
+): Promise<Card[]> {
+  // The app-data save queue serializes calls. Keep only current covers and
+  // upload one at a time so a large library doesn't duplicate all images at once.
+  const next = new Map<string, StoredCover>();
+  const result: Card[] = [];
+  for (const card of cards) {
+    const source = card.avatarDataUrl;
+    if (!source.startsWith("data:image/")) {
+      result.push(card);
+      continue;
+    }
+    const previous = cache.get(card.id);
+    const url = previous?.source === source ? previous.url : await persistAppImageDataUrl(source);
+    if (url !== source) next.set(card.id, { source, url });
+    result.push(url === source ? card : { ...card, avatarDataUrl: url });
+  }
+  cache.clear();
+  for (const [id, cover] of next) cache.set(id, cover);
+  return result;
 }

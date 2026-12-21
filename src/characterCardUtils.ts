@@ -467,40 +467,34 @@ export async function loadCharacterCardsFromDatabase() {
   }
 }
 
-export async function loadCharacterCardAvatarsFromDatabase() {
+export async function loadCharacterCardAvatarsFromDatabase(ids: readonly string[]) {
   const avatars = new Map<string, string>();
+  if (!ids.length) return avatars;
+  let database: IDBDatabase | null = null;
   try {
-    const database = await openCharacterCardDatabase();
+    database = await openCharacterCardDatabase();
+    const transaction = database.transaction(CHARACTER_CARD_STORE_NAME, "readonly");
+    const store = transaction.objectStore(CHARACTER_CARD_STORE_NAME);
     await new Promise<void>((resolve, reject) => {
-      const transaction = database.transaction(CHARACTER_CARD_STORE_NAME, "readonly");
-      const request = transaction.objectStore(CHARACTER_CARD_STORE_NAME).openCursor();
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) {
-          resolve();
-          return;
-        }
-        const card = cursor.value as unknown;
-        if (
-          isRecord(card) &&
-          typeof card.id === "string" &&
-          typeof card.avatarDataUrl === "string" &&
-          isStoredImageSource(card.avatarDataUrl)
-        ) {
-          avatars.set(card.id, card.avatarDataUrl);
-        }
-        cursor.continue();
-      };
-      request.onerror = () =>
-        reject(request.error ?? new Error("角色卡封面数据库读取失败。"));
+      transaction.oncomplete = () => resolve();
       transaction.onabort = () =>
         reject(transaction.error ?? new Error("角色卡封面数据库读取已中止。"));
+      // A single intentionally blank card should not deserialize the entire library.
+      for (const id of ids) {
+        const request = store.get(id);
+        request.onsuccess = () => {
+          const cover = request.result?.avatarDataUrl;
+          if (typeof cover === "string" && isStoredImageSource(cover)) avatars.set(id, cover);
+        };
+        request.onerror = () => reject(request.error ?? new Error("角色卡封面数据库读取失败。"));
+      }
     });
-    database.close();
+    return avatars;
   } catch {
     return null;
+  } finally {
+    database?.close();
   }
-  return avatars;
 }
 
 let characterCardDatabaseSaveQueue: Promise<void> = Promise.resolve();
@@ -636,12 +630,20 @@ function readTextChunk(chunk: PngChunk) {
   return null;
 }
 
+function isCharacterMetadataChunk(chunk: PngChunk) {
+  return (chunk.type === "tEXt" || chunk.type === "iTXt") &&
+    /^(chara|ccv3)\0/i.test(bytesToLatin1(chunk.data.subarray(0, 6)));
+}
+
 export function extractCharacterCardMetadataFromPng(bytes: Uint8Array) {
-  const chunks = parsePngChunks(bytes);
+  return extractCharacterCardMetadata(parsePngChunks(bytes));
+}
+
+function extractCharacterCardMetadata(chunks: PngChunk[]) {
   const candidates = chunks
+    .filter(isCharacterMetadataChunk)
     .map(readTextChunk)
     .filter((item): item is { keyword: string; value: string } => Boolean(item))
-    .filter((item) => ["chara", "ccv3"].includes(item.keyword.toLowerCase()))
     .sort((left, right) => Number(right.keyword.toLowerCase() === "ccv3") - Number(left.keyword.toLowerCase() === "ccv3"));
   for (const candidate of candidates) {
     try {
@@ -653,7 +655,7 @@ export function extractCharacterCardMetadataFromPng(bytes: Uint8Array) {
   throw new Error("PNG 中没有找到可读取的酒馆角色卡元数据（chara/ccv3）。");
 }
 
-function readFileAsDataUrl(file: File) {
+function readFileAsDataUrl(file: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
@@ -667,11 +669,19 @@ export async function importCharacterCardFile(file: File) {
   const importedAt = new Date().toISOString();
   if (lowerName.endsWith(".png") || file.type === "image/png") {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const metadata = extractCharacterCardMetadataFromPng(bytes);
+    const chunks = parsePngChunks(bytes);
+    const metadata = extractCharacterCardMetadata(chunks);
+    // The card fields are saved separately. Keep the original image chunks
+    // without duplicating large world books and scripts in the cover.
+    const cover = new Blob([
+      bytes.subarray(0, PNG_SIGNATURE.length),
+      ...chunks.filter((chunk) => !isCharacterMetadataChunk(chunk))
+        .map(({ start, end }) => bytes.subarray(start, end)),
+    ], { type: "image/png" });
     return normalizeCharacterCard(metadata, 0, {
       sourceFileName: file.name,
       sourceFormat: "sillytavern-png",
-      avatarDataUrl: await readFileAsDataUrl(file),
+      avatarDataUrl: await readFileAsDataUrl(cover),
       preserveId: false,
       importedAt,
     });
@@ -849,7 +859,14 @@ function decodeDataUrl(dataUrl: string) {
 }
 
 async function imageDataUrlToPngBytes(dataUrl: string) {
-  const bytes = decodeDataUrl(dataUrl);
+  let bytes: Uint8Array;
+  if (dataUrl.startsWith("/api/app-data/assets/")) {
+    const response = await fetch(dataUrl);
+    if (!response.ok) throw new Error(`无法读取角色卡封面（${response.status}）。`);
+    bytes = new Uint8Array(await response.arrayBuffer());
+  } else {
+    bytes = decodeDataUrl(dataUrl);
+  }
   if (hasPngSignature(bytes)) return bytes;
   if (typeof document === "undefined") throw new Error("当前环境无法将封面转换为 PNG。");
   return new Promise<Uint8Array>((resolve, reject) => {
@@ -884,8 +901,7 @@ export function embedCharacterCardMetadataInPng(
     isRecord(metadata) && stringValue(metadata.spec).toLowerCase().includes("v3");
   const output: Uint8Array[] = [PNG_SIGNATURE];
   chunks.forEach((chunk) => {
-    const textChunk = readTextChunk(chunk);
-    if (textChunk && ["chara", "ccv3"].includes(textChunk.keyword.toLowerCase())) return;
+    if (isCharacterMetadataChunk(chunk)) return;
     if (chunk.type === "IEND") {
       output.push(createPngChunk("tEXt", metadataBytes));
       if (isV3Metadata) output.push(createPngChunk("tEXt", ccv3MetadataBytes));

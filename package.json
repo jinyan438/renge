@@ -72,6 +72,7 @@
     "test:pocket-notes": "tsx --test test/pocketNotes.test.mjs && node --experimental-strip-types test/pocketNotesBrowser.test.mjs",
     "test:pocket-moments": "tsx --test test/pocketMoments.test.mjs && node --experimental-strip-types test/pocketMomentsBrowser.test.mjs",
     "test:character-card": "tsx --test test/characterCardRegexCompatibility.test.mjs",
+    "test:character-covers": "tsx test/characterCoverBrowser.test.mjs",
     "test:user-profiles": "node --experimental-strip-types --test test/userProfileUtils.test.mjs && node test/userProfilesBrowser.test.mjs"
   },
   "dependencies": {

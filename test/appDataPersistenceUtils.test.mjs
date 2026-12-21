@@ -3,8 +3,7 @@ import test from "node:test";
 import { createTavernSettingsStore } from "../src/tavernPersistenceUtils.ts";
 import {
   areJsonValuesEqual,
-  canPreservePersistentCharacterCards,
-  compactCharacterCardsForPersistentStore,
+  persistCharacterCardCovers,
   createPersistentReferenceBaseline,
   createShallowReferencePatch,
   hasMeaningfulPatchChanges,
@@ -113,40 +112,50 @@ test("ignores timestamp-only patches but keeps real changes", () => {
   );
 });
 
-test("only preserves character cards that are already compacted", () => {
-  assert.equal(
-    canPreservePersistentCharacterCards([
-      { avatarDataUrl: "data:image/png;base64,AAAA" },
-    ]),
-    false,
-  );
-  assert.equal(
-    canPreservePersistentCharacterCards([
-      { avatarDataUrl: "" },
-      { avatarDataUrl: "https://example.com/avatar.png" },
-    ]),
-    true,
-  );
-  assert.equal(canPreservePersistentCharacterCards([]), false);
+test("promotes a legacy IndexedDB cover into the disk patch without changing the live card", async (t) => {
+  const source = "data:image/png;base64,AAAA";
+  const url = "/api/app-data/assets/cover.png";
+  const card = { id: "card", avatarDataUrl: source, nickname: "original" };
+  const unchanged = { id: "other", avatarDataUrl: "/api/app-data/assets/other.png" };
+  const empty = { id: "empty", avatarDataUrl: "" };
+  const current = { characterCards: [card, unchanged, empty] };
+  const disk = { characterCards: [{ ...card, avatarDataUrl: "" }, unchanged, empty] };
+  const baseline = createPersistentReferenceBaseline(current, disk);
+  const patch = createShallowReferencePatch(current, baseline);
+  assert.equal(patch.characterCards, current.characterCards);
+
+  const cache = new Map();
+  const uploads = [];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    uploads.push([path, JSON.parse(init.body).dataUrl]);
+    return Response.json({ url });
+  });
+  const saved = await persistCharacterCardCovers(patch.characterCards, cache);
+  assert.deepEqual(saved, [{ ...card, avatarDataUrl: url }, unchanged, empty]);
+  assert.equal(card.avatarDataUrl, source);
+  const renamed = { ...card, nickname: "edited" };
+  assert.deepEqual(await persistCharacterCardCovers([renamed], cache), [{ ...renamed, avatarDataUrl: url }]);
+  assert.deepEqual(uploads, [["/api/app-data/assets", source]]);
+  await persistCharacterCardCovers([{ ...card, avatarDataUrl: "data:image/png;base64,BBBB" }], cache);
+  assert.equal(uploads.length, 2, "a replacement cover is uploaded even when the ID stays the same");
+  await persistCharacterCardCovers([], cache);
+  assert.equal(cache.size, 0);
 });
 
-test("compacts only embedded character covers before persistence comparison", () => {
-  const current = [
-    { id: "card-1", nickname: "", avatarDataUrl: "data:image/png;base64,AAAA" },
-    { id: "card-2", avatarDataUrl: "https://example.com/card.png" },
+test("keeps the full cover on disk when image persistence fails or returns an invalid URL", async (t) => {
+  const cards = [{ id: "card", avatarDataUrl: "data:image/png;base64,AAAA" }];
+  const cache = new Map();
+  const responses = [
+    () => { throw new Error("offline"); },
+    () => new Response(null, { status: 413 }),
+    () => Response.json({ url: "https://example.com/cover.png" }),
+    () => Response.json({ url: "/api/app-data/assets/cover.png" }),
   ];
-  assert.deepEqual(compactCharacterCardsForPersistentStore(current), [
-    { id: "card-1", nickname: "", avatarDataUrl: "" },
-    current[1],
-  ]);
-  assert.equal(
-    areJsonValuesEqual(
-      compactCharacterCardsForPersistentStore(current),
-      [
-        { id: "card-1", avatarDataUrl: "" },
-        { id: "card-2", avatarDataUrl: "https://example.com/card.png" },
-      ],
-    ),
-    false,
-  );
+  t.mock.method(globalThis, "fetch", async () => responses.shift()());
+  for (let index = 0; index < 3; index++) {
+    assert.deepEqual(await persistCharacterCardCovers(cards, cache), cards);
+    assert.equal(cache.size, 0, "a failed save can be retried");
+  }
+  const [saved] = await persistCharacterCardCovers(cards, cache);
+  assert.equal(saved.avatarDataUrl, "/api/app-data/assets/cover.png");
 });
