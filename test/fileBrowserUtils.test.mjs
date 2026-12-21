@@ -16,6 +16,7 @@ import {
   scopeWorkspaceHandleToSession,
 } from "../src/fileBrowserUtils.ts";
 import {
+  getPiSessionWorkspace,
   isDefaultWorkspaceKey,
   normalizeWorkspaceSessionPath,
 } from "../src/workspaceSessionUtils.ts";
@@ -37,6 +38,20 @@ test("keeps the default workspace isolated from persisted project paths", () => 
     normalizeWorkspaceSessionPath("E:\\AI\\project\\renge", ""),
     "E:\\AI\\project\\renge",
   );
+});
+
+test("Pi uses the session directory independently of the active desktop tool authorization", () => {
+  const path = "E:\\projects\\togobot";
+  const session = { workspaceKey: path, workspacePath: path };
+  const context = { kind: "electron", cwd: path, toolsEnabled: false };
+  assert.deepEqual(getPiSessionWorkspace(session), context);
+  assert.deepEqual(getPiSessionWorkspace(session, "E:\\another"), context);
+  assert.deepEqual(getPiSessionWorkspace(session, path), { ...context, toolsEnabled: true });
+  assert.deepEqual(getPiSessionWorkspace({ workspaceKey: "/tmp/project" }), { ...context, cwd: "/tmp/project" });
+  for (const workspaceKey of ["default", "browser:togobot", "android:root:/", "pc:http://server:" + path]) {
+    assert.equal(getPiSessionWorkspace({ workspaceKey, workspacePath: path }, path), undefined);
+  }
+  assert.equal(getPiSessionWorkspace(undefined, path), undefined);
 });
 
 test("normalizes and sorts directory listing payloads", () => {

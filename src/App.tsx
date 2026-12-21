@@ -518,6 +518,7 @@ import {
   scopeWorkspaceHandleToSession,
 } from "./fileBrowserUtils";
 import {
+  getPiSessionWorkspace,
   isDefaultWorkspaceKey,
   normalizeWorkspaceSessionPath,
 } from "./workspaceSessionUtils";
@@ -14393,17 +14394,15 @@ export function App() {
     await (piSessionResetPromisesRef.current.get(sessionId) ??
       (resetPending ? resetPiSession(sessionId) : undefined));
   };
-  const getPiWorkspacePayload = (sessionId: string) => {
+  const getPiWorkspacePayload = (sessionId: string, workspaceTools = false) => {
+    if (!window.rengeDesktop?.isElectron) return undefined;
     const session =
       chatSessionsRef.current.find((candidate) => candidate.id === sessionId) ??
       chatSessions.find((candidate) => candidate.id === sessionId);
-    if (!session || isDefaultWorkspaceKey(session.workspaceKey)) return undefined;
-    const cwd =
-      session?.workspacePath ??
-      (localWorkspaceHandle?.kind === "electron" ? localWorkspaceHandle.path : "");
-    return window.rengeDesktop?.isElectron && cwd
-      ? { kind: "electron" as const, cwd }
+    const authorizedPath = workspaceTools && localToolsEnabled && localWorkspaceHandle?.kind === "electron"
+      ? localWorkspaceHandle.path
       : undefined;
+    return getPiSessionWorkspace(session, authorizedPath);
   };
   const recordPiContextUsage = (
     sessionId: string,
@@ -28623,12 +28622,12 @@ export function App() {
         const runtime = chatRuntimesRef.current.get(requestSessionId);
         runtime.piRunId = piRunId;
         runtime.piReady = false;
+        const piWorkspace = usePiKernel
+          ? getPiWorkspacePayload(requestSessionId, options.includeTools && requestContextSettings.workspaceTools)
+          : undefined;
         const effectiveToolCount =
           chatToolsForRequest.length +
-          (usePiKernel && options.includeTools && requestContextSettings.workspaceTools &&
-          activeLocalToolsEnabled && activeFileToolsWorkspaceHandle?.kind === "electron"
-            ? 1
-            : 0) +
+          (piWorkspace?.toolsEnabled ? 1 : 0) +
           (usePiKernel && requestPiSkillPaths.length > 0 ? 1 : 0);
         const piReturnedToolCalls: ChatToolCall[] = [];
         const piIncompleteToolCalls = new Map<string, ChatToolCall>();
@@ -28961,6 +28960,7 @@ export function App() {
             ...(usePiKernel
               ? {
                   enableTools: options.includeTools,
+                  workspace: piWorkspace,
                   allowImageInputs: sendImageAttachmentsToProvider,
                   modelMaxOutputTokens: getProviderModelMaxOutputTokens(
                     requestProvider.modelMaxOutputTokens,
@@ -28980,15 +28980,6 @@ export function App() {
                     mcpServers: requestContextSettings.mcpTools
                       ? mcpServers.filter((server) => server.enabled)
                       : [],
-                  },
-                }
-              : {}),
-            ...(usePiKernel && options.includeTools && requestContextSettings.workspaceTools &&
-            activeLocalToolsEnabled && activeFileToolsWorkspaceHandle?.kind === "electron"
-              ? {
-                  workspace: {
-                    kind: "electron",
-                    cwd: activeFileToolsWorkspaceHandle.path,
                   },
                 }
               : {}),
@@ -29436,15 +29427,7 @@ export function App() {
                   ? mcpServers.filter((server) => server.enabled)
                   : [],
               },
-              ...(requestContextSettings.workspaceTools && activeLocalToolsEnabled &&
-              activeFileToolsWorkspaceHandle?.kind === "electron"
-                ? {
-                    workspace: {
-                      kind: "electron",
-                      cwd: activeFileToolsWorkspaceHandle.path,
-                    },
-                  }
-                : {}),
+              workspace: getPiWorkspacePayload(requestSessionId, requestContextSettings.workspaceTools),
               sessionId: requestSessionId,
               request: {
                 model: subAgentModelId,
@@ -32150,12 +32133,12 @@ export function App() {
         const runtime = chatRuntimesRef.current.get(requestSessionId);
         runtime.piRunId = piRunId;
         runtime.piReady = false;
+        const piWorkspace = usePiKernel
+          ? getPiWorkspacePayload(requestSessionId, options.includeTools && activeLlmContextSettings.workspaceTools)
+          : undefined;
         const effectiveToolCount =
           requestTools.length +
-          (usePiKernel && options.includeTools && activeLlmContextSettings.workspaceTools &&
-          activeLocalToolsEnabled && activeFileToolsWorkspaceHandle?.kind === "electron"
-            ? 1
-            : 0) +
+          (piWorkspace?.toolsEnabled ? 1 : 0) +
           (usePiKernel && requestPiSkillPaths.length > 0 ? 1 : 0);
         const piReturnedToolCalls: ChatToolCall[] = [];
         const piIncompleteToolCalls = new Map<string, ChatToolCall>();
@@ -32444,6 +32427,7 @@ export function App() {
             ...(usePiKernel
               ? {
                   enableTools: options.includeTools,
+                  workspace: piWorkspace,
                   allowImageInputs: sendImageAttachmentsToProvider,
                   modelMaxOutputTokens: getProviderModelMaxOutputTokens(
                     chatProvider.modelMaxOutputTokens,
@@ -32459,15 +32443,6 @@ export function App() {
                     mcpServers: activeLlmContextSettings.mcpTools
                       ? mcpServers.filter((server) => server.enabled)
                       : [],
-                  },
-                }
-              : {}),
-            ...(usePiKernel && options.includeTools && activeLlmContextSettings.workspaceTools &&
-            activeLocalToolsEnabled && activeFileToolsWorkspaceHandle?.kind === "electron"
-              ? {
-                  workspace: {
-                    kind: "electron",
-                    cwd: activeFileToolsWorkspaceHandle.path,
                   },
                 }
               : {}),

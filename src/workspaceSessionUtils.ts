@@ -14,3 +14,19 @@ export function normalizeWorkspaceSessionPath(
 export function isDefaultWorkspaceKey(workspaceKey: unknown) {
   return String(workspaceKey ?? "").trim() === DEFAULT_WORKSPACE_KEY;
 }
+
+export function getPiSessionWorkspace(
+  session: { workspaceKey: string; workspacePath?: string } | undefined,
+  authorizedPath?: string,
+) {
+  // Only desktop folders use an absolute path as their key. A PC connection
+  // can have the same path on a different machine.
+  if (!session || !/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(session.workspaceKey)) return undefined;
+  const cwd = normalizeWorkspaceSessionPath(session.workspaceKey, session.workspacePath);
+  if (!cwd) return undefined;
+  return {
+    kind: "electron" as const,
+    cwd,
+    toolsEnabled: authorizedPath === session.workspaceKey && authorizedPath === cwd,
+  };
+}

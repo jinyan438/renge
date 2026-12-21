@@ -612,6 +612,8 @@ export function createRengePiHost({
     const additionalSkillPaths = normalizePiSkillPaths(body?.piSkillPaths)
       .map((skillPath) => resolvePiSkillPath(skillPath, dataDir));
     const requestedToolsEnabled = body?.enableTools !== false;
+    // Older clients only sent workspace when native project tools were enabled.
+    const projectTrusted = workspace?.toolsEnabled !== false;
     const mcpConfig = normalizePiMcpConfig(body?.mcpConfig ?? body?.mcpServers ?? {});
     const hasMcpServers = requestedToolsEnabled && Object.keys(mcpConfig.mcpServers).length > 0;
     const toolsEnabled = shouldEnablePiTools(body?.enableTools, additionalSkillPaths);
@@ -620,7 +622,7 @@ export function createRengePiHost({
       : [];
     const nativeTools = toolsEnabled
       ? getPiNativeToolNames(workspace, {
-          fullToolsEnabled: requestedToolsEnabled,
+          fullToolsEnabled: requestedToolsEnabled && projectTrusted,
           skillsEnabled: additionalSkillPaths.length > 0,
         })
       : [];
@@ -761,7 +763,7 @@ export function createRengePiHost({
         promptMessageIndex: body?.piPromptMessageIndex,
       });
       run.compactionResources = { mcpConfig, hasMcpServers, additionalSkillPaths, systemPrompt: converted.systemPrompt };
-      const settingsManager = SettingsManager.create(cwd, agentDir);
+      const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
       settingsManager.applyOverrides({
         compaction,
         // A long reasoning phase can legitimately remain quiet for more than
@@ -777,6 +779,7 @@ export function createRengePiHost({
         cwd,
         agentDir,
         settingsManager,
+        noContextFiles: !projectTrusted,
         extensionFactories,
         // Reuse enabled Renge skills through Pi's native Skill loader.
         additionalSkillPaths,
@@ -1207,6 +1210,7 @@ export function createRengePiHost({
     const resources = entry.compactionResources ?? {};
     const resourceLoader = new DefaultResourceLoader({
       cwd: entry.cwd, agentDir, settingsManager: entry.settingsManager,
+      noContextFiles: !entry.settingsManager.isProjectTrusted(),
       additionalSkillPaths: resources.additionalSkillPaths ?? [],
       extensionFactories: resources.hasMcpServers ? [await createPiMcpAdapter(resources.mcpConfig, { agentDir })] : [],
       appendSystemPromptOverride: (base) => [...base, ...(resources.systemPrompt ? [appendPromptToSystemPrompt(resources.systemPrompt)] : [])],
