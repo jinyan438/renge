@@ -151,6 +151,7 @@ function shouldSkipElement(element: ReactElement): boolean {
 
 function stripSimpleMarkdownInline(text: string): string {
   return text
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\*\*/g, "")
     .replace(/__/g, "")
     .replace(/~~/g, "")
@@ -290,6 +291,7 @@ export function applyScoreHighlightsToReactNode(
   const ranges: HighlightRange[] = [];
   let compactCursor = 0;
   let nextUnitIndex = startUnitIndex;
+  let consecutiveMisses = 0;
 
   for (let i = startUnitIndex; i < units.length; i += 1) {
     const unit = units[i];
@@ -312,10 +314,12 @@ export function applyScoreHighlightsToReactNode(
     }
 
     if (matchPos < 0) {
-      // Stop advancing past the first unmatched unit when it belongs to a later markdown part.
-      break;
+      consecutiveMisses += 1;
+      if (consecutiveMisses >= 3) break;
+      continue;
     }
 
+    consecutiveMisses = 0;
     const absStart = compactToAbs[matchPos];
     const absEnd = compactToAbs[matchPos + matchedLen - 1] + 1;
     ranges.push({ start: absStart, end: absEnd, unit });

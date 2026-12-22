@@ -3470,6 +3470,7 @@ async function handleApi(request, response, pathname, dataFilePath, piHost, temp
         return;
       }
       const protectionEnabled = body.protectionEnabled !== false;
+      const userNickname = typeof body.userNickname === "string" ? body.userNickname : "";
       const controller = new AbortController();
       const onClose = () => {
         if (!response.writableEnded) controller.abort();
@@ -3479,6 +3480,7 @@ async function handleApi(request, response, pathname, dataFilePath, piHost, temp
         const result = await scoreReplyText({
           text,
           protectionEnabled,
+          userNickname,
           jevManager,
           signal: controller.signal,
         });

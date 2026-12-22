@@ -48,6 +48,7 @@ const STRUCT_KEYWORDS = new Set([
 ]);
 
 const MACRO_RE = /\{\{[^{}\n]{1,80}\}\}/g;
+const NAME_MACRO_RE = /^\{\{\s*(?:user|char)\s*\}\}$/i;
 const TAG_RE = /<\s*(\/?)\s*([A-Za-z][A-Za-z0-9_:.-]*)([^<>]*?)(\/?)>/gs;
 const CJK_TAG_RE = /<\s*(\/?)\s*([\u4e00-\u9fff]{1,6})\s*>/g;
 const FENCE_RE = /```[\s\S]*?(?:```|$)/g;
@@ -278,7 +279,9 @@ function scanStructure(text) {
       continue;
     }
     if (MACRO_TAGS.has(name)) {
-      macroPos.push(m.start);
+      if (name === "bot") {
+        macroPos.push(m.start);
+      }
       i += 1;
       continue;
     }
@@ -434,7 +437,9 @@ export function planReply(
   const protectedSpans = mergeSpans([...scanned.protectedSpans, ...fenceSpans, ...commentSpans]);
   const macroPos = [
     ...scanned.macroPos,
-    ...findAllMatches(MACRO_RE, input).map((m) => m.start),
+    ...findAllMatches(MACRO_RE, input)
+      .filter((m) => !NAME_MACRO_RE.test(m.groups[0]))
+      .map((m) => m.start),
   ];
 
   const boundaries = mergeSpans([...protectedSpans, ...scanned.keepTokens]);

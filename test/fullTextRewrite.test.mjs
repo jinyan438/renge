@@ -870,3 +870,99 @@ test("bubbleRewriteUtils toggles tiers, formats stats, and highlights React tree
   assert.ok(marks.some((m) => m.tier === "cliche" && m.className.includes("is-selected") && m.text === "复杂"));
   assert.ok(!marks.some((m) => String(m.text).includes("ignore_code")));
 });
+
+test("主神空间 greeting scores all prose paragraphs including {{user}} and short sandwiched segments", async () => {
+  const greeting = [
+    "不知昏过去了多久，仿佛做了一场漫长的梦，梦里全是跑不完的客户、加班到半夜的方案，还有老板那张写满“福报996”的脸。",
+    "",
+    "意识回笼的瞬间，{{user}}猛地睁开双眼。",
+    "",
+    "正胡思乱想间，光球表面凭空浮现出一行行黑色文字，像极了电脑里的宋体字：",
+    "",
+    "【欢迎{{user}}，来自编号CN-4419世界的幸存者，{{user}}。】",
+    "",
+    "【{{user}}是此空间当前唯一的绑定者。】",
+    "",
+    "【检测到绑定者首次进入，初始福利已发放。】",
+    "",
+    "【恭喜{{user}}获得：空间币 x 10000】",
+    "",
+    "{{setvar::coins::10000}}",
+    "<StatusBlock>",
+    "空间币：10000",
+    "</StatusBlock>",
+  ].join("\n");
+
+  const seenUnits = [];
+  const scored = await scoreReplyText({
+    text: greeting,
+    protectionEnabled: true,
+    userNickname: "林风",
+    jevManager: {
+      scoreUnitsDetailed: async (units) => {
+        seenUnits.push(...units);
+        return {
+          scores: units.map(() => 0.12),
+          reusedCount: 0,
+          computedCount: units.length,
+          reusedFlags: units.map(() => false),
+        };
+      },
+      scoreUnits: async (units) => units.map(() => 0.12),
+    },
+  });
+
+  // All 7 prose paragraphs must be scored; setvar macro and StatusBlock must be excluded
+  assert.equal(scored.units.length, 7);
+  assert.ok(seenUnits.some((u) => u.includes("不知昏过去了多久") && u.includes("福报996")));
+  assert.ok(seenUnits.some((u) => u.includes("意识回笼的瞬间，林风猛地睁开双眼。")));
+  assert.ok(seenUnits.some((u) => u.includes("正胡思乱想间")));
+  assert.ok(seenUnits.some((u) => u.includes("【欢迎林风，来自编号CN-4419世界的幸存者，林风。】")));
+  assert.ok(seenUnits.some((u) => u.includes("【林风是此空间当前唯一的绑定者。】")));
+  assert.ok(seenUnits.some((u) => u.includes("【检测到绑定者首次进入，初始福利已发放。】")));
+  assert.ok(seenUnits.some((u) => u.includes("【恭喜林风获得：空间币 x 10000】")));
+  assert.ok(!seenUnits.some((u) => u.includes("{{user}}")));
+  assert.ok(!seenUnits.some((u) => u.includes("setvar")));
+  assert.ok(!seenUnits.some((u) => u.includes("StatusBlock")));
+
+  // Raw unit spans still point verbatim to original source containing {{user}}
+  for (const unit of scored.units) {
+    assert.equal(greeting.slice(unit.start, unit.end), unit.rawText);
+  }
+  assert.ok(scored.units.some((u) => u.rawText.includes("{{user}}")));
+
+  // Rendered React tree with {{user}} -> 林风 highlights all 7 prose paragraphs
+  const renderedParagraphs = [
+    "不知昏过去了多久，仿佛做了一场漫长的梦，梦里全是跑不完的客户、加班到半夜的方案，还有老板那张写满“福报996”的脸。",
+    "意识回笼的瞬间，林风猛地睁开双眼。",
+    "正胡思乱想间，光球表面凭空浮现出一行行黑色文字，像极了电脑里的宋体字：",
+    "【欢迎林风，来自编号CN-4419世界的幸存者，林风。】",
+    "【林风是此空间当前唯一的绑定者。】",
+    "【检测到绑定者首次进入，初始福利已发放。】",
+    "【恭喜林风获得：空间币 x 10000】",
+  ].map((p, idx) => createElement("p", { key: idx, className: "chat-text-part" }, p));
+
+  const highlighted = applyScoreHighlightsToReactNode(
+    renderedParagraphs,
+    scored.units,
+    [],
+    (raw) => raw.replace(/\{\{\s*user\s*\}\}/gi, "林风"),
+  );
+  const matchedIndices = new Set();
+  const collectMarks = (node) => {
+    if (!node) return;
+    if (Array.isArray(node)) {
+      node.forEach(collectMarks);
+      return;
+    }
+    if (isValidElement(node)) {
+      if (node.type === "mark") {
+        matchedIndices.add(node.props["data-rewrite-unit-index"]);
+        return;
+      }
+      collectMarks(node.props.children);
+    }
+  };
+  collectMarks(highlighted);
+  assert.equal(matchedIndices.size, 7);
+});

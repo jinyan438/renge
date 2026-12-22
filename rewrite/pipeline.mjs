@@ -497,7 +497,7 @@ const SCORE_MARKER_RE = /【(?:\d+(?:\.\d+)?|NA)】/g;
 export function extractProseUnitsWithSpans(text, { protectionEnabled = true } = {}) {
   const source = String(text ?? "");
   const plan = protectionEnabled
-    ? planReply(source)
+    ? planReply(source, { minProseRatio: 0, maxSegments: Infinity, minRewriteChars: 1 })
     : {
         parts: [{ kind: "prose", text: source }],
         skipped: !source.trim(),
@@ -521,7 +521,6 @@ export function extractProseUnitsWithSpans(text, { protectionEnabled = true } = 
     const leadLen = part.text.length - part.text.trimStart().length;
     const core = part.text.trim();
     if (!core) continue;
-    if (plan.hasProtectedStructure && core.length < 60) continue;
 
     const coreOffset = currentOffset + leadLen;
     const partUnits = splitUnitsWithSpans(core, coreOffset);
@@ -578,6 +577,7 @@ function summarizeScoredUnits(scoredUnits, { reused = 0, computed = 0, elapsedMs
 export async function scoreReplyText({
   text,
   protectionEnabled = true,
+  userNickname = "",
   jevManager,
   signal,
 }) {
@@ -594,7 +594,10 @@ export async function scoreReplyText({
   }
 
   const startedAt = Date.now();
-  const unitTexts = units.map((u) => u.text);
+  const resolvedUserName = typeof userNickname === "string" ? userNickname.trim() : "";
+  const unitTexts = resolvedUserName
+    ? units.map((u) => u.text.replace(/\{\{\s*user\s*\}\}/gi, () => resolvedUserName))
+    : units.map((u) => u.text);
   let scores;
   let reusedCount = 0;
   let computedCount = 0;

@@ -33688,6 +33688,7 @@ export function App() {
         body: JSON.stringify({
           text: sourceText,
           protectionEnabled: fullTextRewriteSettings.protectionEnabled,
+          userNickname: userProfile.nickname,
         }),
       });
       const payload = (await response.json().catch(() => null)) as {
