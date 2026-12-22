@@ -37,6 +37,7 @@ public class BackgroundRuntimeService extends Service {
 
     private final IBinder binder = new LocalBinder();
     private final AtomicInteger activeGenerationRequests = new AtomicInteger();
+    private final AtomicInteger activeFrontendGenerations = new AtomicInteger();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable leaveForegroundRunnable = this::leaveForegroundGenerationMode;
 
@@ -117,6 +118,28 @@ public class BackgroundRuntimeService extends Service {
         return serverUrl;
     }
 
+    private boolean hasActiveWork() {
+        return activeGenerationRequests.get() > 0
+                || activeFrontendGenerations.get() > 0
+                || appInBackground
+                || phoneUseStop != null;
+    }
+
+    void setActiveFrontendGenerations(int count) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(() -> setActiveFrontendGenerations(count));
+            return;
+        }
+        int normalized = Math.max(0, count);
+        activeFrontendGenerations.set(normalized);
+        mainHandler.removeCallbacks(leaveForegroundRunnable);
+        if (normalized > 0) {
+            enterForegroundExecutionMode();
+        } else if (!hasActiveWork()) {
+            mainHandler.postDelayed(leaveForegroundRunnable, FOREGROUND_RELEASE_DELAY_MS);
+        }
+    }
+
     void setAppInBackground(boolean inBackground) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post(() -> setAppInBackground(inBackground));
@@ -126,7 +149,7 @@ public class BackgroundRuntimeService extends Service {
         mainHandler.removeCallbacks(leaveForegroundRunnable);
         if (inBackground) {
             enterForegroundExecutionMode();
-        } else if (activeGenerationRequests.get() == 0) {
+        } else if (!hasActiveWork()) {
             mainHandler.postDelayed(leaveForegroundRunnable, FOREGROUND_RELEASE_DELAY_MS);
         }
     }
@@ -141,30 +164,35 @@ public class BackgroundRuntimeService extends Service {
 
     private void handleGenerationRequestFinished() {
         int remaining = activeGenerationRequests.updateAndGet(value -> Math.max(0, value - 1));
-        if (remaining == 0) {
+        if (remaining == 0 && !hasActiveWork()) {
             mainHandler.removeCallbacks(leaveForegroundRunnable);
             mainHandler.postDelayed(leaveForegroundRunnable, FOREGROUND_RELEASE_DELAY_MS);
         }
     }
 
     private void enterForegroundExecutionMode() {
-        if ((activeGenerationRequests.get() == 0 && !appInBackground && phoneUseStop == null) || foreground) return;
-        Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            );
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
-        }
-        foreground = true;
+        if (!hasActiveWork()) return;
         acquirePowerLocks();
+        if (foreground) return;
+        Notification notification = buildNotification();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                );
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+            foreground = true;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to enter foreground execution mode", error);
+        }
     }
 
     private void leaveForegroundGenerationMode() {
-        if (activeGenerationRequests.get() != 0 || appInBackground || phoneUseStop != null) return;
+        if (hasActiveWork()) return;
         releasePowerLocks();
         if (foreground) {
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -174,7 +202,7 @@ public class BackgroundRuntimeService extends Service {
     }
 
     private void stopWhenIdle() {
-        if (boundClients == 0 && activeGenerationRequests.get() == 0 && !appInBackground) {
+        if (boundClients == 0 && !hasActiveWork()) {
             stopSelf();
         }
     }
@@ -204,10 +232,10 @@ public class BackgroundRuntimeService extends Service {
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
                 : new Notification.Builder(this);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        }
         if (phoneUseStop != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
-            }
             PendingIntent stop = PendingIntent.getService(this, 1,
                     new Intent(this, BackgroundRuntimeService.class).setAction(STOP_PHONE_USE),
                     pendingIntentFlags);
@@ -239,8 +267,11 @@ public class BackgroundRuntimeService extends Service {
         WifiManager wifiManager = (WifiManager) getApplicationContext()
                 .getSystemService(Context.WIFI_SERVICE);
         if (wifiManager != null) {
+            int wifiMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
             wifiLock = wifiManager.createWifiLock(
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                    wifiMode,
                     getPackageName() + ":conversation-generation"
             );
             wifiLock.setReferenceCounted(false);

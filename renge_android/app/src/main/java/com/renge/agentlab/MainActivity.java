@@ -29,6 +29,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 import android.webkit.ValueCallback;
@@ -59,7 +60,28 @@ public class MainActivity extends Activity {
     private static final String BROWSER_INTENT_SCHEME = "renge-browser";
     private static final String ANDROID_USER_AGENT_TOKEN = "RengeAgentLabAndroid";
 
-    private WebView webView;
+    private static final class KeepAliveWebView extends WebView {
+        private boolean keepAliveInBackground = true;
+
+        KeepAliveWebView(Context context) {
+            super(context);
+        }
+
+        void setKeepAliveInBackground(boolean enabled) {
+            keepAliveInBackground = enabled;
+        }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            if (keepAliveInBackground && visibility != View.VISIBLE) {
+                super.onWindowVisibilityChanged(View.VISIBLE);
+                return;
+            }
+            super.onWindowVisibilityChanged(visibility);
+        }
+    }
+
+    private KeepAliveWebView webView;
     private FrameLayout rootLayout;
     private AndroidBrowserHost androidBrowserHost;
     private BackgroundRuntimeService backgroundRuntimeService;
@@ -73,6 +95,7 @@ public class MainActivity extends Activity {
     private boolean backgroundRuntimeServiceBindingActive;
     private boolean appPageLoaded;
     private boolean activityPaused;
+    private int activeFrontendGenerations;
     private final AtomicReference<String> pendingPocketSession = new AtomicReference<>();
     private final Handler backgroundWebViewHandler = new Handler(Looper.getMainLooper());
     private final Runnable backgroundWebViewPulse = new Runnable() {
@@ -94,6 +117,7 @@ public class MainActivity extends Activity {
                     (BackgroundRuntimeService.LocalBinder) binder;
             backgroundRuntimeService = localBinder.getService();
             phoneUse = new PhoneUseBridge(MainActivity.this, backgroundRuntimeService);
+            backgroundRuntimeService.setActiveFrontendGenerations(activeFrontendGenerations);
             backgroundRuntimeService.setAppInBackground(activityPaused);
             try {
                 loadAppPage(backgroundRuntimeService.getServerUrl());
@@ -115,6 +139,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        updateForegroundKeepScreenOn(true);
         if (savedInstanceState == null) rememberPocketNotification(getIntent());
 
         rootLayout = new FrameLayout(this);
@@ -122,7 +147,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        webView = new WebView(this);
+        webView = new KeepAliveWebView(this);
         webView.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -210,6 +235,7 @@ public class MainActivity extends Activity {
                 if (androidWorkspaceBridge != null) {
                     androidWorkspaceBridge.injectApi();
                 }
+                syncWebViewBackgroundState(activityPaused);
             }
         });
 
@@ -511,17 +537,61 @@ public class MainActivity extends Activity {
         if (hasFocus && phoneUse != null) phoneUse.refreshAfterResume();
     }
 
+    void setActiveGenerationCount(int count) {
+        activeFrontendGenerations = Math.max(0, count);
+        if (backgroundRuntimeService != null) {
+            backgroundRuntimeService.setActiveFrontendGenerations(activeFrontendGenerations);
+        }
+    }
+
+    private void updateForegroundKeepScreenOn(boolean keepOn) {
+        if (keepOn) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    private void syncWebViewBackgroundState(boolean hidden) {
+        if (webView == null) return;
+        try {
+            webView.evaluateJavascript(
+                    "window.__rengeSetAndroidBackgroundState && window.__rengeSetAndroidBackgroundState("
+                            + hidden
+                            + ")",
+                    null
+            );
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        updateForegroundKeepScreenOn(true);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        updateForegroundKeepScreenOn(true);
         activityPaused = false;
         backgroundWebViewHandler.removeCallbacks(backgroundWebViewPulse);
         if (webView != null) {
             webView.resumeTimers();
             webView.onResume();
         }
+        syncWebViewBackgroundState(false);
         if (backgroundRuntimeService != null) {
             backgroundRuntimeService.setAppInBackground(false);
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (backgroundRuntimeService != null) {
+            backgroundRuntimeService.setAppInBackground(true);
         }
     }
 
@@ -532,12 +602,26 @@ public class MainActivity extends Activity {
             webView.resumeTimers();
             webView.onResume();
         }
+        syncWebViewBackgroundState(true);
         backgroundWebViewHandler.removeCallbacks(backgroundWebViewPulse);
         backgroundWebViewHandler.post(backgroundWebViewPulse);
         if (backgroundRuntimeService != null) {
             backgroundRuntimeService.setAppInBackground(true);
         }
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        updateForegroundKeepScreenOn(false);
+        if (webView != null) {
+            webView.resumeTimers();
+            webView.onResume();
+        }
+        if (backgroundRuntimeService != null) {
+            backgroundRuntimeService.setAppInBackground(true);
+        }
+        super.onStop();
     }
 
     @Override
@@ -555,6 +639,7 @@ public class MainActivity extends Activity {
         }
         if (backgroundRuntimeServiceBindingActive) {
             if (backgroundRuntimeService != null) {
+                backgroundRuntimeService.setActiveFrontendGenerations(0);
                 backgroundRuntimeService.setAppInBackground(false);
             }
             unbindService(backgroundRuntimeServiceConnection);
@@ -566,6 +651,7 @@ public class MainActivity extends Activity {
         if (androidWorkspaceBridge != null) androidWorkspaceBridge.dispose();
         androidWorkspaceBridge = null;
         if (webView != null) {
+            webView.setKeepAliveInBackground(false);
             webView.destroy();
         }
         super.onDestroy();

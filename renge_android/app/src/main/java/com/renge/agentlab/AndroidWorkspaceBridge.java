@@ -172,6 +172,15 @@ public class AndroidWorkspaceBridge {
     }
 
     @JavascriptInterface
+    public void setActiveGenerationCount(int count) {
+        activity.runOnUiThread(() -> {
+            if (activity instanceof MainActivity) {
+                ((MainActivity) activity).setActiveGenerationCount(count);
+            }
+        });
+    }
+
+    @JavascriptInterface
     public void scheduleBackgroundTimer(int timerId, long delayMs, boolean repeating) {
         if (timerId >= 0) return;
         long normalizedDelay = Math.max(0L, Math.min(Integer.MAX_VALUE, delayMs));

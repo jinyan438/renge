@@ -187,6 +187,11 @@ public class LocalWebServer {
             }
 
             request = request.withBody(readRequestBody(input, request.contentLength));
+            if (generationRequest) {
+                closeableSocket.setSoTimeout(0);
+                closeableSocket.setTcpNoDelay(true);
+                closeableSocket.setKeepAlive(true);
+            }
             if ("/html-preview-image".equals(request.path)) {
                 serveHtmlPreviewImage(request, output);
             } else if (isTavernStorageModule(request.path)) {
@@ -1283,7 +1288,7 @@ public class LocalWebServer {
             if (providerRequest.optBoolean("stream", false)) {
                 proxyStream(output, target.apiBaseUrl + endpoint, target.apiKey, providerRequest);
             } else {
-                proxyJson(output, target.apiBaseUrl + endpoint, target.apiKey, "POST", providerRequest);
+                proxyJson(output, target.apiBaseUrl + endpoint, target.apiKey, "POST", providerRequest, 0);
             }
             return;
         }
@@ -1723,7 +1728,7 @@ public class LocalWebServer {
         boolean status = request.path.endsWith("/status");
         HttpURLConnection connection = openConnection(base + (status ? "/models" : "/chat/completions"), key, upstream.optBoolean("stream") ? "text/event-stream" : "application/json");
         try {
-            if (!status && upstream.optBoolean("stream")) connection.setReadTimeout(0);
+            if (!status) connection.setReadTimeout(0);
             connection.setRequestMethod(status ? "GET" : "POST");
             for (Iterator<String> names = headers.keys(); names.hasNext();) {
                 String name = names.next();
@@ -1736,6 +1741,7 @@ public class LocalWebServer {
             int code = connection.getResponseCode();
             if (!status && upstream.optBoolean("stream") && code >= 200 && code < 300) {
                 writeHead(output, code, "text/event-stream;charset=utf-8", -1);
+                output.flush();
                 try (InputStream input = connection.getInputStream()) {
                     byte[] buffer = new byte[8192];
                     int count;
@@ -2168,7 +2174,19 @@ public class LocalWebServer {
             String method,
             JSONObject body
     ) throws IOException {
+        proxyJson(output, url, apiKey, method, body, 120000);
+    }
+
+    private void proxyJson(
+            OutputStream output,
+            String url,
+            String apiKey,
+            String method,
+            JSONObject body,
+            int readTimeoutMs
+    ) throws IOException {
         HttpURLConnection connection = openConnection(url, apiKey, body == null ? "application/json" : "application/json");
+        connection.setReadTimeout(readTimeoutMs);
         connection.setRequestMethod(method);
         if (body != null) {
             connection.setDoOutput(true);
@@ -2218,6 +2236,7 @@ public class LocalWebServer {
         }
 
         writeHead(output, status, contentType, -1);
+        output.flush();
         try (InputStream upstreamInput = connection.getInputStream()) {
             byte[] buffer = new byte[8192];
             int count;

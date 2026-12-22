@@ -1638,6 +1638,7 @@ type RengeAndroidNativeBridge = {
   notifyPocketMessage?(title: string, content: string, sessionId: string, senderId: string): void;
   takePocketNotificationSession?(): string | null;
   requestNotificationPermission?(): void;
+  setActiveGenerationCount?(count: number): void;
   openBrowser?(optionsJson: string): string;
   browserCommand?(optionsJson: string): string;
   browserRequest?(requestId: string, optionsJson: string): void;
@@ -13998,7 +13999,15 @@ export function App() {
   const [appDataLoaded, setAppDataLoaded] = useState(false);
   const [, refreshChatRuntimes] = useState(0);
   const chatRuntimesRef = useRef(createChatSessionRuntime<PendingChatInput>());
-  chatRuntimesRef.current.onChange = () => refreshChatRuntimes((version) => version + 1);
+  const lastAndroidGenerationCountRef = useRef(-1);
+  chatRuntimesRef.current.onChange = () => {
+    const activeCount = chatRuntimesRef.current.activeCount();
+    if (lastAndroidGenerationCountRef.current !== activeCount) {
+      lastAndroidGenerationCountRef.current = activeCount;
+      window.RengeAndroidNative?.setActiveGenerationCount?.(activeCount);
+    }
+    refreshChatRuntimes((version) => version + 1);
+  };
   const activeChatRuntime = chatRuntimesRef.current.get(activeChatSessionId);
   const chatStatus = activeChatRuntime.status;
   const setSessionChatStatus = (sessionId: string, update: SetStateAction<SessionRunStatus>) => {
@@ -16281,6 +16290,8 @@ export function App() {
   useEffect(() => () => {
     chatRuntimesRef.current.onChange = () => {};
     chatRuntimesRef.current.dispose();
+    lastAndroidGenerationCountRef.current = 0;
+    window.RengeAndroidNative?.setActiveGenerationCount?.(0);
   }, []);
 
   const beginChatGeneration = (sessionId = activeChatSessionIdRef.current) => {

@@ -104,6 +104,13 @@ export function createChatSessionRuntime<Input>() {
       sessions.delete(sessionId);
       runtime.onChange();
     },
+    activeCount() {
+      let count = 0;
+      for (const session of sessions.values()) {
+        if (session.controller !== null) count += 1;
+      }
+      return count;
+    },
     dispose() {
       for (const session of sessions.values()) session.controller?.abort();
       sessions.clear();

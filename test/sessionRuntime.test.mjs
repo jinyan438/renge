@@ -187,3 +187,19 @@ test("steering preserves the current result, skips old computer actions and corr
   assert.match(JSON.stringify(modelRequests.at(-1).messages), /当前计划中的电脑操控未执行/);
   assert.match(JSON.stringify(events), /corrected result/);
 });
+
+test("activeCount tracks concurrent runs across begin, finish, and dispose", () => {
+  const runtime = createChatSessionRuntime();
+  assert.equal(runtime.activeCount(), 0);
+  const a = runtime.begin("a");
+  assert.equal(runtime.activeCount(), 1);
+  const b = runtime.begin("b");
+  assert.equal(runtime.activeCount(), 2);
+  runtime.finish(a);
+  assert.equal(runtime.activeCount(), 1);
+  runtime.finish(a);
+  assert.equal(runtime.activeCount(), 1);
+  runtime.dispose();
+  assert.equal(runtime.activeCount(), 0);
+  assert.equal(b.signal.aborted, true);
+});

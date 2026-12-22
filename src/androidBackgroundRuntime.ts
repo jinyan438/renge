@@ -5,9 +5,11 @@ type AndroidBackgroundTimerBridge = {
 
 type BackgroundTimerWindow = Window & {
   eval(source: string): unknown;
+  document: Pick<Document, "visibilityState"> & Partial<Pick<Document, "hidden" | "dispatchEvent">>;
   RengeAndroidNative?: AndroidBackgroundTimerBridge;
   __rengeAndroidBackgroundTimersInstalled?: boolean;
   __rengeDispatchBackgroundTimer?: (timerId: number) => void;
+  __rengeSetAndroidBackgroundState?: (hidden: boolean) => void;
 };
 
 type NativeTimerEntry = {
@@ -102,6 +104,38 @@ export function installAndroidBackgroundTimerShim(host: BackgroundTimerWindow = 
       originalSetTimeout(() => {
         throw error;
       }, 0);
+    }
+  };
+
+  let androidBackgroundHidden = false;
+  let previousHiddenDescriptor: PropertyDescriptor | undefined;
+  let previousVisibilityDescriptor: PropertyDescriptor | undefined;
+  host.__rengeSetAndroidBackgroundState = (hidden) => {
+    const nextHidden = Boolean(hidden);
+    if (nextHidden === androidBackgroundHidden) return;
+    androidBackgroundHidden = nextHidden;
+    const doc = host.document;
+    if (nextHidden) {
+      previousHiddenDescriptor = Object.getOwnPropertyDescriptor(doc, "hidden");
+      previousVisibilityDescriptor = Object.getOwnPropertyDescriptor(doc, "visibilityState");
+      Object.defineProperty(doc, "hidden", { value: true, configurable: true });
+      Object.defineProperty(doc, "visibilityState", { value: "hidden", configurable: true });
+    } else {
+      if (previousHiddenDescriptor) {
+        Object.defineProperty(doc, "hidden", previousHiddenDescriptor);
+      } else {
+        delete (doc as { hidden?: boolean }).hidden;
+      }
+      if (previousVisibilityDescriptor) {
+        Object.defineProperty(doc, "visibilityState", previousVisibilityDescriptor);
+      } else {
+        delete (doc as { visibilityState?: DocumentVisibilityState }).visibilityState;
+      }
+      previousHiddenDescriptor = undefined;
+      previousVisibilityDescriptor = undefined;
+    }
+    if (typeof doc.dispatchEvent === "function") {
+      doc.dispatchEvent(new Event("visibilitychange"));
     }
   };
 
