@@ -1,8 +1,8 @@
 import { buildResponsesApiRequest } from "../src/responsesApiUtils.mjs";
+import { alignRewrittenToOriginalUnits } from "./alignment.mjs";
 import {
   classifyScoreTier,
   getRewriteSamplingPreset,
-  resolvePartialRewriteInstruction,
   resolveRewriteInstruction,
 } from "./instructions.mjs";
 import { planReply } from "./protection.mjs";
@@ -804,7 +804,8 @@ export async function runPartialTextRewrite({
 
   const reasoningParts = [];
   const replacements = [];
-  const instruction = resolvePartialRewriteInstruction(modelId, customInstruction);
+  let alignedTargetTotal = 0;
+  const instruction = resolveRewriteInstruction(modelId, customInstruction);
   let rewrittenChunks = 0;
 
   for (const partKey of partOrder) {
@@ -814,16 +815,7 @@ export async function runPartialTextRewrite({
       const chunkTargets = chunkUnits.filter((u) => tierSet.has(u.tier));
       if (chunkTargets.length === 0) continue;
 
-      const localIdByUnitIndex = new Map();
-      const targetByLocalId = new Map();
-      const localIds = [];
-      for (const target of chunkTargets) {
-        const localId = localIds.length + 1;
-        localIds.push(localId);
-        localIdByUnitIndex.set(target.index, localId);
-        targetByLocalId.set(localId, target);
-      }
-
+      const chunkTargetIndexSet = new Set(chunkTargets.map((t) => t.index));
       const markedPieces = [];
       for (let i = 0; i < chunkUnits.length; i += 1) {
         const unit = chunkUnits[i];
@@ -836,12 +828,7 @@ export async function runPartialTextRewrite({
         const scoreLabel = typeof unit.score === "number" && Number.isFinite(unit.score)
           ? unit.score.toFixed(3)
           : "NA";
-        const localId = localIdByUnitIndex.get(unit.index);
-        if (localId !== undefined) {
-          markedPieces.push(`<target id="${localId}">${unit.rawText}</target>【${scoreLabel}】`);
-        } else {
-          markedPieces.push(`${unit.rawText}【${scoreLabel}】`);
-        }
+        markedPieces.push(`${unit.rawText}【${scoreLabel}】`);
       }
 
       const prompt = instruction + markedPieces.join("");
@@ -856,7 +843,6 @@ export async function runPartialTextRewrite({
         preset,
         signal,
         fetchImpl,
-        stopReasoningBeforeTag: "<rewrite",
         onReasoning: async (delta) => {
           reasoningParts.push(delta);
           await emit({ type: "reasoning", delta });
@@ -868,16 +854,19 @@ export async function runPartialTextRewrite({
       });
       await emit({ type: "stage", stage: "rewrite:done" });
 
-      const parsed = parsePartialRewriteOutput(rewritten, localIds);
-      for (const [localId, replacement] of parsed.entries()) {
-        const target = targetByLocalId.get(localId);
-        if (!target) continue;
-        replacements.push({
-          start: target.start,
-          end: target.end,
-          replacement,
-        });
+      if (!rewritten) {
+        throw new Error("改文模型没有返回正文");
       }
+
+      const aligned = alignRewrittenToOriginalUnits(
+        chunkUnits,
+        rewritten,
+        chunkTargetIndexSet,
+      );
+      for (const item of aligned.replacements) {
+        replacements.push(item);
+      }
+      alignedTargetTotal += aligned.alignedTargetCount;
       rewrittenChunks += 1;
     }
   }
@@ -886,10 +875,10 @@ export async function runPartialTextRewrite({
     throw new Error("改文模型没有返回有效的局部改写结果");
   }
 
-  if (replacements.length < targetUnits.length) {
+  if (alignedTargetTotal < targetUnits.length) {
     await emit({
       type: "warning",
-      message: `局部改写已替换 ${replacements.length}/${targetUnits.length} 句`,
+      message: `局部改写已替换 ${alignedTargetTotal}/${targetUnits.length} 句`,
     });
   }
 
@@ -906,7 +895,7 @@ export async function runPartialTextRewrite({
     charsOut: content.length,
     rewrittenChunks,
     targetUnits: targetUnits.length,
-    replacedUnits: replacements.length,
+    replacedUnits: alignedTargetTotal,
     selectedTiers: tierList,
     seconds: Number(((Date.now() - startedAt) / 1000).toFixed(2)),
   };

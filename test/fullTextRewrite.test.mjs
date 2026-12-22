@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createElement, isValidElement } from "react";
 import { startRengeServer } from "../server.mjs";
+import { alignRewrittenToOriginalUnits } from "../rewrite/alignment.mjs";
 import {
   classifyScoreTier,
   DEFAULT_PARTIAL_REWRITE3_INSTRUCTION,
@@ -504,13 +505,13 @@ test("classifyScoreTier, scoreReplyText, parsePartialRewriteOutput, and runParti
     const body = await readJsonBody(req);
     const prompt = body.messages[0].content;
     seenPrompts.push(prompt);
-    const matches = Array.from(prompt.matchAll(/<target id="(\d+)"[^>]*>([\s\S]*?)<\/target>/g));
-    const reply = matches
-      .map((m) => `<rewrite id="${m[1]}">已改写${m[1]}：句子更利落。</rewrite>`)
-      .join("\n");
+    const rewrittenAll = [
+      "她推开房门，屋里飘着一股淡茶香。",
+      "窗外细雨沿着玻璃滑下，拖出细长的水迹。",
+      "她眼底掠过一丝难以察觉的波动，整个人都僵了一下。",
+    ].join("");
     writeSse(res, [
-      { choices: [{ delta: { reasoning_content: "仅润色选中句子。" } }] },
-      { choices: [{ delta: { content: reply } }] },
+      { choices: [{ delta: { content: `<think>先通读全文理清人物与视角，再逐句分析每个句子的 AI 腔与改法。</think>\n${rewrittenAll}` } }] },
       "[DONE]",
     ]);
   });
@@ -525,13 +526,15 @@ test("classifyScoreTier, scoreReplyText, parsePartialRewriteOutput, and runParti
       scoredUnits: scored.units,
       jevManager: mockJev,
     });
-    assert.ok(seenPrompts[0].includes(`<target id="1">${sNormal}</target>【0.280】`));
-    assert.ok(seenPrompts[0].includes(`<target id="2">${sCliche}</target>【0.620】`));
-    assert.ok(!seenPrompts[0].includes(`${sClean}</target>`));
+    assert.ok(seenPrompts[0].startsWith(DEFAULT_REWRITE4_INSTRUCTION));
+    assert.ok(!seenPrompts[0].includes("<target"));
     assert.ok(seenPrompts[0].includes(`${sClean}【0.080】`));
+    assert.ok(seenPrompts[0].includes(`${sNormal}【0.280】`));
+    assert.ok(seenPrompts[0].includes(`${sCliche}【0.620】`));
+    assert.ok(res1.reasoning.includes("先通读全文理清人物与视角"));
     assert.ok(res1.content.startsWith(sClean));
-    assert.ok(res1.content.includes("已改写1：句子更利落。"));
-    assert.ok(res1.content.includes("已改写2：句子更利落。"));
+    assert.ok(res1.content.includes("窗外细雨沿着玻璃滑下，拖出细长的水迹。"));
+    assert.ok(res1.content.includes("她眼底掠过一丝难以察觉的波动，整个人都僵了一下。"));
     assert.ok(!res1.content.includes(sNormal));
     assert.ok(!res1.content.includes(sCliche));
     assert.ok(res1.content.endsWith(statusBlock));
@@ -547,13 +550,76 @@ test("classifyScoreTier, scoreReplyText, parsePartialRewriteOutput, and runParti
       scoredUnits: scored.units,
       jevManager: mockJev,
     });
-    assert.ok(res2.content.startsWith("已改写1：句子更利落。"));
+    assert.ok(res2.content.startsWith("她推开房门，屋里飘着一股淡茶香。"));
     assert.ok(res2.content.includes(sNormal));
     assert.ok(res2.content.includes(sCliche));
     assert.ok(res2.content.endsWith(statusBlock));
   } finally {
     await mockRewrite.close();
   }
+});
+
+test("alignRewrittenToOriginalUnits handles 1:1 dialogue anchors, 1:2 splits, 2:1 merges, and mixed merges", () => {
+  // 1. 1:1 multi-paragraph with dialogue anchor
+  const origPara = [
+    "刚石动了动有些发麻的左臂，准备把这小子搭在自己身上的腿挪开。",
+    "胸口前的脑袋立刻不安分地蹭了两下，商洛迷迷糊糊地皱起眉头，闭着眼睛把刚石的腰抱得更紧了些。",
+    "“别乱动……再睡五分钟……”",
+  ];
+  const origUnits1 = origPara.map((text, idx) => ({
+    index: idx,
+    partIndex: 0,
+    para: idx,
+    start: origPara.slice(0, idx).join("\n\n").length + (idx > 0 ? 2 : 0),
+    end: origPara.slice(0, idx).join("\n\n").length + (idx > 0 ? 2 : 0) + text.length,
+    text,
+    rawText: text,
+  }));
+  const rewText1 = [
+    "刚石试着活动发麻的左臂，想把压在身上的腿拨到旁边。",
+    "胸前的脑袋马上不满地蹭了两下，商洛迷糊蹙眉，闭着眼反倒搂得更紧。",
+    "“别闹……再睡五分钟……”",
+  ].join("\n\n");
+  const a1 = alignRewrittenToOriginalUnits(origUnits1, rewText1, new Set([1]));
+  assert.equal(a1.alignedTargetCount, 1);
+  assert.equal(a1.replacements.length, 1);
+  assert.equal(a1.replacements[0].start, origUnits1[1].start);
+  assert.equal(a1.replacements[0].end, origUnits1[1].end);
+  assert.equal(a1.replacements[0].replacement, "胸前的脑袋马上不满地蹭了两下，商洛迷糊蹙眉，闭着眼反倒搂得更紧。");
+
+  // 2. 1:2 sentence split
+  const uSplit = [
+    { index: 0, partIndex: 0, para: 0, start: 0, end: 18, text: "她推开门走进客厅，放下钥匙。", rawText: "她推开门走进客厅，放下钥匙。" },
+    { index: 1, partIndex: 0, para: 0, start: 18, end: 52, text: "窗外的雨势越来越大，雷声在远方低低滚过，灯影在墙面剧烈晃动起来。", rawText: "窗外的雨势越来越大，雷声在远方低低滚过，灯影在墙面剧烈晃动起来。" },
+  ];
+  const rSplit = "她推门进了客厅，把钥匙放上桌面。外头雨越下越大。远处传来闷雷，墙上灯影跟着摇晃。";
+  const aSplit = alignRewrittenToOriginalUnits(uSplit, rSplit, new Set([1]));
+  assert.equal(aSplit.alignedTargetCount, 1);
+  assert.equal(aSplit.replacements.length, 1);
+  assert.equal(aSplit.replacements[0].start, 18);
+  assert.equal(aSplit.replacements[0].replacement, "外头雨越下越大。远处传来闷雷，墙上灯影跟着摇晃。");
+
+  // 3. 2:1 merge of two adjacent selected sentences
+  const uMerge = [
+    { index: 0, partIndex: 0, para: 0, start: 0, end: 14, text: "雨停之后空气变得格外湿凉。", rawText: "雨停之后空气变得格外湿凉。" },
+    { index: 1, partIndex: 0, para: 0, start: 14, end: 29, text: "路边的石板路映着昏黄的路灯。", rawText: "路边的石板路映着昏黄的路灯。" },
+    { index: 2, partIndex: 0, para: 0, start: 29, end: 42, text: "她拉紧外套继续往前走。", rawText: "她拉紧外套继续往前走。" },
+  ];
+  const rMerge = "雨歇后风里带着湿冷，石板路上泛着路灯的昏黄微光。她拢好外套继续朝前走去。";
+  const aMerge = alignRewrittenToOriginalUnits(uMerge, rMerge, new Set([0, 1]));
+  assert.equal(aMerge.alignedTargetCount, 2);
+  assert.equal(aMerge.replacements.length, 1);
+  assert.equal(aMerge.replacements[0].start, 0);
+  assert.equal(aMerge.replacements[0].end, 29);
+  assert.equal(aMerge.replacements[0].replacement, "雨歇后风里带着湿冷，石板路上泛着路灯的昏黄微光。");
+
+  // 4. 2:1 mixed merge (unselected + selected) must split clauses and not duplicate unselected sentence
+  const aMixed = alignRewrittenToOriginalUnits(uMerge, rMerge, new Set([1]));
+  assert.equal(aMixed.replacements.length, 1);
+  assert.equal(aMixed.replacements[0].start, 14);
+  assert.equal(aMixed.replacements[0].end, 29);
+  assert.ok(!aMixed.replacements[0].replacement.includes("雨歇后"));
+  assert.ok(aMixed.replacements[0].replacement.includes("石板路上泛着路灯的昏黄微光"));
 });
 
 test("streamRewriteCall separates reasoning cleanly with stopReasoningBeforeTag and onReasoningReset", async () => {
@@ -670,14 +736,10 @@ test("server routes expose POST /api/rewrite/score and partial /api/rewrite/stre
     dispose: async () => {},
   };
 
-  const mockRewrite = await startMockServer(async (req, res) => {
-    const body = await readJsonBody(req);
-    const prompt = body.messages[0].content;
-    const isPartial = prompt.includes("<target ");
-    const content = isPartial
-      ? '<rewrite id="1">她沉默了一瞬，指尖微微收紧。</rewrite>'
-      : "全文改写后的结果。";
+  const mockRewrite = await startMockServer(async (_req, res) => {
+    const content = `${sClean}她沉默了一瞬，指尖微微收紧。`;
     writeSse(res, [
+      { choices: [{ delta: { reasoning_content: "通读全文后，第二句 AI 腔较重，改为具体动作。" } }] },
       { choices: [{ delta: { content } }] },
       "[DONE]",
     ]);

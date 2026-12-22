@@ -7,10 +7,12 @@ import { chromium } from "playwright";
 import { startRengeServer } from "../server.mjs";
 
 function startMockRewriteServer() {
+  let callCount = 0;
   const server = createServer((req, res) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
+      callCount += 1;
       let prompt = "";
       try {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -18,25 +20,22 @@ function startMockRewriteServer() {
       } catch {
         prompt = "";
       }
-      const isPartial = prompt.includes("<target ");
-      let content = "雨声敲在窗台上，她合上书本望向楼下寂静的街灯，思绪逐渐清晰下来，决定明天一早就动身前往车站。";
-      if (isPartial) {
-        const matches = Array.from(prompt.matchAll(/<target id="(\d+)"[^>]*>([\s\S]*?)<\/target>/g));
-        content = matches
-          .map((m) => {
-            if (m[2].includes("雨点")) {
-              return `<rewrite id="${m[1]}">细雨轻敲玻璃，窗台渐渐泛起一层湿意。</rewrite>`;
-            }
-            return `<rewrite id="${m[1]}">她攥紧袖口，指尖停在发凉的窗框上。</rewrite>`;
-          })
-          .join("\n");
-      }
+      // First rewrite call is partial rewrite (uses native prompt + 原句【0.xxx】),
+      // second rewrite call is full rewrite.
+      const isFirstPartial = callCount === 1 && prompt.includes("【0.280】") && !prompt.includes("<target");
+      const content = isFirstPartial
+        ? [
+            "她推门进了卧室，把钥匙轻轻放进玄关的木盘里。",
+            "细雨轻敲玻璃，窗台渐渐泛起一层湿意。",
+            "她攥紧袖口，指尖停在发凉的窗框上。",
+          ].join("")
+        : "雨声敲在窗台上，她合上书本望向楼下寂静的街灯，思绪逐渐清晰下来，决定明天一早就动身前往车站。";
       res.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache",
         Connection: "keep-alive",
       });
-      res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "精简冗词，保留原意。" } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "通读全文理清人物与视角，精简冗词，保留原意。" } }] })}\n\n`);
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
       res.write("data: [DONE]\n\n");
       res.end();
@@ -272,6 +271,7 @@ try {
   assert.ok(!savedAssistant.content.includes(sCliche));
   assert.ok(savedAssistant.content.includes(statusBlock));
   assert.ok(savedAssistant.reasoning?.includes("〔局部改写思维链〕"));
+  assert.ok(savedAssistant.reasoning?.includes("通读全文理清人物与视角"));
   assert.ok(!savedAssistant.reasoning?.includes("<rewrite"));
 
   // Click 还原原文 and verify original prose is restored
