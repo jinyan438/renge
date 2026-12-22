@@ -271,6 +271,8 @@ try {
   assert.ok(!savedAssistant.content.includes(sNormal));
   assert.ok(!savedAssistant.content.includes(sCliche));
   assert.ok(savedAssistant.content.includes(statusBlock));
+  assert.ok(savedAssistant.reasoning?.includes("〔局部改写思维链〕"));
+  assert.ok(!savedAssistant.reasoning?.includes("<rewrite"));
 
   // Click 还原原文 and verify original prose is restored
   await rewriteBar.getByRole("button", { name: "还原原文", exact: true }).click();

@@ -8,8 +8,11 @@ import { createElement, isValidElement } from "react";
 import { startRengeServer } from "../server.mjs";
 import {
   classifyScoreTier,
+  DEFAULT_PARTIAL_REWRITE3_INSTRUCTION,
+  DEFAULT_PARTIAL_REWRITE4_INSTRUCTION,
   DEFAULT_REWRITE3_INSTRUCTION,
   DEFAULT_REWRITE4_INSTRUCTION,
+  resolvePartialRewriteInstruction,
   resolveRewriteInstruction,
 } from "../rewrite/instructions.mjs";
 import { planReply } from "../rewrite/protection.mjs";
@@ -125,6 +128,19 @@ test("instructions resolve rewrite4, rewrite3, and custom", () => {
   assert.equal(resolveRewriteInstruction("rewrite4-flash", ""), DEFAULT_REWRITE4_INSTRUCTION);
   assert.equal(resolveRewriteInstruction("rewrite3-shorter", ""), DEFAULT_REWRITE3_INSTRUCTION);
   assert.equal(resolveRewriteInstruction("custom-model", "请改写：\r\n"), "请改写：\n\n");
+
+  const p4 = resolvePartialRewriteInstruction("rewrite4-flash", "");
+  assert.equal(p4, DEFAULT_PARTIAL_REWRITE4_INSTRUCTION);
+  assert.ok(p4.includes("通读全文后先理清出场人物、性别代词、视角与核心设定"));
+  assert.ok(p4.includes("分析要自然透彻"));
+
+  const p3 = resolvePartialRewriteInstruction("rewrite3-shorter", "");
+  assert.equal(p3, DEFAULT_PARTIAL_REWRITE3_INSTRUCTION);
+  assert.ok(p3.includes("不要markdown"));
+
+  const pCustom = resolvePartialRewriteInstruction("rewrite4-flash", "语言更冷峻。");
+  assert.ok(pCustom.includes("附加风格要求：\n语言更冷峻。"));
+  assert.equal((pCustom.match(/原文：/g) || []).length, 1);
 });
 
 test("protection preserves StatusBlock, UpdateVariable, HTML, fences, options, and allows short pure prose", () => {
@@ -445,6 +461,12 @@ test("classifyScoreTier, scoreReplyText, parsePartialRewriteOutput, and runParti
   const parsedPlain = parsePartialRewriteOutput("单独一条纯文本改写。", [1]);
   assert.equal(parsedPlain.get(1), "单独一条纯文本改写。");
 
+  const parsedAfterThink = parsePartialRewriteOutput(
+    '<think>草稿 <rewrite id="1">错误草稿。</rewrite></think>\n<rewrite id="1">最终定稿。</rewrite>',
+    [1],
+  );
+  assert.equal(parsedAfterThink.get(1), "最终定稿。");
+
   const sClean = "她推开木门，屋里飘着淡淡的茶香。";
   const sNormal = "窗外的雨丝顺着玻璃缓缓滑落，留下一道道细痕。";
   const sCliche = "她眼中闪过一丝不易察觉的复杂情绪，仿佛有什么正在悄然碎裂。";
@@ -503,8 +525,8 @@ test("classifyScoreTier, scoreReplyText, parsePartialRewriteOutput, and runParti
       scoredUnits: scored.units,
       jevManager: mockJev,
     });
-    assert.ok(seenPrompts[0].includes(`<target id="1" score="0.280">${sNormal}</target>`));
-    assert.ok(seenPrompts[0].includes(`<target id="2" score="0.620">${sCliche}</target>`));
+    assert.ok(seenPrompts[0].includes(`<target id="1">${sNormal}</target>【0.280】`));
+    assert.ok(seenPrompts[0].includes(`<target id="2">${sCliche}</target>【0.620】`));
     assert.ok(!seenPrompts[0].includes(`${sClean}</target>`));
     assert.ok(seenPrompts[0].includes(`${sClean}【0.080】`));
     assert.ok(res1.content.startsWith(sClean));
@@ -531,6 +553,101 @@ test("classifyScoreTier, scoreReplyText, parsePartialRewriteOutput, and runParti
     assert.ok(res2.content.endsWith(statusBlock));
   } finally {
     await mockRewrite.close();
+  }
+});
+
+test("streamRewriteCall separates reasoning cleanly with stopReasoningBeforeTag and onReasoningReset", async () => {
+  const mockServer = await startMockServer(async (req, res) => {
+    const body = await readJsonBody(req);
+    const mode = body.model;
+    if (mode === "direct-rewrite-tag") {
+      writeSse(res, [
+        { choices: [{ delta: { content: '<rewrite id="1">直' } }] },
+        { choices: [{ delta: { content: '接输出。</rewrite>' } }] },
+        "[DONE]",
+      ]);
+      return;
+    }
+    if (mode === "inline-analysis-then-tag") {
+      writeSse(res, [
+        { choices: [{ delta: { content: "先理清人物与视角，再分析第一句的 AI 腔。" } }] },
+        { choices: [{ delta: { content: "\n\n<rew" } }] },
+        { choices: [{ delta: { content: 'rite id="1">分析后的新句子。</rewrite>' } }] },
+        "[DONE]",
+      ]);
+      return;
+    }
+    if (mode === "think-with-example-tag") {
+      writeSse(res, [
+        { choices: [{ delta: { content: '<think>讨论 <rewrite id="1"> 例子</th' } }] },
+        { choices: [{ delta: { content: 'ink>\n<rewrite id="1">最终句。</rewrite>' } }] },
+        "[DONE]",
+      ]);
+      return;
+    }
+    writeSse(res, [
+      { choices: [{ delta: { content: "这是一段" } }] },
+      { choices: [{ delta: { content: "没有思维链标记的普通长文本回复，确保会触发流式缓冲与重置回调。" } }] },
+      "[DONE]",
+    ]);
+  });
+
+  try {
+    // 1. Direct <rewrite> without <think> -> empty reasoning, clean body
+    let r1 = "";
+    const b1 = await streamRewriteCall({
+      prompt: "test",
+      apiBaseUrl: `${mockServer.url}/v1`,
+      modelId: "direct-rewrite-tag",
+      stopReasoningBeforeTag: "<rewrite",
+      onReasoning: (d) => { r1 += d; },
+    });
+    assert.equal(r1, "");
+    assert.equal(b1, '<rewrite id="1">直接输出。</rewrite>');
+
+    // 2. Inline analysis + \n<rewrite> without </think> -> analysis in reasoning, tag in body
+    let r2 = "";
+    const b2 = await streamRewriteCall({
+      prompt: "test",
+      apiBaseUrl: `${mockServer.url}/v1`,
+      modelId: "inline-analysis-then-tag",
+      stopReasoningBeforeTag: "<rewrite",
+      onReasoning: (d) => { r2 += d; },
+    });
+    assert.equal(r2, "先理清人物与视角，再分析第一句的 AI 腔。");
+    assert.ok(!r2.includes("<rewrite"));
+    assert.equal(b2, '<rewrite id="1">分析后的新句子。</rewrite>');
+
+    // 3. <think> containing <rewrite> example + </think> -> full think in reasoning, final tag in body
+    let r3 = "";
+    const b3 = await streamRewriteCall({
+      prompt: "test",
+      apiBaseUrl: `${mockServer.url}/v1`,
+      modelId: "think-with-example-tag",
+      stopReasoningBeforeTag: "<rewrite",
+      onReasoning: (d) => { r3 += d; },
+    });
+    assert.equal(r3, '讨论 <rewrite id="1"> 例子');
+    assert.equal(b3, '<rewrite id="1">最终句。</rewrite>');
+
+    // 4. Plain response without </think> or stop tag -> onReasoningReset clears false reasoning
+    let r4 = "";
+    let resetCalled = 0;
+    const b4 = await streamRewriteCall({
+      prompt: "test",
+      apiBaseUrl: `${mockServer.url}/v1`,
+      modelId: "plain-no-think",
+      onReasoning: (d) => { r4 += d; },
+      onReasoningReset: () => {
+        resetCalled += 1;
+        r4 = "";
+      },
+    });
+    assert.ok(resetCalled > 0);
+    assert.equal(r4, "");
+    assert.equal(b4, "这是一段没有思维链标记的普通长文本回复，确保会触发流式缓冲与重置回调。");
+  } finally {
+    await mockServer.close();
   }
 });
 

@@ -33894,6 +33894,20 @@ export function App() {
                 : item,
             ),
           );
+        } else if (type === "reasoning_replace") {
+          rewriteReasoning = typeof evt.text === "string" ? evt.text : "";
+          commitChatMessages((current) =>
+            current.map((item) =>
+              item.id === messageId
+                ? {
+                    ...item,
+                    reasoning: rewriteReasoning ? reasoningPrefix + rewriteReasoning : originalMessage.reasoning,
+                    reasoningStatus: rewriteReasoning ? "running" : originalMessage.reasoningStatus,
+                    outputStatus: "running",
+                  }
+                : item,
+            ),
+          );
         } else if (type === "done") {
           if (typeof evt.content === "string") finalContent = evt.content;
         } else if (type === "error") {

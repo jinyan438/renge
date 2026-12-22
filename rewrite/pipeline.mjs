@@ -95,11 +95,20 @@ export async function streamRewriteCall({
   maxTokens = 10240,
   signal,
   onReasoning,
+  onReasoningReset,
   onContent,
+  stopReasoningBeforeTag = "",
   fetchImpl = fetch,
 }) {
   const emitReasoning = typeof onReasoning === "function" ? onReasoning : () => {};
+  const emitReasoningReset = typeof onReasoningReset === "function" ? onReasoningReset : () => {};
   const emitContent = typeof onContent === "function" ? onContent : () => {};
+  const escapedStopTag = stopReasoningBeforeTag
+    ? String(stopReasoningBeforeTag).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    : "";
+  const stopTagLineRegex = escapedStopTag
+    ? new RegExp(`(?:^|\\n)[ \\t]*${escapedStopTag}(?=[\\s>/]|$)`, "i")
+    : null;
   const sampling = getRewriteSamplingPreset(preset);
   const headers = { "Content-Type": "application/json" };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -197,7 +206,33 @@ export async function streamRewriteCall({
   let splitDone = false;
   let hadReasoning = false;
   let reasoningStarted = false;
+  let sawExplicitThinkStart = false;
   const reasoningEmitted = [];
+  const holdbackLen = Math.max(
+    THINK_END.length,
+    stopReasoningBeforeTag ? stopReasoningBeforeTag.length + 3 : 0,
+  ) - 1;
+
+  const trySplitBeforeStopTag = async () => {
+    if (!stopTagLineRegex || sawExplicitThinkStart) return false;
+    const match = stopTagLineRegex.exec(pending);
+    if (!match) return false;
+    const matchStart = match.index;
+    const tagPos = matchStart + match[0].indexOf("<");
+    const cot = pending.slice(0, matchStart).replace(/^\n+|\n+$/g, "");
+    const body = pending.slice(tagPos);
+    splitDone = true;
+    pending = "";
+    if (cot) {
+      reasoningEmitted.push(cot);
+      await emitReasoning(cot);
+    }
+    if (body) {
+      bodyParts.push(body);
+      await emitContent(body);
+    }
+    return true;
+  };
 
   await readSseEvents(response.body, async (data) => {
     let obj;
@@ -251,11 +286,15 @@ export async function streamRewriteCall({
           continue;
         }
         if (pending.startsWith(THINK_START)) {
+          sawExplicitThinkStart = true;
           pending = pending.slice(THINK_START.length);
         }
         reasoningStarted = true;
       }
-      const emitLen = pending.length - (THINK_END.length - 1);
+      if (await trySplitBeforeStopTag()) {
+        continue;
+      }
+      const emitLen = pending.length - holdbackLen;
       if (emitLen > 0) {
         const piece = pending.slice(0, emitLen);
         pending = pending.slice(emitLen);
@@ -265,9 +304,16 @@ export async function streamRewriteCall({
     }
   }, signal);
 
-  if (!splitDone && (pending.trim() || reasoningEmitted.length > 0)) {
+  if (!hadReasoning && !splitDone) {
+    await trySplitBeforeStopTag();
+  }
+
+  if (!hadReasoning && !splitDone && (pending.trim() || reasoningEmitted.length > 0)) {
     const full = reasoningEmitted.join("") + pending;
     bodyParts.push(full);
+    if (reasoningEmitted.length > 0) {
+      await emitReasoningReset();
+    }
     if (pending) {
       await emitContent(pending);
     }
@@ -393,6 +439,7 @@ export async function runFullTextRewrite({
       const prompt = instruction + marked;
 
       await emit({ type: "stage", stage: "rewrite:start" });
+      const chunkReasoningStart = reasoningParts.length;
       const rewritten = await streamRewriteCall({
         prompt,
         apiBaseUrl: provider?.apiBaseUrl || "",
@@ -405,6 +452,10 @@ export async function runFullTextRewrite({
         onReasoning: async (delta) => {
           reasoningParts.push(delta);
           await emit({ type: "reasoning", delta });
+        },
+        onReasoningReset: async () => {
+          reasoningParts.length = chunkReasoningStart;
+          await emit({ type: "reasoning_replace", text: reasoningParts.join("") });
         },
       });
       await emit({ type: "stage", stage: "rewrite:done" });
@@ -593,7 +644,11 @@ function sanitizePartialReplacement(value) {
 export function parsePartialRewriteOutput(output, targetIds) {
   const validIds = new Set(targetIds);
   const result = new Map();
-  const text = String(output ?? "").trim();
+  let text = String(output ?? "").trim();
+  const thinkEndIdx = text.lastIndexOf(THINK_END);
+  if (thinkEndIdx >= 0) {
+    text = text.slice(thinkEndIdx + THINK_END.length).trim();
+  }
   if (!text || validIds.size === 0) return result;
 
   const extractByRegex = (regex) => {
@@ -749,7 +804,7 @@ export async function runPartialTextRewrite({
 
   const reasoningParts = [];
   const replacements = [];
-  const instruction = resolvePartialRewriteInstruction(customInstruction);
+  const instruction = resolvePartialRewriteInstruction(modelId, customInstruction);
   let rewrittenChunks = 0;
 
   for (const partKey of partOrder) {
@@ -783,7 +838,7 @@ export async function runPartialTextRewrite({
           : "NA";
         const localId = localIdByUnitIndex.get(unit.index);
         if (localId !== undefined) {
-          markedPieces.push(`<target id="${localId}" score="${scoreLabel}">${unit.rawText}</target>`);
+          markedPieces.push(`<target id="${localId}">${unit.rawText}</target>【${scoreLabel}】`);
         } else {
           markedPieces.push(`${unit.rawText}【${scoreLabel}】`);
         }
@@ -791,6 +846,7 @@ export async function runPartialTextRewrite({
 
       const prompt = instruction + markedPieces.join("");
       await emit({ type: "stage", stage: "rewrite:start" });
+      const chunkReasoningStart = reasoningParts.length;
       const rewritten = await streamRewriteCall({
         prompt,
         apiBaseUrl: provider?.apiBaseUrl || "",
@@ -800,9 +856,14 @@ export async function runPartialTextRewrite({
         preset,
         signal,
         fetchImpl,
+        stopReasoningBeforeTag: "<rewrite",
         onReasoning: async (delta) => {
           reasoningParts.push(delta);
           await emit({ type: "reasoning", delta });
+        },
+        onReasoningReset: async () => {
+          reasoningParts.length = chunkReasoningStart;
+          await emit({ type: "reasoning_replace", text: reasoningParts.join("") });
         },
       });
       await emit({ type: "stage", stage: "rewrite:done" });
