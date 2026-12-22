@@ -1,8 +1,12 @@
 // Direct 1:1 port of aikexue170/rewrite/app/splitter.py
-import { segmentLines } from "./sentences.mjs";
+import { segmentLines, segmentLinesWithSpans } from "./sentences.mjs";
 
 export function splitUnits(text) {
   return segmentLines(String(text ?? "").split("\n"), "");
+}
+
+export function splitUnitsWithSpans(text, baseOffset = 0) {
+  return segmentLinesWithSpans(String(text ?? ""), baseOffset, "");
 }
 
 export function buildMarked(text, scores) {

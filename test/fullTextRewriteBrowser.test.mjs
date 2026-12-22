@@ -11,13 +11,33 @@ function startMockRewriteServer() {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
+      let prompt = "";
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        prompt = body?.messages?.[0]?.content || "";
+      } catch {
+        prompt = "";
+      }
+      const isPartial = prompt.includes("<target ");
+      let content = "雨声敲在窗台上，她合上书本望向楼下寂静的街灯，思绪逐渐清晰下来，决定明天一早就动身前往车站。";
+      if (isPartial) {
+        const matches = Array.from(prompt.matchAll(/<target id="(\d+)"[^>]*>([\s\S]*?)<\/target>/g));
+        content = matches
+          .map((m) => {
+            if (m[2].includes("雨点")) {
+              return `<rewrite id="${m[1]}">细雨轻敲玻璃，窗台渐渐泛起一层湿意。</rewrite>`;
+            }
+            return `<rewrite id="${m[1]}">她攥紧袖口，指尖停在发凉的窗框上。</rewrite>`;
+          })
+          .join("\n");
+      }
       res.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache",
         Connection: "keep-alive",
       });
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "精简冗词，保留原意。" } }] })}\n\n`);
-      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "雨声敲在窗台上，她合上书本望向楼下寂静的街灯，思绪逐渐清晰下来，决定明天一早就动身前往车站。" } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
       res.write("data: [DONE]\n\n");
       res.end();
     });
@@ -33,16 +53,67 @@ function startMockRewriteServer() {
   });
 }
 
+const scoreCache = new Map();
+const mockJevManager = {
+  getStatus: async () => ({
+    ok: true,
+    status: "ready",
+    downloaded: true,
+    modelDir: "",
+    device: "mock",
+    port: 0,
+    pythonPath: "",
+    error: "",
+    uptimeMs: 100,
+  }),
+  start: async () => mockJevManager.getStatus(),
+  stop: async () => {
+    scoreCache.clear();
+    return mockJevManager.getStatus();
+  },
+  dispose: async () => {},
+  scoreUnitsDetailed: async (units) => {
+    const scores = [];
+    const reusedFlags = [];
+    let reusedCount = 0;
+    let computedCount = 0;
+    for (const unit of units) {
+      if (scoreCache.has(unit)) {
+        scores.push(scoreCache.get(unit));
+        reusedFlags.push(true);
+        reusedCount += 1;
+        continue;
+      }
+      let score = 0.08;
+      if (unit.includes("雨点")) score = 0.28;
+      else if (unit.includes("复杂情绪")) score = 0.62;
+      scoreCache.set(unit, score);
+      scores.push(score);
+      reusedFlags.push(false);
+      computedCount += 1;
+    }
+    return { scores, reusedCount, computedCount, reusedFlags };
+  },
+  scoreUnits: async (units) => (await mockJevManager.scoreUnitsDetailed(units)).scores,
+};
+
 const tempDir = await mkdtemp(join(tmpdir(), "renge-rewrite-browser-"));
 const mockRewrite = await startMockRewriteServer();
-const server = await startRengeServer({ host: "127.0.0.1", port: 0, dataDir: tempDir });
+const server = await startRengeServer({
+  host: "127.0.0.1",
+  port: 0,
+  dataDir: tempDir,
+  jevManager: mockJevManager,
+});
 let browser;
 const pageErrors = [];
 
 try {
   const now = new Date().toISOString();
-  const originalProse =
-    "她站在窗前，看着外面淅淅沥沥的雨点，心中涌起一阵难以言喻的复杂情绪，仿佛有什么无形的力量在牵引着她的思绪缓缓飘远，连窗台上的钟表声都显得格外遥远。";
+  const sClean = "她推开木门走进卧室，随手把钥匙放在玄关的木盘里。";
+  const sNormal = "窗外的雨点顺着玻璃慢慢滑落，留下一道细长的水痕。";
+  const sCliche = "她心中涌起一阵难以言喻的复杂情绪，仿佛有什么正在悄然碎裂。";
+  const originalProse = `${sClean}${sNormal}${sCliche}`;
   const statusBlock = "<StatusBlock>\n时间：22:00\n地点：卧室\n</StatusBlock>";
   const seed = {
     version: 1,
@@ -127,28 +198,106 @@ try {
   // Close settings window
   await page.getByRole("button", { name: "关闭设置窗口", exact: true }).click();
 
-  // Open chat window, right-click assistant bubble, trigger 全文重写
+  // Open chat window, right-click assistant bubble, verify 打开改写 menu item
   await page.getByRole("button", { name: "打开Agent Chat", exact: true }).click();
   const assistantBubble = page.locator(".chat-message.assistant .chat-bubble").first();
   await assistantBubble.waitFor({ state: "visible" });
   await assistantBubble.click({ button: "right" });
 
-  const menuButton = page.locator(".chat-message-menu").getByRole("button", { name: "全文重写", exact: true });
+  const menuButton = page.locator(".chat-message-menu").getByRole("button", { name: "打开改写", exact: true });
   await menuButton.waitFor({ state: "visible" });
   await menuButton.click();
 
-  // Wait for rewritten prose to replace the original
+  // Verify rewrite bar appears below bubble with expected buttons
+  const rewriteBar = page.locator(".chat-rewrite-bar").first();
+  await rewriteBar.waitFor({ state: "visible" });
+  await rewriteBar.getByRole("button", { name: "打分", exact: true }).waitFor({ state: "visible" });
+  await rewriteBar.getByRole("button", { name: "全文改写", exact: true }).waitFor({ state: "visible" });
+  await rewriteBar.getByRole("button", { name: "局部改写", exact: true }).waitFor({ state: "visible" });
+  await rewriteBar.getByRole("button", { name: "还原原文", exact: true }).waitFor({ state: "visible" });
+
+  // Click 打分 and verify tier buttons, stats, counts, and colored marks in bubble
+  await rewriteBar.getByRole("button", { name: "打分", exact: true }).click();
+  await rewriteBar.locator(".chat-rewrite-stats").waitFor({ state: "visible" });
+  const statsText = await rewriteBar.locator(".chat-rewrite-stats").textContent();
+  assert.ok(statsText && statsText.includes("3 句"));
+  const tierCountsText = await rewriteBar.locator(".chat-rewrite-tier-counts").textContent();
+  assert.equal(tierCountsText?.trim(), "干净 1 句 / 一般 1 句 / 八股 1 句");
+
+  const cleanTierBtn = rewriteBar.getByRole("button", { name: "< 0.20 · 干净", exact: true });
+  const normalTierBtn = rewriteBar.getByRole("button", { name: "0.20–0.40 · 一般", exact: true });
+  const clicheTierBtn = rewriteBar.getByRole("button", { name: "≥ 0.40 · 八股", exact: true });
+  await cleanTierBtn.waitFor({ state: "visible" });
+  await normalTierBtn.waitFor({ state: "visible" });
+  await clicheTierBtn.waitFor({ state: "visible" });
+
+  assert.equal(await assistantBubble.locator(".rewrite-score-mark.is-clean").count(), 1);
+  assert.equal(await assistantBubble.locator(".rewrite-score-mark.is-normal").count(), 1);
+  assert.equal(await assistantBubble.locator(".rewrite-score-mark.is-cliche").count(), 1);
+
+  // Select multi-tier combination (一般 + 八股) and run 局部改写
+  await normalTierBtn.click();
+  await clicheTierBtn.click();
+  await rewriteBar.getByRole("button", { name: "局部改写", exact: true }).click();
+
+  await page.waitForFunction(() => {
+    const bubble = document.querySelector(".chat-message.assistant .chat-bubble .mes_text");
+    return Boolean(bubble && bubble.textContent && bubble.textContent.includes("细雨轻敲玻璃"));
+  });
+
+  const waitForSavedAssistant = async (predicate, description) => {
+    const deadline = Date.now() + 5000;
+    let lastPayload = null;
+    let lastAssistant = null;
+    while (Date.now() < deadline) {
+      lastPayload = await (await fetch(`${server.url}/api/app-data`)).json();
+      const session = lastPayload.data.chatSessions.find((s) => s.id === "rewrite-session");
+      lastAssistant = session?.messages.find((m) => m.id === "a1") ?? null;
+      if (lastAssistant && predicate(lastAssistant, lastPayload)) {
+        return { appDataPayload: lastPayload, savedAssistant: lastAssistant };
+      }
+      await page.waitForTimeout(200);
+    }
+    throw new Error(`Timed out waiting for persisted state (${description}). Last content: ${JSON.stringify(lastAssistant?.content)}`);
+  };
+
+  let { savedAssistant } = await waitForSavedAssistant(
+    (msg) => msg.content.includes("细雨轻敲玻璃，窗台渐渐泛起一层湿意。"),
+    "partial rewrite",
+  );
+  assert.ok(savedAssistant.content.includes(sClean));
+  assert.ok(savedAssistant.content.includes("细雨轻敲玻璃，窗台渐渐泛起一层湿意。"));
+  assert.ok(savedAssistant.content.includes("她攥紧袖口，指尖停在发凉的窗框上。"));
+  assert.ok(!savedAssistant.content.includes(sNormal));
+  assert.ok(!savedAssistant.content.includes(sCliche));
+  assert.ok(savedAssistant.content.includes(statusBlock));
+
+  // Click 还原原文 and verify original prose is restored
+  await rewriteBar.getByRole("button", { name: "还原原文", exact: true }).click();
+  await page.waitForFunction(() => {
+    const bubble = document.querySelector(".chat-message.assistant .chat-bubble .mes_text");
+    return Boolean(bubble && bubble.textContent && bubble.textContent.includes("难以言喻的复杂情绪"));
+  });
+  ({ savedAssistant } = await waitForSavedAssistant(
+    (msg) => msg.content === `${originalProse}\n${statusBlock}`,
+    "restore original",
+  ));
+  assert.equal(savedAssistant.content, `${originalProse}\n${statusBlock}`);
+
+  // Click 全文改写 and verify full rewrite replaces prose and preserves <StatusBlock>
+  await rewriteBar.getByRole("button", { name: "全文改写", exact: true }).click();
   await page.waitForFunction(() => {
     const bubble = document.querySelector(".chat-message.assistant .chat-bubble .mes_text");
     return Boolean(bubble && bubble.textContent && bubble.textContent.includes("雨声敲在窗台上"));
   });
 
   // Verify persisted session message contains rewritten prose AND preserved <StatusBlock>
-  await page.waitForTimeout(1000);
-  const appDataRes = await fetch(`${server.url}/api/app-data`);
-  const appDataPayload = await appDataRes.json();
+  const { appDataPayload } = await waitForSavedAssistant(
+    (msg) => msg.content.includes("雨声敲在窗台上"),
+    "full rewrite",
+  );
   const savedSession = appDataPayload.data.chatSessions.find((s) => s.id === "rewrite-session");
-  const savedAssistant = savedSession.messages.find((m) => m.id === "a1");
+  savedAssistant = savedSession.messages.find((m) => m.id === "a1");
   assert.ok(savedAssistant.content.includes("雨声敲在窗台上"));
   assert.ok(!savedAssistant.content.includes("难以言喻的复杂情绪"));
   assert.ok(savedAssistant.content.includes(statusBlock));

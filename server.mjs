@@ -33,7 +33,11 @@ import {
 } from "./pi/pi-mcp-adapter-bridge.mjs";
 import { createComputerUseManager } from "./electron/computer-use.mjs";
 import { createJevManager } from "./rewrite/jevManager.mjs";
-import { runFullTextRewrite } from "./rewrite/pipeline.mjs";
+import {
+  runFullTextRewrite,
+  runPartialTextRewrite,
+  scoreReplyText,
+} from "./rewrite/pipeline.mjs";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const distDir = resolve(__dirname, "dist");
@@ -3459,6 +3463,38 @@ async function handleApi(request, response, pathname, dataFilePath, piHost, temp
       return;
     }
 
+    if (pathname === "/api/rewrite/score") {
+      const text = typeof body.text === "string" ? body.text : "";
+      if (!text.trim()) {
+        sendJson(response, 400, { error: "缺少待打分正文" });
+        return;
+      }
+      const protectionEnabled = body.protectionEnabled !== false;
+      const controller = new AbortController();
+      const onClose = () => {
+        if (!response.writableEnded) controller.abort();
+      };
+      request.once("close", onClose);
+      try {
+        const result = await scoreReplyText({
+          text,
+          protectionEnabled,
+          jevManager,
+          signal: controller.signal,
+        });
+        sendJson(response, 200, result);
+      } catch (err) {
+        if (err?.name !== "AbortError" && !controller.signal.aborted) {
+          sendJson(response, 500, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        request.off("close", onClose);
+      }
+      return;
+    }
+
     const { apiBaseUrl, apiKey, apiType } = getProviderTarget(body);
 
     if (pathname === "/api/rewrite/stream") {
@@ -3476,10 +3512,13 @@ async function handleApi(request, response, pathname, dataFilePath, piHost, temp
         sendJson(response, 400, { error: "缺少改文模型 ID" });
         return;
       }
+      const mode = body.mode === "partial" ? "partial" : "full";
       const preset = typeof body.preset === "string" ? body.preset : "medium";
       const customInstruction = typeof body.customInstruction === "string" ? body.customInstruction : "";
       const useJev = body.useJev !== false;
       const protectionEnabled = body.protectionEnabled !== false;
+      const selectedTiers = Array.isArray(body.selectedTiers) ? body.selectedTiers : [];
+      const scoredUnits = Array.isArray(body.scoredUnits) ? body.scoredUnits : null;
 
       response.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
@@ -3507,18 +3546,34 @@ async function handleApi(request, response, pathname, dataFilePath, piHost, temp
       };
 
       try {
-        await runFullTextRewrite({
-          text,
-          provider: { apiBaseUrl, apiKey, apiType },
-          modelId,
-          preset,
-          customInstruction,
-          useJev,
-          protectionEnabled,
-          jevManager: useJev ? jevManager : null,
-          signal: controller.signal,
-          onEvent: writeEvent,
-        });
+        if (mode === "partial") {
+          await runPartialTextRewrite({
+            text,
+            provider: { apiBaseUrl, apiKey, apiType },
+            modelId,
+            preset,
+            customInstruction,
+            protectionEnabled,
+            selectedTiers,
+            scoredUnits,
+            jevManager,
+            signal: controller.signal,
+            onEvent: writeEvent,
+          });
+        } else {
+          await runFullTextRewrite({
+            text,
+            provider: { apiBaseUrl, apiKey, apiType },
+            modelId,
+            preset,
+            customInstruction,
+            useJev,
+            protectionEnabled,
+            jevManager: useJev ? jevManager : null,
+            signal: controller.signal,
+            onEvent: writeEvent,
+          });
+        }
       } catch (err) {
         if (err?.name !== "AbortError" && !controller.signal.aborted) {
           writeEvent({
@@ -4072,7 +4127,7 @@ export function startRengeServer(options = {}) {
   const piAgentDir = resolve(options.piAgentDir ?? join(dataDir, ".pi", "agent"));
   const createPiHost = options.isolatePiHost ? createRengePiWorkerHost : createRengePiHost;
   const piHost = createPiHost({ defaultCwd: __dirname, dataDir, agentDir: piAgentDir, authorizeTool: options.authorizePiTool });
-  const jevManager = createJevManager({ dataDir, ...(options.jevOptions || {}) });
+  const jevManager = options.jevManager || createJevManager({ dataDir, ...(options.jevOptions || {}) });
   activeJevManagers.add(jevManager);
   registerJevExitCleanup();
   const directImageDispatcher = createHtmlPreviewImageDispatcher();
@@ -4204,7 +4259,7 @@ export function startRengeServer(options = {}) {
     serverComputerUseManager?.dispose();
     serverComputerUseManager = null;
     activeJevManagers.delete(jevManager);
-    void jevManager.dispose().catch(() => undefined);
+    void Promise.resolve(jevManager.dispose?.()).catch(() => undefined);
     void disposePiHost().catch(() => undefined);
     void directImageDispatcher.close();
   });

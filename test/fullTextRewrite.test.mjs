@@ -4,21 +4,46 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createElement, isValidElement } from "react";
 import { startRengeServer } from "../server.mjs";
 import {
+  classifyScoreTier,
   DEFAULT_REWRITE3_INSTRUCTION,
   DEFAULT_REWRITE4_INSTRUCTION,
   resolveRewriteInstruction,
 } from "../rewrite/instructions.mjs";
 import { planReply } from "../rewrite/protection.mjs";
-import { isHeading, segmentLines, splitSentences } from "../rewrite/sentences.mjs";
-import { buildMarked, splitBodyChunks, splitUnits } from "../rewrite/splitter.mjs";
-import { runFullTextRewrite, streamRewriteCall } from "../rewrite/pipeline.mjs";
+import {
+  isHeading,
+  segmentLines,
+  segmentLinesWithSpans,
+  splitSentences,
+} from "../rewrite/sentences.mjs";
+import {
+  buildMarked,
+  splitBodyChunks,
+  splitUnits,
+  splitUnitsWithSpans,
+} from "../rewrite/splitter.mjs";
+import {
+  parsePartialRewriteOutput,
+  runFullTextRewrite,
+  runPartialTextRewrite,
+  scoreReplyText,
+  streamRewriteCall,
+} from "../rewrite/pipeline.mjs";
 import {
   DEFAULT_FULL_TEXT_REWRITE_SETTINGS,
   normalizeFullTextRewriteSettings,
   resolveFullTextRewriteTarget,
 } from "../src/fullTextRewriteSettings.ts";
+import {
+  applyScoreHighlightsToReactNode,
+  countSelectedRewriteUnits,
+  formatRewriteScoreStats,
+  formatRewriteTierCounts,
+  toggleRewriteTier,
+} from "../src/bubbleRewriteUtils.ts";
 
 function startMockServer(handler) {
   const server = createServer(handler);
@@ -363,4 +388,306 @@ test("server routes expose /api/rewrite/jev/status and /api/rewrite/stream", asy
     await mockRewrite.close();
     await rm(tempDir, { recursive: true, force: true });
   }
+});
+
+test("segmentLinesWithSpans preserves exact offsets with CRLF, merged short sentences, and headings", () => {
+  const sample = [
+    "第一章：开端",
+    "哦。",
+    "到了。",
+    "她推开房门，走廊里一片漆黑。",
+    "只有尽头那盏灯还在闪个不停。",
+    "  第二句前有缩进，但她还是停了下来。  ",
+  ].join("\r\n");
+
+  const withSpans = segmentLinesWithSpans(sample);
+  const plain = segmentLines(sample.split("\n"));
+  assert.equal(withSpans.length, plain.length);
+  for (let i = 0; i < withSpans.length; i += 1) {
+    assert.equal(withSpans[i].text, plain[i].text);
+    assert.equal(withSpans[i].para, plain[i].para);
+    assert.ok(withSpans[i].start >= 0 && withSpans[i].end > withSpans[i].start);
+    if (i > 0) assert.ok(withSpans[i].start >= withSpans[i - 1].end);
+    const raw = sample.slice(withSpans[i].start, withSpans[i].end);
+    assert.ok(raw.startsWith("哦。") || raw.startsWith("只有") || raw.startsWith("第二句"));
+    assert.equal(raw.replace(/\s+/g, ""), withSpans[i].text.replace(/\s+/g, ""));
+  }
+
+  const singleLineMixed = "序章。她推开门走了进去，屋内安静得出奇。";
+  const mixedUnits = splitUnitsWithSpans(singleLineMixed);
+  assert.equal(mixedUnits.length, 1);
+  assert.equal(singleLineMixed.slice(mixedUnits[0].start, mixedUnits[0].end), "她推开门走了进去，屋内安静得出奇。");
+});
+
+test("classifyScoreTier, scoreReplyText, parsePartialRewriteOutput, and runPartialTextRewrite", async () => {
+  assert.equal(classifyScoreTier(0.05), "clean");
+  assert.equal(classifyScoreTier(0.1999), "clean");
+  assert.equal(classifyScoreTier(0.2), "normal");
+  assert.equal(classifyScoreTier(0.3999), "normal");
+  assert.equal(classifyScoreTier(0.4), "cliche");
+  assert.equal(classifyScoreTier(0.95), "cliche");
+  assert.equal(classifyScoreTier(null), "na");
+  assert.equal(classifyScoreTier(Number.NaN), "na");
+
+  const parsed1 = parsePartialRewriteOutput(
+    '<rewrite id="1">新句一。【0.123】</rewrite>\n<rewrite id="2">新句二。</rewrite>',
+    [1, 2],
+  );
+  assert.equal(parsed1.get(1), "新句一。");
+  assert.equal(parsed1.get(2), "新句二。");
+
+  const parsedFallbackTag = parsePartialRewriteOutput(
+    '<target id="1">来自 target 标签的改写。</target>',
+    [1],
+  );
+  assert.equal(parsedFallbackTag.get(1), "来自 target 标签的改写。");
+
+  const parsedPlain = parsePartialRewriteOutput("单独一条纯文本改写。", [1]);
+  assert.equal(parsedPlain.get(1), "单独一条纯文本改写。");
+
+  const sClean = "她推开木门，屋里飘着淡淡的茶香。";
+  const sNormal = "窗外的雨丝顺着玻璃缓缓滑落，留下一道道细痕。";
+  const sCliche = "她眼中闪过一丝不易察觉的复杂情绪，仿佛有什么正在悄然碎裂。";
+  const statusBlock = "<StatusBlock>\n时间：22:00\n地点：书房\n</StatusBlock>";
+  const fullText = `${sClean}${sNormal}${sCliche}\n${statusBlock}`;
+
+  const mockJev = {
+    scoreUnitsDetailed: async (units) => {
+      assert.equal(units.length, 3);
+      return {
+        scores: [0.08, 0.28, 0.62],
+        reusedCount: 1,
+        computedCount: 2,
+        reusedFlags: [true, false, false],
+      };
+    },
+    scoreUnits: async () => [0.08, 0.28, 0.62],
+  };
+
+  const scored = await scoreReplyText({
+    text: fullText,
+    protectionEnabled: true,
+    jevManager: mockJev,
+  });
+  assert.equal(scored.summary.total, 3);
+  assert.equal(scored.summary.clean, 1);
+  assert.equal(scored.summary.normal, 1);
+  assert.equal(scored.summary.cliche, 1);
+  assert.equal(scored.summary.reused, 1);
+  assert.equal(scored.summary.computed, 2);
+  assert.ok(!scored.units.some((u) => u.rawText.includes("StatusBlock")));
+
+  const seenPrompts = [];
+  const mockRewrite = await startMockServer(async (req, res) => {
+    const body = await readJsonBody(req);
+    const prompt = body.messages[0].content;
+    seenPrompts.push(prompt);
+    const matches = Array.from(prompt.matchAll(/<target id="(\d+)"[^>]*>([\s\S]*?)<\/target>/g));
+    const reply = matches
+      .map((m) => `<rewrite id="${m[1]}">已改写${m[1]}：句子更利落。</rewrite>`)
+      .join("\n");
+    writeSse(res, [
+      { choices: [{ delta: { reasoning_content: "仅润色选中句子。" } }] },
+      { choices: [{ delta: { content: reply } }] },
+      "[DONE]",
+    ]);
+  });
+
+  try {
+    // Multi-tier combination: normal + cliche
+    const res1 = await runPartialTextRewrite({
+      text: fullText,
+      provider: { apiBaseUrl: `${mockRewrite.url}/v1`, apiKey: "", apiType: "chat-completions" },
+      modelId: "rewrite4-flash",
+      selectedTiers: ["normal", "cliche"],
+      scoredUnits: scored.units,
+      jevManager: mockJev,
+    });
+    assert.ok(seenPrompts[0].includes(`<target id="1" score="0.280">${sNormal}</target>`));
+    assert.ok(seenPrompts[0].includes(`<target id="2" score="0.620">${sCliche}</target>`));
+    assert.ok(!seenPrompts[0].includes(`${sClean}</target>`));
+    assert.ok(seenPrompts[0].includes(`${sClean}【0.080】`));
+    assert.ok(res1.content.startsWith(sClean));
+    assert.ok(res1.content.includes("已改写1：句子更利落。"));
+    assert.ok(res1.content.includes("已改写2：句子更利落。"));
+    assert.ok(!res1.content.includes(sNormal));
+    assert.ok(!res1.content.includes(sCliche));
+    assert.ok(res1.content.endsWith(statusBlock));
+    assert.equal(res1.stats.mode, "partial");
+    assert.equal(res1.stats.replacedUnits, 2);
+
+    // Single tier combination: clean
+    const res2 = await runPartialTextRewrite({
+      text: fullText,
+      provider: { apiBaseUrl: `${mockRewrite.url}/v1`, apiKey: "", apiType: "chat-completions" },
+      modelId: "rewrite4-flash",
+      selectedTiers: ["clean"],
+      scoredUnits: scored.units,
+      jevManager: mockJev,
+    });
+    assert.ok(res2.content.startsWith("已改写1：句子更利落。"));
+    assert.ok(res2.content.includes(sNormal));
+    assert.ok(res2.content.includes(sCliche));
+    assert.ok(res2.content.endsWith(statusBlock));
+  } finally {
+    await mockRewrite.close();
+  }
+});
+
+test("server routes expose POST /api/rewrite/score and partial /api/rewrite/stream", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "renge-rewrite-partial-server-"));
+  const sClean = "她轻轻合上笔记本，抬头望向窗外静谧的夜空，晚风从微敞的窗缝吹进来，带着淡淡的草木清香。";
+  const sCliche = "她心中涌起一阵说不清道不明的复杂情绪，仿佛有什么正在悄然碎裂。";
+  const statusBlock = "<StatusBlock>\n心情：平静\n</StatusBlock>";
+  const fullText = `${sClean}${sCliche}\n${statusBlock}`;
+
+  const mockJev = {
+    getStatus: async () => ({ ok: true, status: "ready", downloaded: true, error: "" }),
+    scoreUnitsDetailed: async (units) => ({
+      scores: units.map((u) => (u.includes("复杂情绪") ? 0.65 : 0.09)),
+      reusedCount: 0,
+      computedCount: units.length,
+      reusedFlags: units.map(() => false),
+    }),
+    scoreUnits: async (units) => units.map((u) => (u.includes("复杂情绪") ? 0.65 : 0.09)),
+    dispose: async () => {},
+  };
+
+  const mockRewrite = await startMockServer(async (req, res) => {
+    const body = await readJsonBody(req);
+    const prompt = body.messages[0].content;
+    const isPartial = prompt.includes("<target ");
+    const content = isPartial
+      ? '<rewrite id="1">她沉默了一瞬，指尖微微收紧。</rewrite>'
+      : "全文改写后的结果。";
+    writeSse(res, [
+      { choices: [{ delta: { content } }] },
+      "[DONE]",
+    ]);
+  });
+
+  const rengeServer = await startRengeServer({
+    host: "127.0.0.1",
+    port: 0,
+    dataDir: tempDir,
+    jevManager: mockJev,
+  });
+  try {
+    const scoreRes = await fetch(`${rengeServer.url}/api/rewrite/score`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: fullText, protectionEnabled: true }),
+    });
+    assert.equal(scoreRes.status, 200);
+    const scoreJson = await scoreRes.json();
+    assert.equal(scoreJson.summary.total, 2);
+    assert.equal(scoreJson.summary.clean, 1);
+    assert.equal(scoreJson.summary.cliche, 1);
+
+    const streamRes = await fetch(`${rengeServer.url}/api/rewrite/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "partial",
+        apiBaseUrl: `${mockRewrite.url}/v1`,
+        apiKey: "",
+        apiType: "chat-completions",
+        modelId: "rewrite4-flash",
+        text: fullText,
+        selectedTiers: ["cliche"],
+        scoredUnits: scoreJson.units,
+      }),
+    });
+    assert.equal(streamRes.status, 200);
+    const raw = await streamRes.text();
+    assert.ok(raw.includes("\"type\":\"done\""));
+    const doneLine = raw
+      .split(/\r?\n/)
+      .find((line) => line.startsWith("data:") && line.includes("\"type\":\"done\""));
+    const doneEvt = JSON.parse(doneLine.slice(5).trim());
+    assert.equal(doneEvt.content, `${sClean}她沉默了一瞬，指尖微微收紧。\n${statusBlock}`);
+  } finally {
+    await new Promise((done) => rengeServer.server.close(done));
+    await mockRewrite.close();
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("bubbleRewriteUtils toggles tiers, formats stats, and highlights React trees safely", () => {
+  let selected = toggleRewriteTier([], "cliche");
+  assert.deepEqual(selected, ["cliche"]);
+  selected = toggleRewriteTier(selected, "clean");
+  assert.deepEqual(selected, ["clean", "cliche"]);
+  selected = toggleRewriteTier(selected, "cliche");
+  assert.deepEqual(selected, ["clean"]);
+
+  const summary = {
+    total: 45,
+    clean: 35,
+    normal: 8,
+    cliche: 2,
+    na: 0,
+    reused: 1,
+    computed: 44,
+    meanScore: 0.127,
+    elapsedMs: 1276,
+  };
+  assert.equal(formatRewriteScoreStats(summary), "45 句 · 复用 1 句、新算 44 句 · 均分 0.127 · 1276 ms");
+  assert.equal(formatRewriteTierCounts(summary), "干净 35 句 / 一般 8 句 / 八股 2 句");
+
+  const units = [
+    {
+      index: 0,
+      partIndex: 0,
+      para: 0,
+      start: 0,
+      end: 12,
+      text: "她推开木门走了进来。",
+      rawText: "她推开木门走了进来。",
+      score: 0.08,
+      tier: "clean",
+    },
+    {
+      index: 1,
+      partIndex: 0,
+      para: 0,
+      start: 12,
+      end: 26,
+      text: "眼中闪过一丝**复杂**情绪。",
+      rawText: "眼中闪过一丝**复杂**情绪。",
+      score: 0.62,
+      tier: "cliche",
+    },
+  ];
+  assert.equal(countSelectedRewriteUnits(units, ["clean", "cliche"]), 2);
+  assert.equal(countSelectedRewriteUnits(units, ["normal"]), 0);
+
+  const tree = createElement(
+    "p",
+    { className: "chat-text-part" },
+    "她推开木门走了进来。眼中闪过一丝",
+    createElement("strong", null, "复杂"),
+    "情绪。",
+    createElement("code", null, "ignore_code()"),
+  );
+  const highlighted = applyScoreHighlightsToReactNode(tree, units, ["cliche"]);
+  const marks = [];
+  const walk = (node) => {
+    if (!node) return;
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (isValidElement(node)) {
+      if (node.type === "mark") {
+        marks.push({ className: node.props.className, tier: node.props["data-rewrite-tier"], text: node.props.children });
+        return;
+      }
+      walk(node.props.children);
+    }
+  };
+  walk(highlighted);
+  assert.ok(marks.some((m) => m.tier === "clean" && m.className.includes("is-dimmed")));
+  assert.ok(marks.some((m) => m.tier === "cliche" && m.className.includes("is-selected") && m.text === "复杂"));
+  assert.ok(!marks.some((m) => String(m.text).includes("ignore_code")));
 });

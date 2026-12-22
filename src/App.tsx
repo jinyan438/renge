@@ -508,6 +508,19 @@ import {
   resolveFullTextRewriteTarget,
   type FullTextRewriteSettings,
 } from "./fullTextRewriteSettings";
+import { ChatBubbleRewriteBar } from "./ChatBubbleRewriteBar";
+import {
+  applyScoreHighlightsToReactNode,
+  countSelectedRewriteUnits,
+  createInitialBubbleRewriteState,
+  toggleRewriteTier,
+  type BubbleRewriteState,
+  type BubbleScoreHighlightConfig,
+  type RewriteScoreSummary,
+  type RewriteScoreTier,
+  type RewriteScoredUnit,
+  type ScoreHighlightCursor,
+} from "./bubbleRewriteUtils";
 import { StatusBarSidebar } from "./StatusBarSidebar";
 import type { FileBrowserSource, FileBrowserSystemAction } from "./FilesSidebarPanel";
 import { desktopFileBrowserActions, httpFileBrowserActions, type FileBrowserMutationOptions } from "./fileBrowserActions";
@@ -8573,16 +8586,28 @@ const ChatMarkdown = memo(function ChatMarkdown({
   keyPrefix,
   unwrap = false,
   tavernPlaceholders = false,
+  scoreHighlight,
 }: {
   content: string;
   keyPrefix: string;
   unwrap?: boolean;
   tavernPlaceholders?: boolean;
+  scoreHighlight?: BubbleScoreHighlightConfig;
 }) {
-  if (unwrap) return <>{renderMarkdownBlocks(content, keyPrefix, tavernPlaceholders)}</>;
+  const renderedBlocks = renderMarkdownBlocks(content, keyPrefix, tavernPlaceholders);
+  const contentNodes = scoreHighlight
+    ? applyScoreHighlightsToReactNode(
+        renderedBlocks,
+        scoreHighlight.units,
+        scoreHighlight.selectedTiers,
+        scoreHighlight.transformUnitText,
+        scoreHighlight.cursorRef,
+      )
+    : renderedBlocks;
+  if (unwrap) return <>{contentNodes}</>;
   return (
     <div className="chat-markdown">
-      {renderMarkdownBlocks(content, keyPrefix, tavernPlaceholders)}
+      {contentNodes}
     </div>
   );
 });
@@ -13896,6 +13921,11 @@ export function App() {
     useState<ContextCompressionSettings>(loadContextCompressionSettings);
   const [fullTextRewriteSettings, setFullTextRewriteSettings] =
     useState<FullTextRewriteSettings>(loadFullTextRewriteSettings);
+  const [bubbleRewriteStates, setBubbleRewriteStates] = useState<
+    Record<string, BubbleRewriteState>
+  >({});
+  const bubbleRewriteStatesRef = useRef(bubbleRewriteStates);
+  bubbleRewriteStatesRef.current = bubbleRewriteStates;
   const contextSummaryCacheRef = useRef(new Map<string, string>());
   const androidPiContextRequestsRef = useRef(new Map<string, {
     messages: ChatApiMessage[]; provider: ModelProviderChannel; modelId: string;
@@ -26961,12 +26991,25 @@ export function App() {
     sourceMessageId = messageId,
     renderAsPlainText = false,
     tavernCompatible = false,
+    scoreHighlight?: BubbleScoreHighlightConfig,
   ) => {
     const displayContent = substituteUserNicknameMacro(content, userProfile.nickname);
+    const sharedHighlightCursor: ScoreHighlightCursor | undefined = scoreHighlight
+      ? { nextUnitIndex: 0 }
+      : undefined;
     if (renderAsPlainText) {
+      const plainTextNode = scoreHighlight
+        ? applyScoreHighlightsToReactNode(
+            displayContent,
+            scoreHighlight.units,
+            scoreHighlight.selectedTiers,
+            scoreHighlight.transformUnitText,
+            sharedHighlightCursor,
+          )
+        : displayContent;
       return (
         <div className="chat-rendered-content">
-          <p className="chat-text-part chat-streaming-plain-text">{displayContent}</p>
+          <p className="chat-text-part chat-streaming-plain-text">{plainTextNode}</p>
         </div>
       );
     }
@@ -27060,6 +27103,14 @@ export function App() {
                 keyPrefix={`${messageId}-text-${partIndex}`}
                 unwrap={tavernCompatible}
                 tavernPlaceholders={chatHtmlRenderEnabled && (tavernCompatible || chatMode === "roleplay")}
+                scoreHighlight={
+                  scoreHighlight && sharedHighlightCursor
+                    ? {
+                        ...scoreHighlight,
+                        cursorRef: sharedHighlightCursor,
+                      }
+                    : undefined
+                }
               />
             );
           }
@@ -33567,7 +33618,119 @@ export function App() {
     if (result) await resetPiSession(requestSessionId);
   };
 
-  const rewriteAssistantFullText = async (messageId: string) => {
+  const updateBubbleRewriteState = (
+    messageId: string,
+    updater: (current: BubbleRewriteState) => BubbleRewriteState,
+  ) => {
+    setBubbleRewriteStates((prev) => {
+      const current = prev[messageId] ?? createInitialBubbleRewriteState(true);
+      return { ...prev, [messageId]: updater(current) };
+    });
+  };
+
+  const openBubbleRewritePanel = (messageId: string) => {
+    setChatMessageMenu(null);
+    setEditingChatMessage(null);
+    updateBubbleRewriteState(messageId, (current) => ({
+      ...current,
+      open: true,
+      error: "",
+    }));
+  };
+
+  const closeBubbleRewritePanel = (messageId: string) => {
+    updateBubbleRewriteState(messageId, (current) => ({
+      ...current,
+      open: false,
+      error: "",
+    }));
+  };
+
+  const toggleBubbleRewriteTier = (messageId: string, tier: RewriteScoreTier) => {
+    updateBubbleRewriteState(messageId, (current) => ({
+      ...current,
+      selectedTiers: toggleRewriteTier(current.selectedTiers, tier),
+      error: "",
+    }));
+  };
+
+  const scoreAssistantMessage = async (messageId: string) => {
+    if (chatStatus.status === "loading") return;
+    const message = chatMessagesRef.current.find((item) => item.id === messageId);
+    if (
+      !message ||
+      message.role !== "assistant" ||
+      message.toolVisualization ||
+      !message.content.trim()
+    ) {
+      updateBubbleRewriteState(messageId, (current) => ({
+        ...current,
+        open: true,
+        scoring: false,
+        error: "这条消息没有可打分的正文。",
+      }));
+      return;
+    }
+
+    const sourceText = message.content;
+    updateBubbleRewriteState(messageId, (current) => ({
+      ...current,
+      open: true,
+      scoring: true,
+      error: "",
+    }));
+    setChatStatus({ status: "loading", message: "正在使用 jevnovel 逐句打分..." });
+
+    try {
+      const response = await fetch("/api/rewrite/score", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: sourceText,
+          protectionEnabled: fullTextRewriteSettings.protectionEnabled,
+        }),
+      });
+      const payload = (await response.json().catch(() => null)) as {
+        units?: RewriteScoredUnit[];
+        summary?: RewriteScoreSummary;
+        error?: string;
+      } | null;
+      if (!response.ok || !payload || !Array.isArray(payload.units) || !payload.summary) {
+        throw new Error(payload?.error || `打分请求失败（HTTP ${response.status}）`);
+      }
+
+      updateBubbleRewriteState(messageId, (current) => ({
+        ...current,
+        open: true,
+        scoring: false,
+        selectedTiers: [],
+        scoreResult: {
+          sourceText,
+          units: payload.units ?? [],
+          summary: payload.summary!,
+        },
+        error: "",
+      }));
+      setChatStatus({
+        status: "success",
+        message: `打分完成，共 ${payload.summary.total} 句。`,
+      });
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : "打分失败";
+      updateBubbleRewriteState(messageId, (current) => ({
+        ...current,
+        open: true,
+        scoring: false,
+        error: errorMessage,
+      }));
+      setChatStatus({ status: "error", message: `打分失败：${errorMessage}` });
+    }
+  };
+
+  const runAssistantBubbleRewrite = async (
+    messageId: string,
+    mode: "full" | "partial",
+  ) => {
     if (chatStatus.status === "loading") return;
     const requestSessionId = activeChatSessionIdRef.current;
     const { commitChatMessages, emitTavernEvent } = createSessionBindings(requestSessionId);
@@ -33587,37 +33750,78 @@ export function App() {
       return;
     }
 
+    const panelState = bubbleRewriteStatesRef.current[messageId];
+    let partialSelectedTiers: RewriteScoreTier[] = [];
+    let partialScoredUnits: RewriteScoredUnit[] | null = null;
+    if (mode === "partial") {
+      const validScoreResult =
+        panelState?.scoreResult && panelState.scoreResult.sourceText === originalMessage.content
+          ? panelState.scoreResult
+          : null;
+      partialSelectedTiers = panelState?.selectedTiers ?? [];
+      if (!validScoreResult) {
+        updateBubbleRewriteState(messageId, (current) => ({
+          ...current,
+          open: true,
+          error: "请先点击打分。",
+        }));
+        return;
+      }
+      if (countSelectedRewriteUnits(validScoreResult.units, partialSelectedTiers) <= 0) {
+        updateBubbleRewriteState(messageId, (current) => ({
+          ...current,
+          open: true,
+          error: "请先选择包含句子的标签组合。",
+        }));
+        return;
+      }
+      partialScoredUnits = validScoreResult.units;
+    }
+
     const target = resolveFullTextRewriteTarget(fullTextRewriteSettings, providers);
     setChatMessageMenu(null);
     setEditingChatMessage(null);
     if (!target.ready || !target.provider) {
-      setStatus({
-        status: "error",
-        message: "请先在设置 → LLM → 全文重写中选择改文模型的供应商与模型。",
-      });
+      const msg = "请先在设置 → LLM → 全文重写中选择改文模型的供应商与模型。";
+      updateBubbleRewriteState(messageId, (current) => ({
+        ...current,
+        open: true,
+        error: msg,
+      }));
+      setStatus({ status: "error", message: msg });
       return;
     }
 
     const controller = beginChatGeneration(requestSessionId);
+    const actionLabel = mode === "partial" ? "局部改写" : "全文改写";
     const originalReasoning = originalMessage.reasoning ?? "";
     const reasoningPrefix = originalReasoning
-      ? `${originalReasoning}\n\n〔全文重写思维链〕\n\n`
-      : "〔全文重写思维链〕\n\n";
+      ? `${originalReasoning}\n\n〔${actionLabel}思维链〕\n\n`
+      : `〔${actionLabel}思维链〕\n\n`;
     let rewriteReasoning = "";
     let finalContent = "";
     let warningMessage = "";
 
-    const restoreOriginal = () => {
+    const restoreMessageSnapshot = () => {
       commitChatMessages((current) =>
         current.map((item) => (item.id === messageId ? originalMessage : item)),
       );
     };
 
+    updateBubbleRewriteState(messageId, (current) => ({
+      ...current,
+      open: true,
+      rewriting: mode,
+      error: "",
+    }));
     setStatus({
       status: "loading",
-      message: fullTextRewriteSettings.useJev
-        ? "正在启动 jevnovel 逐句打分..."
-        : "正在全文重写...",
+      message:
+        mode === "partial"
+          ? "正在局部改写选中句子..."
+          : fullTextRewriteSettings.useJev
+            ? "正在启动 jevnovel 逐句打分..."
+            : "正在全文改写...",
     });
     commitChatMessages((current) =>
       current.map((item) =>
@@ -33633,6 +33837,7 @@ export function App() {
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
+          mode,
           apiBaseUrl: target.provider.apiBaseUrl,
           apiKey: target.provider.apiKey,
           apiType: target.provider.apiType,
@@ -33642,11 +33847,17 @@ export function App() {
           customInstruction: fullTextRewriteSettings.customInstruction,
           useJev: fullTextRewriteSettings.useJev,
           protectionEnabled: fullTextRewriteSettings.protectionEnabled,
+          ...(mode === "partial"
+            ? {
+                selectedTiers: partialSelectedTiers,
+                scoredUnits: partialScoredUnits,
+              }
+            : {}),
         }),
       });
       if (!response.ok || !response.body) {
         const errPayload = (await response.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(errPayload?.error || `全文重写请求失败（HTTP ${response.status}）`);
+        throw new Error(errPayload?.error || `${actionLabel}请求失败（HTTP ${response.status}）`);
       }
 
       const reader = response.body.getReader();
@@ -33662,7 +33873,10 @@ export function App() {
           } else if (evt.stage === "jev:done") {
             setStatus({ status: "loading", message: "打分完成，正在改写正文..." });
           } else if (evt.stage === "rewrite:start") {
-            setStatus({ status: "loading", message: "正在改写正文..." });
+            setStatus({
+              status: "loading",
+              message: mode === "partial" ? "正在局部改写选中句子..." : "正在改写正文...",
+            });
           }
         } else if (type === "warning" && typeof evt.message === "string") {
           warningMessage = evt.message;
@@ -33683,7 +33897,7 @@ export function App() {
         } else if (type === "done") {
           if (typeof evt.content === "string") finalContent = evt.content;
         } else if (type === "error") {
-          streamError = typeof evt.error === "string" ? evt.error : "全文重写失败";
+          streamError = typeof evt.error === "string" ? evt.error : `${actionLabel}失败`;
         }
       };
 
@@ -33727,13 +33941,24 @@ export function App() {
             ? removeStatusBarPatchFromMessage(message)
             : message;
         if (message.id !== messageId) return messageWithoutDependentPatch;
-        const updatedMessage = removeStatusBarPatchFromMessage({
-          ...messageWithoutDependentPatch,
+        const baseMessage = removeStatusBarPatchFromMessage(messageWithoutDependentPatch);
+        const existingExtra = isObjectRecord(baseMessage.extra) ? baseMessage.extra : {};
+        const hasBackup = typeof existingExtra.rewriteOriginalContent === "string";
+        const nextExtra: Record<string, unknown> = hasBackup
+          ? existingExtra
+          : {
+              ...existingExtra,
+              rewriteOriginalContent: originalMessage.content,
+              rewriteOriginalReasoning: originalMessage.reasoning ?? null,
+            };
+        const updatedMessage: ChatMessage = {
+          ...baseMessage,
           content: finalContent,
           reasoning: rewriteReasoning ? reasoningPrefix + rewriteReasoning : originalMessage.reasoning,
           reasoningStatus: "complete" as const,
           outputStatus: "complete" as const,
-        });
+          extra: nextExtra,
+        };
         const dialoguePlaceholderCount = countDialoguePlaceholders(finalContent);
         return dialoguePlaceholderCount > 0
           ? {
@@ -33748,10 +33973,18 @@ export function App() {
         nextMessages,
         (current) => rebuildStatusBarStateFromMessages(current, nextMessages),
       );
+      updateBubbleRewriteState(messageId, (current) => ({
+        ...current,
+        open: true,
+        rewriting: null,
+        selectedTiers: [],
+        scoreResult: null,
+        error: "",
+      }));
       void resetPiSession(requestSessionId).catch(() => undefined);
       setStatus({
         status: "success",
-        message: warningMessage ? `全文重写已完成（${warningMessage}）` : "全文重写已完成。",
+        message: warningMessage ? `${actionLabel}已完成（${warningMessage}）` : `${actionLabel}已完成。`,
       });
       const updatedIndex = nextMessages.findIndex((item) => item.id === messageId);
       if (updatedIndex >= 0) {
@@ -33760,18 +33993,112 @@ export function App() {
         await emitTavernEvent(TAVERN_EVENTS.CHAT_CHANGED, requestSessionId);
       }
     } catch (error) {
-      restoreOriginal();
+      restoreMessageSnapshot();
+      const errorMessage = error instanceof Error ? error.message : `${actionLabel}失败。`;
       if (isChatAbortError(error) || controller.signal.aborted) {
-        setStatus({ status: "idle", message: "已取消全文重写。" });
+        updateBubbleRewriteState(messageId, (current) => ({
+          ...current,
+          rewriting: null,
+        }));
+        setStatus({ status: "idle", message: `已取消${actionLabel}。` });
       } else {
+        updateBubbleRewriteState(messageId, (current) => ({
+          ...current,
+          rewriting: null,
+          error: errorMessage,
+        }));
         setStatus({
           status: "error",
-          message: error instanceof Error ? `全文重写失败：${error.message}` : "全文重写失败。",
+          message: `${actionLabel}失败：${errorMessage}`,
         });
       }
     } finally {
       await finishChatGeneration(controller, messageId, { emitTavernLifecycleEvents: false });
     }
+  };
+
+  const rewriteAssistantFullText = async (messageId: string) => {
+    await runAssistantBubbleRewrite(messageId, "full");
+  };
+
+  const rewriteAssistantPartialText = async (messageId: string) => {
+    await runAssistantBubbleRewrite(messageId, "partial");
+  };
+
+  const restoreAssistantRewriteOriginal = async (messageId: string) => {
+    if (chatStatus.status === "loading") return;
+    const requestSessionId = activeChatSessionIdRef.current;
+    const { emitTavernEvent } = createSessionBindings(requestSessionId);
+    const currentMessages = getMessagesForSession(requestSessionId);
+    const targetMessage = currentMessages.find((item) => item.id === messageId);
+    const backupContent =
+      targetMessage && typeof targetMessage.extra?.rewriteOriginalContent === "string"
+        ? targetMessage.extra.rewriteOriginalContent
+        : null;
+
+    if (targetMessage && backupContent !== null) {
+      const hasBackupReasoning =
+        targetMessage.extra && "rewriteOriginalReasoning" in targetMessage.extra;
+      const backupReasoning = targetMessage.extra?.rewriteOriginalReasoning;
+      const nextMessages = currentMessages.map((message) => {
+        const patchSourceMessageIds = message.extra?.statusBarPatchSourceMessageIds;
+        const messageWithoutDependentPatch =
+          Array.isArray(patchSourceMessageIds) && patchSourceMessageIds.includes(messageId)
+            ? removeStatusBarPatchFromMessage(message)
+            : message;
+        if (message.id !== messageId) return messageWithoutDependentPatch;
+        const baseMessage = removeStatusBarPatchFromMessage(messageWithoutDependentPatch);
+        const {
+          rewriteOriginalContent: _origContent,
+          rewriteOriginalReasoning: _origReasoning,
+          ...remainingExtra
+        } = baseMessage.extra ?? {};
+        const restoredMessage: ChatMessage = {
+          ...baseMessage,
+          content: backupContent,
+        };
+        if (Object.keys(remainingExtra).length > 0) {
+          restoredMessage.extra = remainingExtra;
+        } else {
+          delete restoredMessage.extra;
+        }
+        if (hasBackupReasoning) {
+          if (typeof backupReasoning === "string") {
+            restoredMessage.reasoning = backupReasoning;
+          } else {
+            delete restoredMessage.reasoning;
+          }
+        }
+        const dialoguePlaceholderCount = countDialoguePlaceholders(backupContent);
+        return dialoguePlaceholderCount > 0
+          ? {
+              ...restoredMessage,
+              dialogueRewritePending: true,
+              dialoguePlaceholderCount,
+            }
+          : withoutDialogueRewriteMetadata(restoredMessage);
+      });
+      commitActiveSessionMessagesAndStatusBar(
+        requestSessionId,
+        nextMessages,
+        (current) => rebuildStatusBarStateFromMessages(current, nextMessages),
+      );
+      void resetPiSession(requestSessionId).catch(() => undefined);
+      const updatedIndex = nextMessages.findIndex((item) => item.id === messageId);
+      if (updatedIndex >= 0) {
+        await emitTavernEvent(TAVERN_EVENTS.MESSAGE_EDITED, updatedIndex);
+        await emitTavernEvent(TAVERN_EVENTS.MESSAGE_UPDATED, updatedIndex);
+        await emitTavernEvent(TAVERN_EVENTS.CHAT_CHANGED, requestSessionId);
+      }
+      setSessionChatStatus(requestSessionId, { status: "success", message: "已还原原文。" });
+    }
+
+    updateBubbleRewriteState(messageId, (current) => ({
+      ...current,
+      selectedTiers: [],
+      scoreResult: null,
+      error: "",
+    }));
   };
 
   const rewriteAssistantLocally = async (messageId: string) => {
@@ -34845,8 +35172,10 @@ export function App() {
     ];
     for (const { message, segment, segmentIndex } of segments) {
       const messageIndex = chatMessageIndexById.get(message.id) ?? -1;
+      const bubbleRewriteState = bubbleRewriteStates[message.id];
       const usesLoadingStatus =
         Boolean(message.choiceRequest) ||
+        Boolean(bubbleRewriteState?.open) ||
         (message.source === "roleplay-greeting" && roleplayGreetingIsOnlyMessage);
       deps.push(
         message,
@@ -34857,6 +35186,7 @@ export function App() {
         turnPresentedFiles.get(message.id),
         Boolean(message.choiceRequest) && lastUserChatMessageIndex > messageIndex,
         usesLoadingStatus ? chatStatus.status === "loading" : false,
+        bubbleRewriteState,
       );
       // Inline editors call handlers that read the whole conversation.
       if (editingChatMessage?.messageId === message.id) deps.push({});
@@ -40923,10 +41253,27 @@ export function App() {
                 // Variable and composer updates keep the same key, as do
                 // streaming fragments before decoration.
                 const messageSource = chatMessages[messageIndex]?.content ?? segment;
+                const bubbleRewriteState = bubbleRewriteStates[message.id];
+                const validScoreResult =
+                  bubbleRewriteState?.open &&
+                  bubbleRewriteState.scoreResult?.sourceText === message.content
+                    ? bubbleRewriteState.scoreResult
+                    : null;
+                const bubbleScoreHighlight: BubbleScoreHighlightConfig | undefined =
+                  validScoreResult
+                    ? {
+                        units: validScoreResult.units,
+                        selectedTiers: bubbleRewriteState.selectedTiers,
+                        transformUnitText: (raw) =>
+                          substituteUserNicknameMacro(raw, userProfile.nickname),
+                      }
+                    : undefined;
+                const hasRewriteOriginal =
+                  typeof message.extra?.rewriteOriginalContent === "string";
                 const messageRenderKey = tavernCompatible
                   ? `${id}:${message.renderAsPlainText ? "streaming" : getHtmlPreviewContentRevision(messageSource, false)}:${
                       message.source === "roleplay-greeting" ? activeRoleplayGreetingIndex : ""
-                    }:${chatHtmlRenderEnabled ? "html" : "text"}:${isEditingMessage ? editingChatMessage.mode : "display"}`
+                    }:${chatHtmlRenderEnabled ? "html" : "text"}:${isEditingMessage ? editingChatMessage.mode : "display"}:${validScoreResult ? "scored" : "plain"}`
                   : id;
 
                 return (
@@ -41133,6 +41480,7 @@ export function App() {
                                     message.id,
                                     message.renderAsPlainText === true,
                                     tavernCompatible,
+                                    bubbleScoreHighlight,
                                   )}
                                 </div>
                                 {segmentIndex === 0 &&
@@ -41183,6 +41531,27 @@ export function App() {
                             )}
                           </div>
                         </div>
+                        {!isEditingMessage && isLastMessageSegment && bubbleRewriteState?.open && (
+                          <ChatBubbleRewriteBar
+                            state={
+                              validScoreResult
+                                ? bubbleRewriteState
+                                : {
+                                    ...bubbleRewriteState,
+                                    scoreResult: null,
+                                    selectedTiers: [],
+                                  }
+                            }
+                            disabled={chatStatus.status === "loading"}
+                            hasOriginalContent={hasRewriteOriginal}
+                            onScore={() => void scoreAssistantMessage(message.id)}
+                            onFullRewrite={() => void rewriteAssistantFullText(message.id)}
+                            onPartialRewrite={() => void rewriteAssistantPartialText(message.id)}
+                            onRestore={() => void restoreAssistantRewriteOriginal(message.id)}
+                            onToggleTier={(tier) => toggleBubbleRewriteTier(message.id, tier)}
+                            onClose={() => closeBubbleRewritePanel(message.id)}
+                          />
+                        )}
                         {!isEditingMessage && isLastMessageSegment && recordedChanges && (
                           <ChatWorkspaceChanges changes={recordedChanges} />
                         )}
@@ -41329,10 +41698,10 @@ export function App() {
                       <button
                         type="button"
                         disabled={chatStatus.status === "loading"}
-                        onClick={() => void rewriteAssistantFullText(chatMessageMenuMessage.id)}
+                        onClick={() => openBubbleRewritePanel(chatMessageMenuMessage.id)}
                       >
                         <Sparkles size={14} />
-                        全文重写
+                        打开改写
                       </button>
                     )}
                   {chatMessageMenuMessage.role === "assistant" &&

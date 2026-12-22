@@ -1,7 +1,12 @@
 import { buildResponsesApiRequest } from "../src/responsesApiUtils.mjs";
-import { getRewriteSamplingPreset, resolveRewriteInstruction } from "./instructions.mjs";
+import {
+  classifyScoreTier,
+  getRewriteSamplingPreset,
+  resolvePartialRewriteInstruction,
+  resolveRewriteInstruction,
+} from "./instructions.mjs";
 import { planReply } from "./protection.mjs";
-import { buildMarked, splitBodyChunks, splitUnits } from "./splitter.mjs";
+import { buildMarked, splitBodyChunks, splitUnits, splitUnitsWithSpans } from "./splitter.mjs";
 
 const THINK_START = "<think>";
 const THINK_END = "</think>";
@@ -427,6 +432,421 @@ export async function runFullTextRewrite({
     scoredUnits,
     meanScore,
     jevFallback,
+    seconds: Number(((Date.now() - startedAt) / 1000).toFixed(2)),
+  };
+
+  await emit({ type: "content", delta: content });
+  await emit({ type: "done", content, reasoning, stats });
+  return { content, reasoning, stats };
+}
+
+const VALID_REWRITE_TIERS = new Set(["clean", "normal", "cliche"]);
+const SCORE_MARKER_RE = /【(?:\d+(?:\.\d+)?|NA)】/g;
+
+export function extractProseUnitsWithSpans(text, { protectionEnabled = true } = {}) {
+  const source = String(text ?? "");
+  const plan = protectionEnabled
+    ? planReply(source)
+    : {
+        parts: [{ kind: "prose", text: source }],
+        skipped: !source.trim(),
+        reason: source.trim() ? "" : "空回复",
+        proseChars: source.trim().length,
+        totalChars: source.length,
+        hasProtectedStructure: false,
+      };
+
+  if (plan.skipped) {
+    return { plan, units: [] };
+  }
+
+  const units = [];
+  let partOffset = 0;
+  for (let partIndex = 0; partIndex < plan.parts.length; partIndex += 1) {
+    const part = plan.parts[partIndex];
+    const currentOffset = partOffset;
+    partOffset += part.text.length;
+    if (part.kind !== "prose") continue;
+    const leadLen = part.text.length - part.text.trimStart().length;
+    const core = part.text.trim();
+    if (!core) continue;
+    if (plan.hasProtectedStructure && core.length < 60) continue;
+
+    const coreOffset = currentOffset + leadLen;
+    const partUnits = splitUnitsWithSpans(core, coreOffset);
+    for (const unit of partUnits) {
+      units.push({
+        index: units.length,
+        partIndex,
+        para: unit.para,
+        start: unit.start,
+        end: unit.end,
+        text: unit.text,
+        rawText: source.slice(unit.start, unit.end),
+      });
+    }
+  }
+
+  return { plan, units };
+}
+
+function summarizeScoredUnits(scoredUnits, { reused = 0, computed = 0, elapsedMs = 0 }) {
+  let clean = 0;
+  let normal = 0;
+  let cliche = 0;
+  let na = 0;
+  const validScores = [];
+
+  for (const unit of scoredUnits) {
+    if (unit.tier === "clean") clean += 1;
+    else if (unit.tier === "normal") normal += 1;
+    else if (unit.tier === "cliche") cliche += 1;
+    else na += 1;
+    if (typeof unit.score === "number" && Number.isFinite(unit.score)) {
+      validScores.push(unit.score);
+    }
+  }
+
+  const meanScore = validScores.length > 0
+    ? Number((validScores.reduce((a, b) => a + b, 0) / validScores.length).toFixed(4))
+    : null;
+
+  return {
+    total: scoredUnits.length,
+    clean,
+    normal,
+    cliche,
+    na,
+    reused,
+    computed,
+    meanScore,
+    elapsedMs,
+  };
+}
+
+export async function scoreReplyText({
+  text,
+  protectionEnabled = true,
+  jevManager,
+  signal,
+}) {
+  const source = String(text ?? "");
+  const { plan, units } = extractProseUnitsWithSpans(source, { protectionEnabled });
+  if (plan.skipped) {
+    throw new Error(`该消息没有可打分的正文（${plan.reason}）`);
+  }
+  if (units.length === 0) {
+    throw new Error("该消息没有可打分的句子");
+  }
+  if (!jevManager) {
+    throw new Error("jevnovel 打分服务不可用");
+  }
+
+  const startedAt = Date.now();
+  const unitTexts = units.map((u) => u.text);
+  let scores;
+  let reusedCount = 0;
+  let computedCount = 0;
+  let reusedFlags;
+
+  if (typeof jevManager.scoreUnitsDetailed === "function") {
+    const detailed = await jevManager.scoreUnitsDetailed(unitTexts, { signal });
+    scores = Array.isArray(detailed?.scores) ? detailed.scores : [];
+    reusedCount = Number.isFinite(detailed?.reusedCount) ? detailed.reusedCount : 0;
+    computedCount = Number.isFinite(detailed?.computedCount) ? detailed.computedCount : 0;
+    reusedFlags = Array.isArray(detailed?.reusedFlags)
+      ? detailed.reusedFlags
+      : unitTexts.map(() => false);
+  } else {
+    scores = await jevManager.scoreUnits(unitTexts, { signal });
+    reusedFlags = unitTexts.map(() => false);
+    computedCount = scores.filter((s) => typeof s === "number" && Number.isFinite(s)).length;
+  }
+
+  const scoredUnits = units.map((unit, i) => {
+    const rawScore = scores[i];
+    const score = typeof rawScore === "number" && Number.isFinite(rawScore)
+      ? Number(rawScore.toFixed(4))
+      : null;
+    return {
+      ...unit,
+      score,
+      tier: classifyScoreTier(score),
+      reused: Boolean(reusedFlags[i]),
+    };
+  });
+
+  const elapsedMs = Math.max(0, Date.now() - startedAt);
+  const summary = summarizeScoredUnits(scoredUnits, {
+    reused: reusedCount,
+    computed: computedCount,
+    elapsedMs,
+  });
+
+  return { units: scoredUnits, summary };
+}
+
+function sanitizePartialReplacement(value) {
+  return String(value ?? "").replace(SCORE_MARKER_RE, "").trim();
+}
+
+export function parsePartialRewriteOutput(output, targetIds) {
+  const validIds = new Set(targetIds);
+  const result = new Map();
+  const text = String(output ?? "").trim();
+  if (!text || validIds.size === 0) return result;
+
+  const extractByRegex = (regex) => {
+    const re = new RegExp(regex.source, regex.flags);
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      const id = Number(match[1]);
+      if (!validIds.has(id)) continue;
+      const cleaned = sanitizePartialReplacement(match[2]);
+      if (cleaned) result.set(id, cleaned);
+    }
+  };
+
+  extractByRegex(/<rewrite\b[^>]*\bid\s*=\s*["']?(\d+)["']?[^>]*>([\s\S]*?)<\/rewrite\s*>/gi);
+  if (result.size === 0) {
+    extractByRegex(/<target\b[^>]*\bid\s*=\s*["']?(\d+)["']?[^>]*>([\s\S]*?)<\/target\s*>/gi);
+  }
+  if (
+    result.size === 0 &&
+    targetIds.length === 1 &&
+    !/<\s*\/?\s*(?:rewrite|target)\b/i.test(text)
+  ) {
+    const cleaned = sanitizePartialReplacement(text);
+    if (cleaned) result.set(targetIds[0], cleaned);
+  }
+  return result;
+}
+
+function validatePreScoredUnits(source, scoredUnits) {
+  if (!Array.isArray(scoredUnits) || scoredUnits.length === 0) return null;
+  const normalized = [];
+  for (let i = 0; i < scoredUnits.length; i += 1) {
+    const unit = scoredUnits[i];
+    if (!unit || typeof unit !== "object") return null;
+    const { start, end, rawText } = unit;
+    if (
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 0 ||
+      end <= start ||
+      end > source.length ||
+      typeof rawText !== "string" ||
+      source.slice(start, end) !== rawText
+    ) {
+      return null;
+    }
+    const score = typeof unit.score === "number" && Number.isFinite(unit.score)
+      ? unit.score
+      : null;
+    const tier = VALID_REWRITE_TIERS.has(unit.tier) || unit.tier === "na"
+      ? unit.tier
+      : classifyScoreTier(score);
+    normalized.push({
+      index: Number.isInteger(unit.index) ? unit.index : i,
+      partIndex: Number.isInteger(unit.partIndex) ? unit.partIndex : 0,
+      para: Number.isInteger(unit.para) ? unit.para : 0,
+      start,
+      end,
+      text: typeof unit.text === "string" ? unit.text : rawText,
+      rawText,
+      score,
+      tier,
+      reused: Boolean(unit.reused),
+    });
+  }
+  return normalized;
+}
+
+function chunkUnitsByLength(units, limit) {
+  if (!limit || limit <= 0) return [units];
+  const chunks = [];
+  let current = [];
+  let currentLen = 0;
+  for (const unit of units) {
+    const unitLen = unit.rawText.length;
+    if (current.length > 0 && currentLen + unitLen > limit) {
+      chunks.push(current);
+      current = [];
+      currentLen = 0;
+    }
+    current.push(unit);
+    currentLen += unitLen;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+export async function runPartialTextRewrite({
+  text,
+  provider,
+  modelId,
+  preset = "medium",
+  customInstruction = "",
+  protectionEnabled = true,
+  maxSourceChars = 3000,
+  selectedTiers = [],
+  scoredUnits = null,
+  jevManager = null,
+  signal,
+  onEvent,
+  fetchImpl = fetch,
+}) {
+  const emit = typeof onEvent === "function" ? onEvent : () => {};
+  const source = String(text ?? "");
+  const tierList = Array.from(
+    new Set(
+      (Array.isArray(selectedTiers) ? selectedTiers : []).filter((tier) =>
+        VALID_REWRITE_TIERS.has(tier),
+      ),
+    ),
+  );
+  if (tierList.length === 0) {
+    throw new Error("请先选择要局部改写的标签组合");
+  }
+  const tierSet = new Set(tierList);
+
+  const startedAt = Date.now();
+  let units = validatePreScoredUnits(source, scoredUnits);
+  if (!units) {
+    await emit({ type: "stage", stage: "jev:start" });
+    const scored = await scoreReplyText({
+      text: source,
+      protectionEnabled,
+      jevManager,
+      signal,
+    });
+    units = scored.units;
+    await emit({
+      type: "stage",
+      stage: "jev:done",
+      totalUnits: scored.summary.total,
+      scoredUnits: scored.summary.total - scored.summary.na,
+      meanScore: scored.summary.meanScore,
+      fallback: false,
+    });
+  }
+
+  const targetUnits = units.filter((u) => tierSet.has(u.tier));
+  if (targetUnits.length === 0) {
+    throw new Error("所选标签组合下没有可改写的句子");
+  }
+
+  const byPart = new Map();
+  const partOrder = [];
+  for (const unit of units) {
+    const key = unit.partIndex ?? 0;
+    if (!byPart.has(key)) {
+      byPart.set(key, []);
+      partOrder.push(key);
+    }
+    byPart.get(key).push(unit);
+  }
+
+  const reasoningParts = [];
+  const replacements = [];
+  const instruction = resolvePartialRewriteInstruction(customInstruction);
+  let rewrittenChunks = 0;
+
+  for (const partKey of partOrder) {
+    const partUnits = byPart.get(partKey);
+    const chunks = chunkUnitsByLength(partUnits, maxSourceChars);
+    for (const chunkUnits of chunks) {
+      const chunkTargets = chunkUnits.filter((u) => tierSet.has(u.tier));
+      if (chunkTargets.length === 0) continue;
+
+      const localIdByUnitIndex = new Map();
+      const targetByLocalId = new Map();
+      const localIds = [];
+      for (const target of chunkTargets) {
+        const localId = localIds.length + 1;
+        localIds.push(localId);
+        localIdByUnitIndex.set(target.index, localId);
+        targetByLocalId.set(localId, target);
+      }
+
+      const markedPieces = [];
+      for (let i = 0; i < chunkUnits.length; i += 1) {
+        const unit = chunkUnits[i];
+        if (i > 0) {
+          const prev = chunkUnits[i - 1];
+          if (unit.start > prev.end) {
+            markedPieces.push(source.slice(prev.end, unit.start));
+          }
+        }
+        const scoreLabel = typeof unit.score === "number" && Number.isFinite(unit.score)
+          ? unit.score.toFixed(3)
+          : "NA";
+        const localId = localIdByUnitIndex.get(unit.index);
+        if (localId !== undefined) {
+          markedPieces.push(`<target id="${localId}" score="${scoreLabel}">${unit.rawText}</target>`);
+        } else {
+          markedPieces.push(`${unit.rawText}【${scoreLabel}】`);
+        }
+      }
+
+      const prompt = instruction + markedPieces.join("");
+      await emit({ type: "stage", stage: "rewrite:start" });
+      const rewritten = await streamRewriteCall({
+        prompt,
+        apiBaseUrl: provider?.apiBaseUrl || "",
+        apiKey: provider?.apiKey || "",
+        apiType: provider?.apiType || "chat-completions",
+        modelId,
+        preset,
+        signal,
+        fetchImpl,
+        onReasoning: async (delta) => {
+          reasoningParts.push(delta);
+          await emit({ type: "reasoning", delta });
+        },
+      });
+      await emit({ type: "stage", stage: "rewrite:done" });
+
+      const parsed = parsePartialRewriteOutput(rewritten, localIds);
+      for (const [localId, replacement] of parsed.entries()) {
+        const target = targetByLocalId.get(localId);
+        if (!target) continue;
+        replacements.push({
+          start: target.start,
+          end: target.end,
+          replacement,
+        });
+      }
+      rewrittenChunks += 1;
+    }
+  }
+
+  if (replacements.length === 0) {
+    throw new Error("改文模型没有返回有效的局部改写结果");
+  }
+
+  if (replacements.length < targetUnits.length) {
+    await emit({
+      type: "warning",
+      message: `局部改写已替换 ${replacements.length}/${targetUnits.length} 句`,
+    });
+  }
+
+  replacements.sort((a, b) => b.start - a.start);
+  let content = source;
+  for (const item of replacements) {
+    content = content.slice(0, item.start) + item.replacement + content.slice(item.end);
+  }
+
+  const reasoning = reasoningParts.join("");
+  const stats = {
+    mode: "partial",
+    charsIn: source.length,
+    charsOut: content.length,
+    rewrittenChunks,
+    targetUnits: targetUnits.length,
+    replacedUnits: replacements.length,
+    selectedTiers: tierList,
     seconds: Number(((Date.now() - startedAt) / 1000).toFixed(2)),
   };
 

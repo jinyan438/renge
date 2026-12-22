@@ -51,6 +51,38 @@ export function getRewriteSamplingPreset(preset = "medium") {
   return REWRITE_PRESETS.medium;
 }
 
+export const SCORE_TIER_THRESHOLDS = {
+  normal: 0.2,
+  cliche: 0.4,
+};
+
+export function classifyScoreTier(score) {
+  if (typeof score !== "number" || !Number.isFinite(score)) return "na";
+  if (score < SCORE_TIER_THRESHOLDS.normal) return "clean";
+  if (score < SCORE_TIER_THRESHOLDS.cliche) return "normal";
+  return "cliche";
+}
+
+export const DEFAULT_PARTIAL_REWRITE_INSTRUCTION = `你是一位小说编辑，正在帮作者做局部润色。下面这段小说片段是上下文，普通句子末尾的【】里是jevnovel判定的“烂完了”概率（0到1，越高代表这句越烂），【NA】表示该句没有打分。
+
+请只改写被 <target id="编号" score="分数">...</target> 包裹的目标句子，其他上下文句子只用于理解人物关系、性别代词、视角、情节和语气衔接，不要修改它们，也不要在输出中重复它们。
+
+改写要求：
+1. 保持原句的关键事实、情节走向、人物设定、性别代词和对话归属不变；字数尽量接近原目标句（约 0.9-1.1 倍），并自然衔接前后文。
+2. 禁止在改写后的正文中输出【】打分标记，禁止输出多余解释。
+3. 必须为每一个编号严格输出一个标签，格式为：<rewrite id="编号">改写后的该句正文</rewrite>。除 <rewrite> 标签外不要输出任何正文。
+
+原文：
+`;
+
+export function resolvePartialRewriteInstruction(customInstruction = "") {
+  const custom = typeof customInstruction === "string"
+    ? customInstruction.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim()
+    : "";
+  if (!custom) return DEFAULT_PARTIAL_REWRITE_INSTRUCTION;
+  return `${DEFAULT_PARTIAL_REWRITE_INSTRUCTION.trimEnd()}\n\n附加风格要求：\n${custom}\n\n原文：\n`;
+}
+
 export function resolveRewriteInstruction(modelId = "", customInstruction = "") {
   const custom = typeof customInstruction === "string"
     ? customInstruction.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trimEnd()

@@ -103,6 +103,18 @@ export function createJevManager(options = {}) {
   let stderrTail = "";
   let startPromise = null;
   let stdoutBuffer = "";
+  const MAX_SCORE_CACHE = 4096;
+  const scoreCache = new Map();
+
+  function setCachedScore(key, value) {
+    if (typeof value !== "number" || !Number.isFinite(value)) return;
+    if (scoreCache.has(key)) scoreCache.delete(key);
+    scoreCache.set(key, value);
+    if (scoreCache.size > MAX_SCORE_CACHE) {
+      const oldestKey = scoreCache.keys().next().value;
+      if (oldestKey !== undefined) scoreCache.delete(oldestKey);
+    }
+  }
 
   function appendStderr(chunk) {
     stderrTail = (stderrTail + chunk).slice(-2000);
@@ -342,47 +354,94 @@ export function createJevManager(options = {}) {
     return getStatus();
   }
 
-  async function scoreUnits(units, { batchSize = 120, timeoutMs = 180_000, signal } = {}) {
-    if (!Array.isArray(units) || units.length === 0) return [];
-    await start({ waitReady: true, timeoutMs: 600_000, signal });
-    const scores = [];
-    const safeBatch = Math.max(1, batchSize);
-    for (let i = 0; i < units.length; i += safeBatch) {
-      if (signal?.aborted) throw createAbortError();
-      const slice = units.slice(i, i + safeBatch);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      timer.unref?.();
-      const onOuterAbort = () => controller.abort();
-      signal?.addEventListener("abort", onOuterAbort, { once: true });
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}/v1/score_units`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ units: slice }),
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          const text = await response.text().catch(() => "");
-          throw new Error(`jevnovel HTTP ${response.status}: ${text.slice(0, 200)}`);
+  async function scoreUnitsDetailed(units, { batchSize = 120, timeoutMs = 180_000, signal } = {}) {
+    if (!Array.isArray(units) || units.length === 0) {
+      return { scores: [], reusedCount: 0, computedCount: 0, reusedFlags: [] };
+    }
+    const normalized = units.map((unit) => String(unit ?? ""));
+    const scores = new Array(normalized.length).fill(null);
+    const reusedFlags = new Array(normalized.length).fill(false);
+    const toCompute = [];
+    const pendingIndicesByText = new Map();
+    let reusedCount = 0;
+
+    for (let i = 0; i < normalized.length; i += 1) {
+      const text = normalized[i];
+      if (scoreCache.has(text)) {
+        const cached = scoreCache.get(text);
+        scoreCache.delete(text);
+        scoreCache.set(text, cached);
+        scores[i] = cached;
+        reusedFlags[i] = true;
+        reusedCount += 1;
+        continue;
+      }
+      if (pendingIndicesByText.has(text)) {
+        pendingIndicesByText.get(text).push(i);
+        reusedFlags[i] = true;
+        reusedCount += 1;
+        continue;
+      }
+      pendingIndicesByText.set(text, [i]);
+      toCompute.push(text);
+    }
+
+    let computedCount = 0;
+    if (toCompute.length > 0) {
+      await start({ waitReady: true, timeoutMs: 600_000, signal });
+      const safeBatch = Math.max(1, batchSize);
+      for (let i = 0; i < toCompute.length; i += safeBatch) {
+        if (signal?.aborted) throw createAbortError();
+        const slice = toCompute.slice(i, i + safeBatch);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        timer.unref?.();
+        const onOuterAbort = () => controller.abort();
+        signal?.addEventListener("abort", onOuterAbort, { once: true });
+        try {
+          const response = await fetch(`http://127.0.0.1:${port}/v1/score_units`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ units: slice }),
+            signal: controller.signal,
+          });
+          if (!response.ok) {
+            const text = await response.text().catch(() => "");
+            throw new Error(`jevnovel HTTP ${response.status}: ${text.slice(0, 200)}`);
+          }
+          const payload = await response.json();
+          const items = Array.isArray(payload?.items)
+            ? payload.items
+            : Array.isArray(payload?.sentences)
+              ? payload.sentences
+              : [];
+          for (let j = 0; j < slice.length; j += 1) {
+            const item = items[j];
+            const val = item?.bad;
+            const valid = typeof val === "number" && Number.isFinite(val) ? val : null;
+            const unitText = slice[j];
+            if (valid !== null) {
+              setCachedScore(unitText, valid);
+              computedCount += 1;
+            }
+            const indices = pendingIndicesByText.get(unitText) || [];
+            for (const idx of indices) {
+              scores[idx] = valid;
+            }
+          }
+        } finally {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onOuterAbort);
         }
-        const payload = await response.json();
-        const items = Array.isArray(payload?.items)
-          ? payload.items
-          : Array.isArray(payload?.sentences)
-            ? payload.sentences
-            : [];
-        for (let j = 0; j < slice.length; j += 1) {
-          const item = items[j];
-          const val = item?.bad;
-          scores.push(typeof val === "number" && Number.isFinite(val) ? val : null);
-        }
-      } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", onOuterAbort);
       }
     }
-    return scores;
+
+    return { scores, reusedCount, computedCount, reusedFlags };
+  }
+
+  async function scoreUnits(units, opts = {}) {
+    const detailed = await scoreUnitsDetailed(units, opts);
+    return detailed.scores;
   }
 
   async function stop() {
@@ -392,6 +451,7 @@ export function createJevManager(options = {}) {
     port = null;
     startedAt = 0;
     child = null;
+    scoreCache.clear();
     if (proc) {
       await killProcessTree(proc);
     }
@@ -408,6 +468,7 @@ export function createJevManager(options = {}) {
     stop,
     dispose,
     scoreUnits,
+    scoreUnitsDetailed,
     modelDir,
     device,
   };
