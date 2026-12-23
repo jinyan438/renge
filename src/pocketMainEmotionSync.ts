@@ -1,6 +1,9 @@
 import {
+  computePocketEmotionSnapshot,
   effectiveEmotionProfileForGender,
   finalizePocketEmotionTurn,
+  formatPocketMainStoryEmotionContext,
+  POCKET_HORMONE_REST,
   type PocketEmotionBody,
   type PocketEmotionRelation,
 } from "./pocketEmotionEngine.ts";
@@ -26,7 +29,9 @@ import {
   type PocketState,
 } from "./pocketPhoneState.ts";
 import { hasPocketSessionState, readPocketSessionState, writePocketSessionState } from "./pocketPhoneStorage.ts";
-import { ensurePocketWechatClock, pocketWechatNow } from "./pocketWechatClock.ts";
+import { ensurePocketWechatClock, formatPocketWechatTime, pocketWechatNow, updatePocketStoryClock, type PocketStoryMessage } from "./pocketWechatClock.ts";
+
+export const POCKET_MAIN_EMOTION_CONTEXT_MARKER = "【手机人物情绪引擎与底色状态】";
 
 export type MainChatEmotionContext = {
   mode: string;
@@ -293,6 +298,103 @@ export function applyMainChatEmotionUpdateToState(
       members: group.members.map(applyActor),
     })),
   };
+}
+
+export function buildMainChatPocketEmotionPrompt(
+  state: PocketState,
+  context: {
+    mode: string;
+    roleplayCharacterCardId?: string;
+    roleplayCharacterNames?: string[];
+    assistantSpeakerNames?: string[];
+    recentStoryText?: string;
+    storyMessages?: PocketStoryMessage[];
+    nowIso?: string;
+    realNow?: number;
+  },
+): string {
+  const targets = resolveMainChatEmotionTargets(state, {
+    mode: context.mode,
+    roleplayCharacterCardId: context.roleplayCharacterCardId,
+    roleplayCharacterNames: context.roleplayCharacterNames,
+    assistantSpeakerNames: context.assistantSpeakerNames,
+    latestUser: context.recentStoryText || "",
+    finalAssistant: "",
+    maxTargets: 3,
+  });
+  if (!targets.length) return "";
+
+  const realNow = context.realNow ?? Date.now();
+  const initializedClock = ensurePocketWechatClock(state, realNow).wechatClock!;
+  const clock = context.storyMessages?.length
+    ? updatePocketStoryClock(initializedClock, context.storyMessages, realNow)
+    : initializedClock;
+  const nowIso = context.nowIso && Number.isFinite(Date.parse(context.nowIso))
+    ? context.nowIso
+    : pocketWechatNow(clock, realNow);
+
+  let hasActiveCycle = false;
+  const blocks = targets.map(contact => {
+    const gender = resolvePocketGender(contact.gender, contact.personality, contact.avatar);
+    const profile = effectiveEmotionProfileForGender(contact.emotionProfile, gender);
+    const inner = contact.innerState;
+    const snapshot = computePocketEmotionSnapshot(
+      inner?.hormones || POCKET_HORMONE_REST,
+      inner?.emotion,
+      profile,
+      nowIso,
+      contact.personality,
+      inner?.emotion?.lastAt || inner?.updatedAt,
+    );
+    if (snapshot.cycle.day > 0 && snapshot.cycle.stage) hasActiveCycle = true;
+    return formatPocketMainStoryEmotionContext(
+      { name: contact.name, nickname: contact.nickname },
+      snapshot,
+      { latestMonologue: inner?.monologue },
+    );
+  });
+
+  const cycleHint = hasActiveCycle
+    ? "生理周期状态（例如经期时的出血与卫生照料意识、小腹不适/痛经、身体虚弱怕冷、情绪不稳定）；"
+    : "";
+
+  return [
+    `${POCKET_MAIN_EMOTION_CONTEXT_MARKER}（当前剧情时间：${formatPocketWechatTime(nowIso)}）`,
+    `以下为对应人物当前的实时情绪引擎、9 项激素、星座底色（7 项性格数值）与作息状态${hasActiveCycle ? "及生理周期状态" : ""}。请在主线剧情的对白语气、肢体动作、表情细节、生理感受与情绪反应中自然体现这些状态（${cycleHint}嘴硬角色外显与内心反差；高皮质醇/低安全感带来的敏感防备等）。不要在正文中生硬报出数值、维度名或系统提示。`,
+    blocks.join("\n\n"),
+  ].join("\n\n");
+}
+
+function messageTextForMarker(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map(part => (typeof part === "string" ? part : isRecord(part) && typeof part.text === "string" ? part.text : ""))
+      .join("");
+  }
+  return "";
+}
+
+export function injectPocketEmotionConversationContext<T extends { role: string; content: unknown }>(
+  messages: T[],
+  prompt: string,
+  createSystemMessage: (content: string) => T,
+): T[] {
+  const cleaned = messages.filter(
+    message => !(message.role === "system" && messageTextForMarker(message.content).trimStart().startsWith(POCKET_MAIN_EMOTION_CONTEXT_MARKER)),
+  );
+  if (!prompt.trim()) {
+    return cleaned.length === messages.length ? messages : cleaned;
+  }
+  let insertionIndex = 0;
+  while (cleaned[insertionIndex]?.role === "system") {
+    insertionIndex += 1;
+  }
+  return [
+    ...cleaned.slice(0, insertionIndex),
+    createSystemMessage(prompt),
+    ...cleaned.slice(insertionIndex),
+  ];
 }
 
 export function cancelMainChatEmotionSync(sessionId: string) {

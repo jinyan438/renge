@@ -3,7 +3,10 @@ import test from "node:test";
 import { createDefaultEmotionState, POCKET_HORMONE_REST } from "../src/pocketEmotionEngine.ts";
 import {
   applyMainChatEmotionUpdateToState,
+  buildMainChatPocketEmotionPrompt,
+  injectPocketEmotionConversationContext,
   parseMainChatEmotionSyncPayload,
+  POCKET_MAIN_EMOTION_CONTEXT_MARKER,
   resetMainChatEmotionSyncTracking,
   resolveMainChatEmotionTargets,
   syncPocketEmotionFromMainChat,
@@ -272,4 +275,87 @@ test("syncPocketEmotionFromMainChat uses pure AI semantics (including repulsion 
   }, { nowIso });
   assert.equal(direct.contacts[0].innerState.monologue, "直接更新");
   assert.equal(direct.groups[0].members[0].innerState.hormones.oxytocin, 80);
+});
+
+test("buildMainChatPocketEmotionPrompt injects full trait, zodiac, hormone, and menstrual symptoms for matching characters while respecting gender and cycle toggle", () => {
+  const heroine = {
+    ...makePocketContact({ name: "苏晚", gender: "female", personality: "傲娇嘴硬", greeting: "", sourceLabel: "角色卡", sourceCharacterCardId: "card-su" }),
+    emotionProfile: {
+      zodiac: "天蝎座",
+      courage: 25,
+      cycleEnabled: true,
+      cycleStart: "05-10",
+      proactiveLevel: 1,
+      personality: { warmth: 0.4, sensitivity: 0.85, resilience: 0.3, optimism: 0.35, openness: 0.5, stubbornness: 0.88 },
+    },
+  };
+  const maleFriend = {
+    ...makePocketContact({ name: "周远", gender: "male", personality: "冷静", greeting: "", sourceLabel: "自定义" }),
+    emotionProfile: { zodiac: "摩羯座", courage: 80, cycleEnabled: true, cycleStart: "05-10" },
+  };
+  const cycleOffHero = {
+    ...makePocketContact({ name: "林夏", gender: "female", personality: "温柔", greeting: "", sourceLabel: "角色卡", sourceCharacterCardId: "card-lin" }),
+    emotionProfile: { zodiac: "双鱼座", cycleEnabled: false, cycleStart: "05-10" },
+  };
+  const state = {
+    ...emptyPocketState(),
+    contacts: [heroine, maleFriend, cycleOffHero],
+    wechatClock: { initialTime: "2026-05-01T08:00:00Z", initialRealTime: Date.now() },
+  };
+
+  // ai mode returns empty prompt
+  assert.equal(buildMainChatPocketEmotionPrompt(state, { mode: "ai", roleplayCharacterCardId: "card-su" }), "");
+
+  // Story date jumps to May 10 (period day 1) even with no prior innerState / WeChat chat
+  const prompt = buildMainChatPocketEmotionPrompt(state, {
+    mode: "roleplay",
+    roleplayCharacterCardId: "card-su",
+    roleplayCharacterNames: ["苏晚"],
+    recentStoryText: "周远也坐在客厅里。",
+    storyMessages: [{ id: "s1", role: "assistant", content: "当前时间：2026年5月10日中午12:00。", createdAt: "2026-05-01T08:00:00Z" }],
+  });
+  assert.ok(prompt.startsWith(POCKET_MAIN_EMOTION_CONTEXT_MARKER));
+  assert.match(prompt, /角色「苏晚」/);
+  assert.match(prompt, /天蝎座/);
+  assert.match(prompt, /敏感 85/);
+  assert.match(prompt, /嘴硬 88/);
+  assert.match(prompt, /胆量 25/);
+  assert.match(prompt, /经期第 1 天/);
+  assert.match(prompt, /经血排出/);
+  assert.match(prompt, /虚弱/);
+  assert.match(prompt, /情绪明显不稳定/);
+  assert.match(prompt, /9 项激素：/);
+  // Male contact included because mentioned in scene, without menstrual symptoms
+  assert.match(prompt, /角色「周远」/);
+  const zhouSection = prompt.split("### 角色「周远」")[1] || "";
+  assert.doesNotMatch(zhouSection, /生理周期症状|经血|经期/);
+
+  // Female contact with cycleEnabled: false emits no cycle symptoms
+  const linPrompt = buildMainChatPocketEmotionPrompt(state, {
+    mode: "roleplay",
+    roleplayCharacterCardId: "card-lin",
+    roleplayCharacterNames: ["林夏"],
+    nowIso: "2026-05-10T04:00:00Z",
+  });
+  assert.match(linPrompt, /角色「林夏」/);
+  assert.doesNotMatch(linPrompt, /生理周期症状|经血|经期/);
+
+  // Injector inserts after leading system messages, replaces stale marker, and clears on empty prompt
+  const base = [
+    { role: "system", content: "主设定" },
+    { role: "user", content: "你好" },
+  ];
+  const injected = injectPocketEmotionConversationContext(base, prompt, content => ({ role: "system", content }));
+  assert.equal(injected.length, 3);
+  assert.equal(injected[0].content, "主设定");
+  assert.equal(injected[1].role, "system");
+  assert.ok(injected[1].content.startsWith(POCKET_MAIN_EMOTION_CONTEXT_MARKER));
+  assert.equal(injected[2].role, "user");
+
+  const replaced = injectPocketEmotionConversationContext(injected, `${POCKET_MAIN_EMOTION_CONTEXT_MARKER}新内容`, content => ({ role: "system", content }));
+  assert.equal(replaced.length, 3);
+  assert.equal(replaced[1].content, `${POCKET_MAIN_EMOTION_CONTEXT_MARKER}新内容`);
+
+  const cleared = injectPocketEmotionConversationContext(replaced, "", content => ({ role: "system", content }));
+  assert.deepEqual(cleared, base);
 });

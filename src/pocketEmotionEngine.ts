@@ -926,6 +926,26 @@ export function pocketIdleTiming(minutes = 15) {
   return { intervalMin, gaps: { 1: byMood(intervalMin * 2), 2: byMood(intervalMin) } };
 }
 
+export function describePocketCycleSymptoms(cycle: PocketEmotionCycle): string {
+  if (cycle.day <= 0 || !cycle.stage) return "";
+  if (cycle.stage === "经期") {
+    if (cycle.day <= 2) {
+      return `经期第 ${cycle.day} 天（月经初期/经量较明显）：正在来月经，有经血排出，需注意卫生用品更换与防侧漏、怕弄脏衣物床单；伴随小腹坠胀/痛经、腰酸、身体虚弱乏力、手脚偏凉怕冷怕碰冷水，情绪明显不稳定、脆弱敏感或易烦躁委屈。`;
+    }
+    return `经期第 ${cycle.day} 天（月经中后期）：仍有经血排出，需留意更换卫生用品与保暖避免受凉；身体仍偏虚弱疲乏、偶有小腹隐痛，情绪敏感起伏较明显。`;
+  }
+  if (cycle.stage === "经前") {
+    return `经前第 ${cycle.day} 天（黄体末期/PMS）：受激素回落影响，情绪容易不稳定、烦躁、低落或敏感易委屈，可能伴随轻微胸腹胀痛、嗜睡、疲倦和食欲变化。`;
+  }
+  if (cycle.stage === "排卵前后") {
+    return `排卵前后第 ${cycle.day} 天：雌激素水平较高，精力与兴致相对明朗，感官与亲密渴望略微增强，情绪更容易被带动。`;
+  }
+  if (cycle.stage === "黄体期") {
+    return `黄体期第 ${cycle.day} 天：孕激素升高，整体状态偏克制内敛，体力稍易下降，临近经前情绪敏感度会逐步上升。`;
+  }
+  return `经期后第 ${cycle.day} 天（卵泡期恢复阶段）：经期不适逐渐消退，身体恢复轻盈，情绪趋于平稳积极。`;
+}
+
 function computeInfluences(
   hormones: PocketHormones,
   body: PocketEmotionBody,
@@ -946,7 +966,8 @@ function computeInfluences(
   if (body.health <= 78) out.push(`健康 ${Math.round(body.health)}：状态有点透支，精力偏弱。`);
   if (relation.security <= 52) out.push(`安全感 ${Math.round(relation.security)}：容易患得患失，在意对方是否认真回应。`);
   if (fear && fear.value >= FEAR_SHOW) out.push(`余悸未消（${fear.why} ${Math.round(fear.value)}）：心里发毛，嘴上未必承认。`);
-  if (cycle.stage === "经期" || cycle.stage === "经前") out.push(`生理周期（${cycle.stage}）：情绪起伏更敏感，需要多一点体贴。`);
+  if (cycle.stage === "经期") out.push(`生理周期（经期第 ${cycle.day} 天）：正在来月经，有经血与小腹不适、身体偏虚弱，情绪起伏更敏感。`);
+  else if (cycle.stage === "经前") out.push(`生理周期（经前第 ${cycle.day} 天）：情绪更易不稳定或敏感，需要多一点体贴。`);
   if (!out.length) out.push("各项激素与状态都处在平稳区间。");
   return out.slice(0, 4);
 }
@@ -1259,6 +1280,73 @@ export function formatPocketEmotionPromptContext(snapshot: PocketEmotionSnapshot
     ...(linkageLine ? [linkageLine] : []),
     ...(decayLine ? [decayLine] : []),
     `主导驱动：${snapshot.influences.join(" ")}`,
+  ].join("\n");
+}
+
+const PROACTIVE_LEVEL_LABELS: Record<PocketProactiveLevel, string> = {
+  0: "被动",
+  1: "日常",
+  2: "黏人",
+};
+
+function standoutTraitHints(personality: PocketEmotionPersonality, courage: number): string[] {
+  const hints: string[] = [];
+  if (personality.warmth >= 0.68) hints.push("热情外放、表达温度高");
+  else if (personality.warmth <= 0.32) hints.push("慢热克制、情感外露偏少");
+  if (personality.sensitivity >= 0.68) hints.push("高度敏感、容易多想或在乎细节");
+  else if (personality.sensitivity <= 0.32) hints.push("情绪钝感较强、不易被小事刺痛");
+  if (personality.resilience >= 0.68) hints.push("抗压韧性强、受挫后较快稳住");
+  else if (personality.resilience <= 0.32) hints.push("承压偏弱、情绪容易崩或委屈");
+  if (personality.optimism >= 0.68) hints.push("偏乐观、倾向往好的一面看");
+  else if (personality.optimism <= 0.32) hints.push("偏悲观、容易往坏处联想");
+  if (personality.openness >= 0.68) hints.push("好奇开放、容易被新鲜事物带动");
+  else if (personality.openness <= 0.32) hints.push("保守审慎、更偏熟悉与安全边界");
+  if (personality.stubbornness >= 0.68) hints.push("嘴硬口是心非、越在意越容易别扭掩饰");
+  else if (personality.stubbornness <= 0.32) hints.push("坦率直球、情绪容易直接表露");
+  if (courage <= 32) hints.push("胆小怕惊、面对黑夜或冲突易退缩发抖");
+  else if (courage >= 68) hints.push("胆大果敢、面对突发状况更沉着");
+  return hints;
+}
+
+export function formatPocketMainStoryEmotionContext(
+  actor: { name: string; nickname?: string },
+  snapshot: PocketEmotionSnapshot,
+  options?: { latestMonologue?: string },
+): string {
+  const header = `### 角色「${actor.name}」${actor.nickname && actor.nickname !== actor.name ? `（昵称：${actor.nickname}）` : ""}`;
+  const zodiacPart = snapshot.zodiac
+    ? `${snapshot.zodiac}${snapshot.zodiacNote ? `（${snapshot.zodiacNote}）` : ""}`
+    : "未设定";
+  const traitsLine = POCKET_EMOTION_AXES
+    .map(axis => `${axis.label} ${Math.round(snapshot.personality[axis.key] * 100)}`)
+    .join("、") + `、胆量 ${Math.round(snapshot.courage)}`;
+  const traitHints = standoutTraitHints(snapshot.personality, snapshot.courage);
+  const routineLine = `作息 ${snapshot.routine.sleepTime}~${snapshot.routine.wakeTime}${snapshot.proactive.night ? "（当前已入夜，困意与疲惫感更明显）" : ""} · 主动倾向：${PROACTIVE_LEVEL_LABELS[snapshot.proactive.level]}`;
+  const cycleDesc = describePocketCycleSymptoms(snapshot.cycle);
+  const moodLine = snapshot.masked
+    ? `外显「${snapshot.outer}」/ 内心真实「${snapshot.inner}」（存在嘴硬/掩饰：对白和表象偏向外显，微表情/动作细节/心理描写流露内心）`
+    : `当前情绪「${snapshot.outer}」`;
+  const dimsLine = `愉悦 ${Math.round(snapshot.valence)} · 唤醒 ${Math.round(snapshot.arousal)} · 掌控 ${Math.round(snapshot.control)} · 强度 ${Math.round(snapshot.intensity * 100)}%`;
+  const bodyLine = `体力 ${Math.round(snapshot.body.stamina)} · 困倦 ${Math.round(snapshot.body.sleepiness)} · 饥饿 ${Math.round(snapshot.body.hunger)} · 健康 ${Math.round(snapshot.body.health)}`;
+  const relLine = `好感 ${Math.round(snapshot.relation.affection)} · 信任 ${Math.round(snapshot.relation.trust)} · 安全感 ${Math.round(snapshot.relation.security)} · 依赖 ${Math.round(snapshot.relation.dependence)} · 默契 ${Math.round(snapshot.relation.rapport)}`;
+  const h = snapshot.effectiveHormones;
+  const hormoneLine = `多巴胺 ${Math.round(h.dopamine)} · 血清素 ${Math.round(h.serotonin)} · 内啡肽 ${Math.round(h.endorphins)} · 催产素 ${Math.round(h.oxytocin)} · 皮质醇 ${Math.round(h.cortisol)} · 去甲肾上腺素 ${Math.round(h.norepinephrine)} · GABA ${Math.round(h.gaba)} · 性激素 ${Math.round(h.sexHormones)} · 甲状腺素 ${Math.round(h.thyroid)}${snapshot.elapsedMinutes >= 10 ? `（按剧情时间已代谢 ${snapshot.elapsedMinutes} 分钟）` : ""}`;
+  const recentEvents = snapshot.events.slice(-3).map(e => (e.kind === "semantic" && e.why) ? e.why : `${POCKET_EMOTION_EVENT_LABELS[e.kind]}${e.why ? `(${e.why})` : ""}`).join("、");
+  const monologue = options?.latestMonologue?.trim() ? options.latestMonologue.trim().slice(0, 200) : "";
+
+  return [
+    header,
+    `- 星座与底色：${zodiacPart}｜${traitsLine}${traitHints.length ? `（${traitHints.join("；")}）` : ""}`,
+    `- 作息与主动度：${routineLine}`,
+    ...(cycleDesc ? [`- 生理周期症状（务必在剧情、动作、体态与情绪中自然体现）：${cycleDesc}`] : []),
+    `- 情绪引擎状态：${moodLine}｜${dimsLine}`,
+    `- 身体节律：${bodyLine}`,
+    `- 对用户关系底色：${relLine}`,
+    ...(snapshot.fear ? [`- 临时惊惧：${snapshot.fear.why}（强度 ${Math.round(snapshot.fear.value)}）`] : []),
+    ...(recentEvents ? [`- 近期情绪触因：${recentEvents}`] : []),
+    `- 9 项激素：${hormoneLine}`,
+    `- 主导驱动：${snapshot.influences.join(" ")}`,
+    ...(monologue ? [`- 近期私密心绪参考（未说出口，仅用于把握语气与内心活动）：${monologue}`] : []),
   ].join("\n");
 }
 

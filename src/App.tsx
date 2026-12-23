@@ -228,7 +228,7 @@ import { normalizeRedState, type RedState } from "./pocketXiaohongshuState";
 import type { PocketPromptOverrides } from "./pocketPhonePrompts";
 import { hydrateGlobalPocketPrompts, loadGlobalPocketPrompts, POCKET_PROMPTS_STORAGE_KEY } from "./pocketPhonePromptStorage";
 import { hydratePocketFriendLibrary, loadPocketFriendLibrary, POCKET_FRIEND_LIBRARY_KEY, type PocketLibraryCharacter } from "./pocketFriendLibrary";
-import { capturePocketPendingRevisions, clearPocketPendingRevisions, clearPocketSessionStorage, hasPocketGlobalPending, hydratePocketSessionStates, readPocketSessionState, subscribePocketStorageUpdates } from "./pocketPhoneStorage";
+import { capturePocketPendingRevisions, clearPocketPendingRevisions, clearPocketSessionStorage, hasPocketGlobalPending, hasPocketSessionState, hydratePocketSessionStates, readPocketSessionState, subscribePocketStorageUpdates } from "./pocketPhoneStorage";
 import { clearPocketPhoneRuntimeSession, registerPocketRuntimeHost } from "./pocketPhoneRuntime";
 import { pocketCardSources, pocketWorldBookSources, type PocketFriendContextBuilder } from "./pocketFriendGeneration";
 import { pocketMomentContextAllowed, pocketMomentViewerIds } from "./pocketMomentsState";
@@ -236,7 +236,7 @@ import { reversePocketMessage } from "./pocketCharacterPhone";
 import { syncPocketPhoneFromContext } from "./pocketPhoneSync";
 import { syncPocketWechatClock } from "./pocketWechatClockSync";
 import { schedulePocketIdleProactive, schedulePocketProactive } from "./pocketWechatDelivery";
-import { cancelMainChatEmotionSync, syncPocketEmotionFromMainChat } from "./pocketMainEmotionSync";
+import { buildMainChatPocketEmotionPrompt, cancelMainChatEmotionSync, injectPocketEmotionConversationContext, syncPocketEmotionFromMainChat } from "./pocketMainEmotionSync";
 import { syncPocketCalendarContext } from "./pocketCalendarState";
 import {
   buildWorldBookPrompt,
@@ -19195,6 +19195,42 @@ export function App() {
       (content) => ({ role: "system", content }),
     );
   };
+  const injectSessionPocketEmotionContext = (
+    messages: ChatApiMessage[],
+    sessionId: string,
+    options: {
+      mode?: ChatMode;
+      roleplayCard?: CharacterCard | null;
+      speakerNames?: string[];
+      storyMessages?: ChatMessage[];
+    } = {},
+  ): ChatApiMessage[] => {
+    const session = chatSessionsRef.current.find((candidate) => candidate.id === sessionId);
+    const mode = options.mode ?? session?.mode ?? chatModeRef.current;
+    if (!sessionId || mode === "ai" || !hasPocketSessionState(sessionId)) {
+      return injectPocketEmotionConversationContext(messages, "", (content) => ({ role: "system", content }));
+    }
+    const roleplayCard = options.roleplayCard !== undefined
+      ? options.roleplayCard
+      : mode === "roleplay" && session?.roleplayCharacterCardId
+        ? characterCardsRef.current.find((card) => card.id === session.roleplayCharacterCardId) ?? null
+        : null;
+    const storyMessages = options.storyMessages ?? getMessagesForSession(sessionId);
+    const recentStoryText = storyMessages
+      .filter((message) => !isTavernHiddenMessage(message) && !getPocketMessageIdentity(message) && message.content.trim().length > 0)
+      .slice(-4)
+      .map((message) => message.content)
+      .join("\n");
+    const prompt = buildMainChatPocketEmotionPrompt(readPocketSessionState(sessionId), {
+      mode,
+      roleplayCharacterCardId: roleplayCard?.id,
+      roleplayCharacterNames: roleplayCard ? [roleplayCard.name, roleplayCard.nickname || ""].filter(Boolean) : undefined,
+      assistantSpeakerNames: options.speakerNames,
+      recentStoryText,
+      storyMessages,
+    });
+    return injectPocketEmotionConversationContext(messages, prompt, (content) => ({ role: "system", content }));
+  };
   const applyPromptRegexToApiMessages = (
     messages: ChatApiMessage[],
     characterName: string,
@@ -26485,10 +26521,19 @@ export function App() {
       meterPersona,
       responderContext,
     );
-    const messagesWithStatus = injectStatusBarConversationContext(
-      composedMessages,
-      activeStatusBarState,
-      (content) => ({ role: "system" as const, content }),
+    const messagesWithStatus = injectSessionPocketEmotionContext(
+      injectStatusBarConversationContext(
+        composedMessages,
+        activeStatusBarState,
+        (content) => ({ role: "system" as const, content }),
+      ),
+      activeChatSession?.id ?? activeChatSessionId,
+      {
+        mode: chatMode,
+        roleplayCard: chatMode === "roleplay" ? activeSessionRoleplayCard ?? null : null,
+        speakerNames: chatMode === "persona" && meterPersona ? [meterPersona.name] : undefined,
+        storyMessages: contextMeterChatMessages,
+      },
     );
     const estimatedCurrentTokens =
       estimateContextMessagesTokens(messagesWithStatus) +
@@ -28662,12 +28707,21 @@ export function App() {
         requestModelId,
       );
       const apiMessages = insertWorldBookPromptAtDepth(
-        injectSessionStatusBarConversationContext(
-          await applyTavernExtensionPromptFilters(preparedApiMessages, {
-            generationAfterCommands: options.generationAfterCommands,
-            sessionId: requestSessionId,
-          }),
+        injectSessionPocketEmotionContext(
+          injectSessionStatusBarConversationContext(
+            await applyTavernExtensionPromptFilters(preparedApiMessages, {
+              generationAfterCommands: options.generationAfterCommands,
+              sessionId: requestSessionId,
+            }),
+            requestSessionId,
+          ),
           requestSessionId,
+          {
+            mode: responseMode,
+            roleplayCard: responderCharacterCard ?? null,
+            speakerNames: responderPersona ? [responderPersona.name] : undefined,
+            storyMessages: nextMessages,
+          },
         ),
         worldBookPromptPlacements.atDepth,
       );
@@ -29403,12 +29457,20 @@ export function App() {
           subAgent.name,
           subAgentModelId,
         );
-        const subAgentApiMessages = injectSessionStatusBarConversationContext(
-          await applyTavernExtensionPromptFilters(
-            subAgentPreparedMessages,
-            { generationAfterCommands: false, sessionId: requestSessionId },
+        const subAgentApiMessages = injectSessionPocketEmotionContext(
+          injectSessionStatusBarConversationContext(
+            await applyTavernExtensionPromptFilters(
+              subAgentPreparedMessages,
+              { generationAfterCommands: false, sessionId: requestSessionId },
+            ),
+            requestSessionId,
           ),
           requestSessionId,
+          {
+            mode: "multi",
+            speakerNames: [subAgent.name],
+            storyMessages: nextMessages,
+          },
         );
         subAgentApiMessages.push({
           role: "user",
@@ -31609,14 +31671,18 @@ export function App() {
         const insertIndex = Math.max(0, preparedApiMessages.length - depth);
         preparedApiMessages.splice(insertIndex, 0, { role, content });
       });
-      const apiMessages = injectSessionStatusBarConversationContext(
-        normalizedConfig.quiet === true
-          ? preparedApiMessages
-          : await applyTavernExtensionPromptFilters(preparedApiMessages, {
-              generationAfterCommands: false,
-              sessionId: activeChatSessionIdRef.current,
-            }),
+      const apiMessages = injectSessionPocketEmotionContext(
+        injectSessionStatusBarConversationContext(
+          normalizedConfig.quiet === true
+            ? preparedApiMessages
+            : await applyTavernExtensionPromptFilters(preparedApiMessages, {
+                generationAfterCommands: false,
+                sessionId: activeChatSessionIdRef.current,
+              }),
+          activeChatSessionIdRef.current,
+        ),
         activeChatSessionIdRef.current,
+        { storyMessages: getMessagesForSession(activeChatSessionIdRef.current) },
       );
       throwIfChatAborted(abortSignal);
       const requestedJsonSchema = isObjectRecord(normalizedConfig.json_schema)
@@ -32202,12 +32268,21 @@ export function App() {
         requestModelId,
       );
       const apiMessages = insertWorldBookPromptAtDepth(
-        injectSessionStatusBarConversationContext(
-          await applyTavernExtensionPromptFilters(preparedApiMessages, {
-            generationAfterCommands: false,
-            sessionId: requestSessionId,
-          }),
+        injectSessionPocketEmotionContext(
+          injectSessionStatusBarConversationContext(
+            await applyTavernExtensionPromptFilters(preparedApiMessages, {
+              generationAfterCommands: false,
+              sessionId: requestSessionId,
+            }),
+            requestSessionId,
+          ),
           requestSessionId,
+          {
+            mode: chatMode,
+            roleplayCard: responseCharacter,
+            speakerNames: chatMode === "persona" ? [chatPersona.name] : undefined,
+            storyMessages: nextMessages,
+          },
         ),
         worldBookPromptPlacements.atDepth,
       );

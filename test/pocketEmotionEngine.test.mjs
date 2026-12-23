@@ -10,9 +10,11 @@ import {
   createDefaultEmotionState,
   createInitialPocketEmotionProfile,
   decayEmotionState,
+  describePocketCycleSymptoms,
   effectivePocketPersonality,
   finalizePocketEmotionTurn,
   formatPocketEmotionPromptContext,
+  formatPocketMainStoryEmotionContext,
   isRoutineNight,
   normalizePocketCycleStart,
   normalizePocketEmotionProfile,
@@ -435,4 +437,52 @@ test("bidirectional emotion engine <-> hormone coupling updates relation, body, 
   const semanticCtx = formatPocketEmotionPromptContext(computePocketEmotionSnapshot(POCKET_HORMONE_REST, repulsion, undefined, t0));
   assert.match(semanticCtx, /近期情绪触因：被反感的人说喜欢，感到恶心/);
   assert.doesNotMatch(semanticCtx, /情绪触因\(/);
+});
+
+test("cycle symptom descriptions and main-story emotion formatter expose zodiac, 7 traits, hormones, mood, and menstrual symptoms", () => {
+  assert.equal(describePocketCycleSymptoms({ day: 0, stage: "", estrogen: 50, progesterone: 50 }), "");
+  const earlyPeriod = describePocketCycleSymptoms({ day: 1, stage: "经期", estrogen: 20, progesterone: 18 });
+  assert.match(earlyPeriod, /经血排出/);
+  assert.match(earlyPeriod, /卫生用品/);
+  assert.match(earlyPeriod, /痛经|小腹坠胀/);
+  assert.match(earlyPeriod, /虚弱/);
+  assert.match(earlyPeriod, /不稳定/);
+  const latePeriod = describePocketCycleSymptoms({ day: 4, stage: "经期", estrogen: 25, progesterone: 20 });
+  assert.match(latePeriod, /仍有经血排出/);
+  assert.match(describePocketCycleSymptoms({ day: 25, stage: "经前", estrogen: 35, progesterone: 40 }), /PMS|经前/);
+  assert.match(describePocketCycleSymptoms({ day: 13, stage: "排卵前后", estrogen: 95, progesterone: 25 }), /排卵前后/);
+  assert.match(describePocketCycleSymptoms({ day: 18, stage: "黄体期", estrogen: 50, progesterone: 80 }), /黄体期/);
+  assert.match(describePocketCycleSymptoms({ day: 7, stage: "经期后", estrogen: 40, progesterone: 25 }), /经期后/);
+
+  const now = "2026-10-08T15:00:00Z";
+  const snapshot = computePocketEmotionSnapshot(
+    { ...POCKET_HORMONE_REST, cortisol: 68, serotonin: 30, oxytocin: 38, dopamine: 28, norepinephrine: 34, gaba: 40 },
+    createDefaultEmotionState(now),
+    {
+      zodiac: "天蝎座",
+      courage: 22,
+      cycleEnabled: true,
+      cycleStart: "10-08",
+      proactiveLevel: 2,
+      personality: { warmth: 0.72, sensitivity: 0.84, resilience: 0.25, optimism: 0.30, openness: 0.45, stubbornness: 0.88 },
+    },
+    now,
+  );
+  const block = formatPocketMainStoryEmotionContext(
+    { name: "苏晚", nickname: "晚晚" },
+    snapshot,
+    { latestMonologue: "肚子疼得厉害，不想让他看出来。" },
+  );
+  assert.match(block, /角色「苏晚」（昵称：晚晚）/);
+  assert.match(block, /天蝎座/);
+  for (const label of ["热情 72", "敏感 84", "韧性 25", "乐观 30", "开放 45", "嘴硬 88", "胆量 22"]) {
+    assert.ok(block.includes(label), `expected ${label} in main story block`);
+  }
+  assert.match(block, /嘴硬口是心非/);
+  assert.match(block, /胆小怕惊/);
+  assert.match(block, /经血排出/);
+  assert.match(block, /痛经|小腹坠胀/);
+  assert.match(block, /多巴胺|血清素|催产素|皮质醇|去甲肾上腺素|GABA|性激素|甲状腺素/);
+  assert.match(block, /肚子疼得厉害/);
+  assert.match(block, /外显「.*」\/ 内心真实「.*」/);
 });
