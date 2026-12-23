@@ -240,7 +240,7 @@ test("hard and soft epistemic isolation block private A↔B context, NPC leaks, 
   }).map(m => m.id);
   assert.equal(bMainIds.includes("m1-u"), false);
   assert.equal(bMainIds.includes("m1b-u"), false);
-  assert.equal(bMainIds.includes("m2-u"), false);
+  assert.equal(bMainIds.includes("m2-u"), true);
 
   const bAiIds = filterPocketConversationHistory(timeline, otherB, {
     state,
@@ -282,4 +282,106 @@ test("hard and soft epistemic isolation block private A↔B context, NPC leaks, 
   assert.equal(xhsTaskIds.includes("in-a"), false);
   assert.equal(xhsTaskIds.includes("w-ac"), false);
   assert.equal(xhsTaskIds.includes("w-cd"), false);
+});
+
+test("NPCs see main-session turns where they are directly present while staying blocked from private and behind-their-back turns", () => {
+  const ownerA = { ...contact("小棠", [message("a-b-secret", "user")]), sourceCharacterCardId: "card-a" };
+  const otherB = { ...contact("林晓夏", [message("b-dm", "user")]), sourceCharacterCardId: "card-b" };
+  const xhsFriend = { ...contact("小红书路人", [message("xhs-dm", "user")]), sourceXiaohongshuActorId: "community:xhs-1" };
+  const npcC = { ...contact("雪糕要化了", [message("a-c-chat", "user")]), phoneOwner: { ...ownerA, userName: "用户" } };
+  const npcD = { ...contact("王浩", [message("a-d-chat", "user")]), phoneOwner: { ...ownerA, userName: "用户" } };
+  const groupCD = {
+    id: "grp-cd",
+    name: "补习班群",
+    members: [
+      { id: npcC.id, name: npcC.name, avatar: npcC.avatar, personality: "同学" },
+      { id: npcD.id, name: npcD.name, avatar: npcD.avatar, personality: "班长" },
+    ],
+    messages: [message("grp-cd-msg", "user")],
+    phoneOwner: { ...ownerA, userName: "用户" },
+    createdAt: "2026-10-07T12:00:00Z",
+  };
+  const state = {
+    version: 1,
+    contacts: [ownerA, otherB, xhsFriend],
+    groups: [],
+    settings: { theme: "rose", nickname: "用户", providerId: "", modelId: "", largeText: false },
+    wallet: { balance: 0, bills: [] },
+    deletedContextMessages: [],
+    characterPhones: {
+      [ownerA.id]: {
+        contacts: [{ ...npcC, phoneOwner: undefined }, { ...npcD, phoneOwner: undefined }],
+        groups: [{ ...groupCD, phoneOwner: undefined }],
+        wallet: { balance: 0, bills: [] },
+      },
+    },
+  };
+  const mainSession = { mode: "roleplay", roleplayCharacterCardId: "card-a", roleplayCharacterNames: ["小棠"] };
+
+  const timeline = [
+    { id: "cal", role: "user", source: "calendar", content: "当前时间：10月23日 21:00", createdAt: "2026-10-07T11:59:00Z" },
+    // Turn 1: A & B private rooftop secret
+    { id: "t1-u", role: "user", content: "我在天台拉住小棠的手，答应保守我们的秘密", createdAt: "2026-10-07T12:00:00Z" },
+    { id: "t1-a", role: "assistant", content: "小棠耳根泛红，小声点头。", createdAt: "2026-10-07T12:00:01Z" },
+    // Turn 2: behind-the-back mention with secrecy cue
+    { id: "t2-u", role: "user", content: "这件事千万别告诉雪糕要化了，也别被她发现", createdAt: "2026-10-07T12:00:02Z" },
+    { id: "t2-a", role: "assistant", content: "小棠嗯了一声。", createdAt: "2026-10-07T12:00:03Z" },
+    // Turn 3: classroom scene with 小棠 and 王浩
+    { id: "t3-u", role: "user", content: "补习班里王浩把数学卷子拍在小棠桌上", createdAt: "2026-10-07T12:00:04Z" },
+    { id: "t3-a", role: "assistant", content: "王浩催着大家交作业。", createdAt: "2026-10-07T12:00:05Z" },
+    // Turn 4: follow-up mentioning only 王浩 (must NOT eject 小棠)
+    { id: "t4-u", role: "user", content: "王浩拿着卷子走了", createdAt: "2026-10-07T12:00:06Z" },
+    { id: "t4-a", role: "assistant", content: "教室门轻轻合上。", createdAt: "2026-10-07T12:00:06Z" },
+    // Turn 5: unnamed pronoun follow-up after 小棠+王浩 scene (belongs to 小棠 only)
+    { id: "t5-u", role: "user", content: "教室安静下来后", createdAt: "2026-10-07T12:00:07Z" },
+    { id: "t5-a", role: "assistant", content: "她悄悄塞给我一张纸条。", createdAt: "2026-10-07T12:00:07Z" },
+    // Turn 6: direct appearance of 雪糕要化了 inside main timeline
+    { id: "t6-u", role: "user", content: "放学在奶茶店撞见雪糕要化了", createdAt: "2026-10-07T12:00:08Z" },
+    // Turn 7: direct appearance of Xiaohongshu friend and mismatched-card contact
+    { id: "t7-u", role: "user", content: "在市集偶遇小红书路人聊了两句", createdAt: "2026-10-07T12:00:09Z" },
+    { id: "t8-u", role: "user", content: "走廊上林晓夏借了我一支笔", createdAt: "2026-10-07T12:00:10Z" },
+  ];
+
+  // 小棠 keeps her rooftop, secrecy, classroom, and unnamed pronoun follow-up turns (not ejected by Turn 4).
+  const aIds = filterPocketConversationHistory(timeline, ownerA, { state, mainSession }).map(m => m.id);
+  assert.ok(["t1-u", "t1-a", "t2-u", "t2-a", "t3-u", "t3-a", "t4-u", "t4-a", "t5-u", "t5-a"].every(id => aIds.includes(id)));
+  assert.equal(aIds.includes("t7-u"), false);
+  assert.equal(aIds.includes("t8-u"), false);
+
+  // 王浩 (1-on-1, group, and Moments) sees ONLY Turns 3 & 4, NOT rooftop, secrecy, Turn 5 pronoun, or Turn 6.
+  const dIds = filterPocketConversationHistory(timeline, npcD, { state, mainSession }).map(m => m.id);
+  assert.deepEqual(dIds, ["cal", "t3-u", "t3-a", "t4-u", "t4-a"]);
+  const dGroupIds = filterPocketConversationHistory(timeline, groupCD, { state, speaker: groupCD.members[1], mainSession }).map(m => m.id);
+  assert.deepEqual(dGroupIds, ["cal", "t3-u", "t3-a", "t4-u", "t4-a"]);
+  const dMoments = { ...contact("朋友圈", []), app: "moments", momentViewerIds: [npcD.id] };
+  const dMomentIds = filterPocketConversationHistory(timeline, dMoments, { state, mainSession }).map(m => m.id);
+  assert.deepEqual(dMomentIds, ["cal", "t3-u", "t3-a", "t4-u", "t4-a"]);
+
+  // 雪糕要化了 sees Turn 6, NOT rooftop, NOT secrecy ("千万别告诉雪糕要化了"), NOT 王浩 classroom turns.
+  const cIds = filterPocketConversationHistory(timeline, npcC, { state, mainSession }).map(m => m.id);
+  assert.deepEqual(cIds, ["cal", "t6-u"]);
+
+  // TA's phone chat-record generation includes turns where any owner NPC directly participated, excluding A↔B private turns.
+  const genRecords = { ...ownerA, id: `generate:${ownerA.id}`, phoneOwner: ownerA, messages: [] };
+  const genIds = filterPocketConversationHistory(timeline, genRecords, { state, mainSession }).map(m => m.id);
+  assert.deepEqual(genIds, ["cal", "t3-u", "t3-a", "t4-u", "t4-a", "t6-u"]);
+
+  // Solo NPC scene (no active primary character): pronoun follow-up stays attached to 雪糕要化了, blocked for 王浩.
+  const soloTimeline = [
+    { id: "cal", role: "user", source: "calendar", content: "当前时间：10月23日 21:00", createdAt: "2026-10-07T11:59:00Z" },
+    { id: "s1-u", role: "user", content: "放学在奶茶店撞见雪糕要化了", createdAt: "2026-10-07T12:00:00Z" },
+    { id: "s1-a", role: "assistant", content: "雪糕要化了举起杯子打招呼。", createdAt: "2026-10-07T12:00:01Z" },
+    { id: "s2-u", role: "user", content: "我走过去坐下", createdAt: "2026-10-07T12:00:02Z" },
+    { id: "s2-a", role: "assistant", content: "她笑着招手问我喝不喝。", createdAt: "2026-10-07T12:00:02Z" },
+  ];
+  const soloC = filterPocketConversationHistory(soloTimeline, npcC, { state, mainSession }).map(m => m.id);
+  assert.deepEqual(soloC, ["cal", "s1-u", "s1-a", "s2-u", "s2-a"]);
+  const soloD = filterPocketConversationHistory(soloTimeline, npcD, { state, mainSession }).map(m => m.id);
+  assert.deepEqual(soloD, ["cal"]);
+
+  // XHS & mismatched-card contacts see only turns where they directly appeared in main session.
+  const xhsIds = filterPocketConversationHistory(timeline, xhsFriend, { state, mainSession }).map(m => m.id);
+  assert.deepEqual(xhsIds, ["cal", "t7-u"]);
+  const bIds = filterPocketConversationHistory(timeline, otherB, { state, mainSession }).map(m => m.id);
+  assert.deepEqual(bIds, ["cal", "t8-u"]);
 });

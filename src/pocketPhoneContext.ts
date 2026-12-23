@@ -249,6 +249,20 @@ function getMainMessageSearchText(message: PocketContextMessage): string {
   return parts.join("\n").normalize("NFKC").toLocaleLowerCase();
 }
 
+const ABSENCE_CUE_RE = /(?:别让|不要让|不能让|别告诉|不要告诉|不能告诉|没告诉|不敢告诉|千万别让|千万别告诉|别被|不要被|瞒着|背着|避开|躲着|别提给|不能被)\s*$/;
+
+function hasDirectAliasMention(text: string, alias: string): boolean {
+  let start = 0;
+  while (start < text.length) {
+    const idx = text.indexOf(alias, start);
+    if (idx < 0) return false;
+    const prefix = text.slice(Math.max(0, idx - 8), idx);
+    if (!ABSENCE_CUE_RE.test(prefix)) return true;
+    start = idx + alias.length;
+  }
+  return false;
+}
+
 function buildAllowedMainMessageIndices<T extends PocketContextMessage>(
   messages: readonly T[],
   contact: PocketConversation,
@@ -257,14 +271,6 @@ function buildAllowedMainMessageIndices<T extends PocketContextMessage>(
   momentViewers: string[],
 ): Set<number> | "all" | "none" {
   const { state, speaker, mainSession } = options;
-  if (
-    flags.isCharacterPhoneNpc ||
-    flags.isGenerateRecords ||
-    flags.isTaPhoneNpcMoments ||
-    isXiaohongshuOnlyActor(contact, speaker, state)
-  ) {
-    return "none";
-  }
   if (flags.isSyncedUser || flags.isGenerateContacts || flags.isXiaohongshu) {
     return "all";
   }
@@ -280,36 +286,70 @@ function buildAllowedMainMessageIndices<T extends PocketContextMessage>(
   const isRoleplayWithCard = mainSession?.mode === "roleplay" && Boolean(mainSession.roleplayCharacterCardId);
   const roleplayCardId = mainSession?.roleplayCharacterCardId;
 
-  // Build directory of known root characters (plus fallback target actor info).
-  const directory = new Map<string, { aliases: string[]; rawNames: string[]; cardId?: string }>();
-  const registerPerson = (person: { id: string; name: string; nickname?: string; sourceCharacterCardId?: string }) => {
+  type DirectoryEntry = { aliases: string[]; rawNames: string[]; cardId?: string };
+  const registerInto = (
+    map: Map<string, DirectoryEntry>,
+    person: { id: string; name: string; nickname?: string; sourceCharacterCardId?: string },
+  ) => {
     if (!person.id || person.id === POCKET_MOMENTS_USER_ID) return;
     const rawNames = [person.name, person.nickname || ""].map(normalizeActorToken).filter(Boolean);
     const aliases = [...new Set(rawNames.filter(name => name.length >= 2))];
-    const existing = directory.get(person.id);
+    const existing = map.get(person.id);
     if (existing) {
       for (const name of rawNames) if (!existing.rawNames.includes(name)) existing.rawNames.push(name);
       for (const alias of aliases) if (!existing.aliases.includes(alias)) existing.aliases.push(alias);
       if (!existing.cardId && person.sourceCharacterCardId) existing.cardId = person.sourceCharacterCardId;
       return;
     }
-    directory.set(person.id, { aliases, rawNames, cardId: person.sourceCharacterCardId });
+    map.set(person.id, { aliases, rawNames, cardId: person.sourceCharacterCardId });
   };
 
-  for (const person of state?.contacts || []) registerPerson(person);
-  if (!flags.group && !flags.isMoments && !flags.isXiaohongshu && !flags.isGenerateContacts && !flags.isGenerateRecords) {
-    if (flags.isOwnerApp && contact.phoneOwner) registerPerson(contact.phoneOwner);
-    else if (!flags.isOwnerApp) registerPerson(contact);
-  }
-  if (flags.group && speaker) registerPerson(speaker);
-
-  // Single actor in roleplay mode with a mismatched explicit character card cannot see main session.
+  // Determine whether this request is for a strict-presence-only actor (TA's phone NPC,
+  // XHS-origin contact, or mismatched explicit roleplay card).
+  let hasMismatchedRoleplayCard = false;
   if (isRoleplayWithCard && roleplayCardId && !flags.isMultiActorMoments && targetActorIds.length === 1) {
-    const entry = directory.get(targetActorIds[0]);
-    const explicitCardId = entry?.cardId || (!isPocketGroup(contact) ? contact.sourceCharacterCardId : speaker?.sourceCharacterCardId);
+    const targetPerson = state?.contacts.find(person => person.id === targetActorIds[0]);
+    const explicitCardId = targetPerson?.sourceCharacterCardId
+      || (!isPocketGroup(contact) ? contact.sourceCharacterCardId : speaker?.sourceCharacterCardId);
     if (explicitCardId && explicitCardId !== roleplayCardId) {
-      return "none";
+      hasMismatchedRoleplayCard = true;
     }
+  }
+  const strictPresenceOnly =
+    flags.isCharacterPhoneNpc ||
+    flags.isTaPhoneNpcMoments ||
+    isXiaohongshuOnlyActor(contact, speaker, state) ||
+    hasMismatchedRoleplayCard;
+  const strictTargetIds = strictPresenceOnly ? new Set(targetActorIds) : new Set<string>();
+
+  // Two-tier actor directory: primaryDirectory tracks ongoing primary scenes without
+  // letting NPC mentions eject root characters from their own scenes.
+  const primaryDirectory = new Map<string, DirectoryEntry>();
+  const npcDirectory = new Map<string, DirectoryEntry>();
+
+  for (const person of state?.contacts || []) {
+    if (strictTargetIds.has(person.id)) registerInto(npcDirectory, person);
+    else registerInto(primaryDirectory, person);
+  }
+  for (const grp of state?.groups || []) {
+    for (const member of grp.members) {
+      if (strictTargetIds.has(member.id)) registerInto(npcDirectory, member);
+      else if (!primaryDirectory.has(member.id)) registerInto(primaryDirectory, member);
+    }
+  }
+  for (const phone of Object.values(state?.characterPhones || {})) {
+    for (const person of phone.contacts) registerInto(npcDirectory, person);
+    for (const grp of phone.groups) {
+      for (const member of grp.members) registerInto(npcDirectory, member);
+    }
+  }
+
+  if (!flags.group && !flags.isMoments && !flags.isXiaohongshu && !flags.isGenerateContacts && !flags.isGenerateRecords) {
+    if (flags.isOwnerApp && contact.phoneOwner) registerInto(primaryDirectory, contact.phoneOwner);
+    else if (!flags.isOwnerApp) registerInto(strictPresenceOnly ? npcDirectory : primaryDirectory, contact);
+  }
+  if (flags.group && speaker) {
+    registerInto(strictPresenceOnly ? npcDirectory : primaryDirectory, speaker);
   }
 
   const normalizedRoleplayNames = new Set(
@@ -317,12 +357,26 @@ function buildAllowedMainMessageIndices<T extends PocketContextMessage>(
   );
   const roleplayMatchedIds = new Set<string>();
   if (isRoleplayWithCard) {
-    for (const [id, entry] of directory.entries()) {
+    for (const [id, entry] of primaryDirectory.entries()) {
       if (
         (roleplayCardId && entry.cardId === roleplayCardId) ||
         entry.rawNames.some(name => normalizedRoleplayNames.has(name))
       ) {
         roleplayMatchedIds.add(id);
+      }
+    }
+  }
+
+  const generateOwnerId = flags.isGenerateRecords
+    ? (!isPocketGroup(contact) ? (contact.phoneOwner?.id || contact.id.slice("generate:".length)) : "")
+    : "";
+  const ownerNpcIds = new Set<string>();
+  if (generateOwnerId && state) {
+    const ownerPhone = state.characterPhones?.[generateOwnerId];
+    if (ownerPhone) {
+      for (const person of ownerPhone.contacts) ownerNpcIds.add(person.id);
+      for (const grp of ownerPhone.groups) {
+        for (const member of grp.members) ownerNpcIds.add(member.id);
       }
     }
   }
@@ -346,23 +400,41 @@ function buildAllowedMainMessageIndices<T extends PocketContextMessage>(
   }
 
   const allowed = new Set<number>();
-  let currentSceneActorIds = new Set<string>();
+  let currentPrimaryScene = new Set<string>();
+  let currentSoloNpcScene = new Set<string>();
   for (const turn of turns) {
-    const mentioned = new Set<string>();
-    for (const [id, entry] of directory.entries()) {
-      if (entry.aliases.some(alias => turn.text.includes(alias))) {
-        mentioned.add(id);
+    const mentionedPrimary = new Set<string>();
+    for (const [id, entry] of primaryDirectory.entries()) {
+      if (entry.aliases.some(alias => hasDirectAliasMention(turn.text, alias))) {
+        mentionedPrimary.add(id);
       }
     }
-    if (mentioned.size > 0) {
-      currentSceneActorIds = mentioned;
-    } else if (currentSceneActorIds.size === 0 && isRoleplayWithCard && roleplayMatchedIds.size > 0) {
-      currentSceneActorIds = new Set(roleplayMatchedIds);
+    const mentionedNpc = new Set<string>();
+    for (const [id, entry] of npcDirectory.entries()) {
+      if (entry.aliases.some(alias => hasDirectAliasMention(turn.text, alias))) {
+        mentionedNpc.add(id);
+      }
     }
 
+    if (mentionedPrimary.size > 0) {
+      currentPrimaryScene = mentionedPrimary;
+      currentSoloNpcScene = new Set();
+    } else if (mentionedNpc.size > 0) {
+      if (currentPrimaryScene.size === 0) currentSoloNpcScene = mentionedNpc;
+      else currentSoloNpcScene = new Set();
+    } else if (currentPrimaryScene.size === 0 && currentSoloNpcScene.size === 0 && isRoleplayWithCard && roleplayMatchedIds.size > 0) {
+      currentPrimaryScene = new Set(roleplayMatchedIds);
+    }
+
+    const turnActiveNpcIds = mentionedNpc.size > 0 ? mentionedNpc : currentSoloNpcScene;
+
     let visible: boolean;
-    if (currentSceneActorIds.size > 0) {
-      visible = targetActorIds.length > 0 && targetActorIds.every(id => currentSceneActorIds.has(id));
+    if (flags.isGenerateRecords) {
+      visible = ownerNpcIds.size > 0 && [...turnActiveNpcIds].some(id => ownerNpcIds.has(id));
+    } else if (strictPresenceOnly) {
+      visible = targetActorIds.length > 0 && targetActorIds.every(id => turnActiveNpcIds.has(id));
+    } else if (currentPrimaryScene.size > 0) {
+      visible = targetActorIds.length > 0 && targetActorIds.every(id => currentPrimaryScene.has(id));
     } else if (isRoleplayWithCard) {
       visible = targetActorIds.length > 0 && targetActorIds.every(id => roleplayMatchedIds.has(id));
     } else {
