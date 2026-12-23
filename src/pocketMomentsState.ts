@@ -144,7 +144,9 @@ export function pocketMomentViewerIds(contact: PocketContact | { members: Pocket
   if ("members" in contact) return speaker ? [speaker.id] : [];
   if (contact.momentViewerIds) return contact.momentViewerIds;
   if (contact.syncedOwnerId || contact.app === "xiaohongshu") return [POCKET_MOMENTS_USER_ID];
-  if (contact.app === "notes" || contact.id.startsWith("generate:")) return [contact.phoneOwner?.id || contact.id];
+  if (contact.app === "notes" || contact.app === "browser") return [contact.phoneOwner?.id || contact.id.replace(/^(?:notes|browser):/, "")];
+  if (contact.id.startsWith("generate-contacts:")) return [contact.phoneOwner?.id || contact.id.slice("generate-contacts:".length)];
+  if (contact.id.startsWith("generate:")) return [contact.phoneOwner?.id || contact.id.slice("generate:".length)];
   return [contact.id];
 }
 

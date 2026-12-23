@@ -22,6 +22,7 @@ export function buildSharedRedConversation(contact: PocketContact, user: { nickn
     user.bio.trim() ? `用户「${user.nickname}」的个人简介：${user.bio.trim()}` : "",
     placements.afterCharacter, placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,
     renderPocketPrompt("red.rules", prompts, { user: user.nickname }),
+    renderPocketPrompt("phone.epistemic", prompts),
   ].filter(Boolean).join("\n\n");
   const messages = insertWorldBookPromptAtDepth<PocketRequestMessage>([{ role: "system", content: prompt }, ...history], placements.atDepth);
   messages.push({ role: "user", content: renderPocketPrompt("red.invoke", prompts) });

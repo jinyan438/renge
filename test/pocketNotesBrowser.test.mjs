@@ -91,8 +91,11 @@ try {
   assert.equal(await page.locator(".chat-message").filter({ hasText: "新的灵感" }).count(), 1);
   await ownerHome(); await phone.getByRole("button", { name: "打开微信", exact: true }).click(); await phone.locator(".pocket-contact-row").filter({ hasText: "小月" }).click();
   await phone.getByRole("button", { name: "发送消息", exact: true }).click(); await phone.getByText("微信参考便签后的回复", { exact: true }).waitFor();
+  assert.doesNotMatch(JSON.stringify(requests.at(-1).request.messages), /便签背景资料|修改后的便签/);
+  await ownHome(); await phone.getByRole("button", { name: "打开微信", exact: true }).click(); await phone.locator(".pocket-contact-row").filter({ hasText: "奶糖" }).click();
+  await phone.getByRole("button", { name: "发送消息", exact: true }).click(); await phone.locator(".pocket-message.assistant").filter({ hasText: "微信参考便签后的回复" }).waitFor();
   assert.match(JSON.stringify(requests.at(-1).request.messages), /便签背景资料.*修改后的便签/);
-  await ownerHome(); await phone.getByRole("button", { name: "打开便签", exact: true }).click();
+  await phone.getByRole("button", { name: "回到手机桌面", exact: true }).click(); await openOwner();
   mode = "invalid"; await phone.getByRole("button", { name: "生成便签", exact: true }).click(); await phone.getByRole("alert").filter({ hasText: "便签内容格式有误" }).waitFor();
   assert.equal((await read()).characterPhones[owner.id].notes.length, 3); mode = "valid";
   await ownHome(); await openOwner("薄荷"); await phone.getByText("还没有便签", { exact: true }).waitFor();

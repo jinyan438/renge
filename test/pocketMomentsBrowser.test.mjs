@@ -93,7 +93,8 @@ try {
   await phone.getByLabel("选择朋友圈封面", { exact: true }).setInputFiles(photo); await page.waitForFunction(key => !!JSON.parse(localStorage.getItem(key)).momentCovers?.["pocket:real-user"], key);
   await phone.getByRole("button", { name: "生成好友朋友圈", exact: true }).click(); await post("奶糖的花店近况").waitFor();
   const feedRequest = JSON.stringify(requests.at(-1).request.messages);
-  for (const content of ["主会话事实：明天花店轮班", "微信事实：整理窗边的花束", "便签事实", "窗边的白花要换水", "当前世界书", "手机主人绑定世界书", "用户喜欢画画", "奶糖是小月的朋友", "朋友圈背景资料", "公开花束照片"]) assert.ok(feedRequest.includes(content), content);
+  for (const content of ["主会话事实：明天花店轮班", "当前世界书", "手机主人绑定世界书", "用户喜欢画画", "奶糖是小月的朋友", "朋友圈背景资料", "公开花束照片"]) assert.ok(feedRequest.includes(content), content);
+  assert.doesNotMatch(feedRequest, /便签事实|窗边的白花要换水|微信事实：整理窗边的花束/);
   assert.doesNotMatch(feedRequest, /用户私密日记|只给奶糖看的动态/); assert.doesNotMatch(requests.at(-1).request.messages[0].content, /微信回复规则|9 项激素/);
   assert.equal((await read()).moments.length, 5);
   await operation("奶糖的花店近况", "赞"); await post("奶糖的花店近况").getByRole("button", { name: "取消赞", exact: true }).click();
@@ -122,8 +123,8 @@ try {
   const beforeCombined = (await read()).moments; const combinedRequestIndex = requests.length;
   await phone.getByRole("button", { name: "生成 ta 的动态", exact: true }).click(); await post("奶糖私密心事").waitFor(); await post("阿禾的花束日常").waitFor();
   assert.equal(requests.length - combinedRequestIndex, 2); assert.deepEqual((await read()).moments.slice(0, beforeCombined.length), beforeCombined); assert.equal((await read()).moments.length, beforeCombined.length + 2);
-  const selfContext = JSON.stringify(requests[combinedRequestIndex].request.messages); assert.match(selfContext, /只给奶糖看的动态/); assert.match(selfContext, /奶糖旧的私密动态/); assert.doesNotMatch(selfContext, /用户私密日记/);
-  const contactsContext = JSON.stringify(requests[combinedRequestIndex + 1].request.messages); assert.doesNotMatch(contactsContext, /只给奶糖看的动态|用户私密日记|奶糖旧的私密动态|奶糖私密心事/); assert.match(contactsContext, /奶糖的同事，负责花束/); assert.match(contactsContext, /主会话事实|手机主人绑定世界书/);
+  const selfContext = JSON.stringify(requests[combinedRequestIndex].request.messages); assert.match(selfContext, /只给奶糖看的动态/); assert.match(selfContext, /奶糖旧的私密动态/); assert.match(selfContext, /便签事实/); assert.match(selfContext, /微信事实：整理窗边的花束/); assert.doesNotMatch(selfContext, /用户私密日记/);
+  const contactsContext = JSON.stringify(requests[combinedRequestIndex + 1].request.messages); assert.doesNotMatch(contactsContext, /主会话事实|微信事实|便签事实|只给奶糖看的动态|用户私密日记|奶糖旧的私密动态|奶糖私密心事/); assert.match(contactsContext, /奶糖的同事，负责花束/); assert.match(contactsContext, /手机主人绑定世界书/);
   const npcPost = (await read()).moments.find(item => item.text === "阿禾的花束日常"); assert.equal(npcPost.author.id, npc.id); assert.equal(npcPost.likes[0].person.id, owner.id); assert.equal(npcPost.comments[0].person.id, owner.id);
   assert.equal(await page.locator(".chat-message").filter({ hasText: "阿禾的花束日常" }).count(), 2);
   await phone.getByRole("button", { name: "我的动态", exact: true }).click(); assert.equal(await post("阿禾的花束日常").count(), 0); await phone.getByRole("button", { name: "全部", exact: true }).click(); await post("阿禾的花束日常").waitFor();

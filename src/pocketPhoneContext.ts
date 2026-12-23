@@ -184,6 +184,12 @@ export function pocketContextRevision(history: PocketContextMessage[]) {
   return `${(first >>> 0).toString(36)}-${(second >>> 0).toString(36)}`;
 }
 
+export type PocketMainSessionContext = {
+  mode?: string;
+  roleplayCharacterCardId?: string;
+  roleplayCharacterNames?: string[];
+};
+
 export type PocketHistoryFilterOptions = {
   speaker?: PocketGroupMember;
   state?: PocketState;
@@ -191,12 +197,190 @@ export type PocketHistoryFilterOptions = {
   maxActiveMessages?: number;
   maxBackgroundMessages?: number;
   maxBackgroundChars?: number;
+  mainSession?: PocketMainSessionContext;
 };
+
+type PocketIsolationFlags = {
+  group: boolean;
+  isSyncedUser: boolean;
+  isOwnerApp: boolean;
+  isGenerateContacts: boolean;
+  isGenerateRecords: boolean;
+  isMoments: boolean;
+  isXiaohongshu: boolean;
+  isCharacterPhoneNpc: boolean;
+  isMultiActorMoments: boolean;
+  isTaPhoneNpcMoments: boolean;
+};
+
+function normalizeActorToken(value: string): string {
+  return value.normalize("NFKC").trim().toLocaleLowerCase();
+}
+
+function isCharacterPhoneNpcActor(state: PocketState | undefined, actorId: string): boolean {
+  if (!state || !actorId || actorId === POCKET_MOMENTS_USER_ID) return false;
+  if (state.contacts.some(person => person.id === actorId)) return false;
+  for (const phone of Object.values(state.characterPhones || {})) {
+    if (phone.contacts.some(person => person.id === actorId)) return true;
+    if (phone.groups.some(grp => grp.members.some(member => member.id === actorId))) return true;
+  }
+  return false;
+}
+
+function isXiaohongshuOnlyActor(
+  contact: PocketConversation,
+  speaker: PocketGroupMember | undefined,
+  state: PocketState | undefined,
+): boolean {
+  if (!isPocketGroup(contact)) return Boolean(contact.sourceXiaohongshuActorId);
+  if (!speaker || !state) return false;
+  return Boolean(state.contacts.find(person => person.id === speaker.id)?.sourceXiaohongshuActorId);
+}
+
+function getMainMessageSearchText(message: PocketContextMessage): string {
+  const extra = message.extra;
+  const parts: string[] = [message.content];
+  if (extra && typeof extra === "object") {
+    for (const key of ["speaker", "senderName", "name"]) {
+      const value = extra[key];
+      if (typeof value === "string" && value.trim()) parts.push(value);
+    }
+  }
+  return parts.join("\n").normalize("NFKC").toLocaleLowerCase();
+}
+
+function buildAllowedMainMessageIndices<T extends PocketContextMessage>(
+  messages: readonly T[],
+  contact: PocketConversation,
+  options: PocketHistoryFilterOptions,
+  flags: PocketIsolationFlags,
+  momentViewers: string[],
+): Set<number> | "all" | "none" {
+  const { state, speaker, mainSession } = options;
+  if (
+    flags.isCharacterPhoneNpc ||
+    flags.isGenerateRecords ||
+    flags.isTaPhoneNpcMoments ||
+    isXiaohongshuOnlyActor(contact, speaker, state)
+  ) {
+    return "none";
+  }
+  if (flags.isSyncedUser || flags.isGenerateContacts || flags.isXiaohongshu) {
+    return "all";
+  }
+
+  const targetActorIds: string[] = flags.isMoments
+    ? momentViewers.filter(Boolean)
+    : flags.isOwnerApp
+      ? [!isPocketGroup(contact) ? (contact.phoneOwner?.id || contact.id.replace(/^(?:notes|browser):/, "")) : ""].filter(Boolean)
+      : flags.group
+        ? (speaker ? [speaker.id] : [])
+        : [contact.id];
+
+  const isRoleplayWithCard = mainSession?.mode === "roleplay" && Boolean(mainSession.roleplayCharacterCardId);
+  const roleplayCardId = mainSession?.roleplayCharacterCardId;
+
+  // Build directory of known root characters (plus fallback target actor info).
+  const directory = new Map<string, { aliases: string[]; rawNames: string[]; cardId?: string }>();
+  const registerPerson = (person: { id: string; name: string; nickname?: string; sourceCharacterCardId?: string }) => {
+    if (!person.id || person.id === POCKET_MOMENTS_USER_ID) return;
+    const rawNames = [person.name, person.nickname || ""].map(normalizeActorToken).filter(Boolean);
+    const aliases = [...new Set(rawNames.filter(name => name.length >= 2))];
+    const existing = directory.get(person.id);
+    if (existing) {
+      for (const name of rawNames) if (!existing.rawNames.includes(name)) existing.rawNames.push(name);
+      for (const alias of aliases) if (!existing.aliases.includes(alias)) existing.aliases.push(alias);
+      if (!existing.cardId && person.sourceCharacterCardId) existing.cardId = person.sourceCharacterCardId;
+      return;
+    }
+    directory.set(person.id, { aliases, rawNames, cardId: person.sourceCharacterCardId });
+  };
+
+  for (const person of state?.contacts || []) registerPerson(person);
+  if (!flags.group && !flags.isMoments && !flags.isXiaohongshu && !flags.isGenerateContacts && !flags.isGenerateRecords) {
+    if (flags.isOwnerApp && contact.phoneOwner) registerPerson(contact.phoneOwner);
+    else if (!flags.isOwnerApp) registerPerson(contact);
+  }
+  if (flags.group && speaker) registerPerson(speaker);
+
+  // Single actor in roleplay mode with a mismatched explicit character card cannot see main session.
+  if (isRoleplayWithCard && roleplayCardId && !flags.isMultiActorMoments && targetActorIds.length === 1) {
+    const entry = directory.get(targetActorIds[0]);
+    const explicitCardId = entry?.cardId || (!isPocketGroup(contact) ? contact.sourceCharacterCardId : speaker?.sourceCharacterCardId);
+    if (explicitCardId && explicitCardId !== roleplayCardId) {
+      return "none";
+    }
+  }
+
+  const normalizedRoleplayNames = new Set(
+    (mainSession?.roleplayCharacterNames || []).map(normalizeActorToken).filter(Boolean),
+  );
+  const roleplayMatchedIds = new Set<string>();
+  if (isRoleplayWithCard) {
+    for (const [id, entry] of directory.entries()) {
+      if (
+        (roleplayCardId && entry.cardId === roleplayCardId) ||
+        entry.rawNames.some(name => normalizedRoleplayNames.has(name))
+      ) {
+        roleplayMatchedIds.add(id);
+      }
+    }
+  }
+
+  // Group non-pocket, non-calendar main-session messages into chronological turns.
+  const turns: Array<{ indices: number[]; text: string }> = [];
+  let currentTurn: { indices: number[]; texts: string[] } | null = null;
+  messages.forEach((message, index) => {
+    if (message.source === "calendar" || getPocketMessageIdentity(message)) return;
+    if (!currentTurn || message.role === "user") {
+      if (currentTurn) turns.push({ indices: currentTurn.indices, text: currentTurn.texts.join("\n") });
+      currentTurn = { indices: [index], texts: [getMainMessageSearchText(message)] };
+    } else {
+      currentTurn.indices.push(index);
+      currentTurn.texts.push(getMainMessageSearchText(message));
+    }
+  });
+  if (currentTurn) {
+    const tail = currentTurn as { indices: number[]; texts: string[] };
+    turns.push({ indices: tail.indices, text: tail.texts.join("\n") });
+  }
+
+  const allowed = new Set<number>();
+  let currentSceneActorIds = new Set<string>();
+  for (const turn of turns) {
+    const mentioned = new Set<string>();
+    for (const [id, entry] of directory.entries()) {
+      if (entry.aliases.some(alias => turn.text.includes(alias))) {
+        mentioned.add(id);
+      }
+    }
+    if (mentioned.size > 0) {
+      currentSceneActorIds = mentioned;
+    } else if (currentSceneActorIds.size === 0 && isRoleplayWithCard && roleplayMatchedIds.size > 0) {
+      currentSceneActorIds = new Set(roleplayMatchedIds);
+    }
+
+    let visible: boolean;
+    if (currentSceneActorIds.size > 0) {
+      visible = targetActorIds.length > 0 && targetActorIds.every(id => currentSceneActorIds.has(id));
+    } else if (isRoleplayWithCard) {
+      visible = targetActorIds.length > 0 && targetActorIds.every(id => roleplayMatchedIds.has(id));
+    } else {
+      visible = true;
+    }
+
+    if (visible) {
+      for (const index of turn.indices) allowed.add(index);
+    }
+  }
+  return allowed;
+}
 
 /**
  * Enforce code-level epistemic isolation (hiding other characters' inner
- * monologues, private notes, and non-participating WeChat threads) and bound
- * background context with a sliding window while preserving active/pending turns.
+ * monologues, private notes, browser history, non-participating WeChat threads,
+ * and unshared main-session scenes) and bound background context with a sliding
+ * window while preserving active/pending turns.
  */
 export function filterPocketConversationHistory<T extends PocketContextMessage>(
   messages: readonly T[],
@@ -208,24 +392,55 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
   const state = options.state;
   const group = isPocketGroup(contact);
 
+  const isSyncedUser = !group && Boolean(contact.syncedOwnerId);
+  const isOwnerApp = !group && (contact.app === "notes" || contact.app === "browser");
+  const isGenerateContacts = !group && contact.id.startsWith("generate-contacts:");
+  const isGenerateRecords = !group && contact.id.startsWith("generate:") && !isGenerateContacts;
+  const isMoments = !group && contact.app === "moments";
+  const isXiaohongshu = !group && contact.app === "xiaohongshu";
+  const isCharacterPhoneNpc = Boolean(contact.phoneOwner) && !isSyncedUser && !isOwnerApp && !isGenerateContacts && !isGenerateRecords && (group || !contact.app);
+  const isMultiActorMoments = isMoments && momentViewers.length > 1;
+  const isTaPhoneNpcMoments = isMoments && Boolean(state) && momentViewers.length > 0 && momentViewers.some(id => isCharacterPhoneNpcActor(state, id));
+
+  const flags: PocketIsolationFlags = {
+    group,
+    isSyncedUser,
+    isOwnerApp,
+    isGenerateContacts,
+    isGenerateRecords,
+    isMoments,
+    isXiaohongshu,
+    isCharacterPhoneNpc,
+    isMultiActorMoments,
+    isTaPhoneNpcMoments,
+  };
+
+  const generateOwnerId = isGenerateContacts
+    ? (contact.phoneOwner?.id || contact.id.slice("generate-contacts:".length))
+    : isGenerateRecords
+      ? (contact.phoneOwner?.id || contact.id.slice("generate:".length))
+      : "";
+
+  const ownerAppId = isOwnerApp
+    ? (contact.phoneOwner?.id || contact.id.replace(/^(?:notes|browser):/, ""))
+    : "";
+
   const primaryActorTokens: string[] = group
     ? options.speaker ? [options.speaker.id] : []
-    : contact.app === "moments"
+    : isMoments
       ? momentViewers
-      : contact.app === "xiaohongshu"
+      : isXiaohongshu
         ? (contact.allowedActorIds || [])
-        : contact.app === "notes"
-          ? [contact.phoneOwner?.id || contact.id.replace(/^notes:/, "")]
-          : contact.app === "browser"
-            ? [contact.phoneOwner?.id || contact.id.replace(/^browser:/, "")]
-            : contact.id.startsWith("generate:")
-            ? [contact.phoneOwner?.id || contact.id.slice("generate:".length)]
-            : contact.syncedOwnerId
-              ? [contact.syncedOwnerId, POCKET_MOMENTS_USER_ID]
+        : isOwnerApp
+          ? [ownerAppId]
+          : (isGenerateContacts || isGenerateRecords)
+            ? []
+            : isSyncedUser
+              ? [POCKET_MOMENTS_USER_ID]
               : [contact.id];
 
   const allowedActorIds = new Set(primaryActorTokens.filter(Boolean));
-  if (state) {
+  if (state && allowedActorIds.size > 0) {
     for (const person of state.contacts) {
       if (
         allowedActorIds.has(person.id) ||
@@ -240,50 +455,113 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
   const innerActorIds = new Set<string>(
     group
       ? (options.speaker ? [options.speaker.id] : [])
-      : contact.app === "moments" || contact.app === "xiaohongshu" || contact.id.startsWith("generate:")
+      : (isMoments || isXiaohongshu || isGenerateContacts || isGenerateRecords || isSyncedUser)
         ? []
-        : contact.app === "notes"
-          ? [contact.phoneOwner?.id || contact.id.replace(/^notes:/, "")].filter(Boolean)
-          : contact.app === "browser"
-            ? [contact.phoneOwner?.id || contact.id.replace(/^browser:/, "")].filter(Boolean)
-            : [contact.id],
+        : isOwnerApp
+          ? [ownerAppId].filter(Boolean)
+          : [contact.id],
   );
 
-  const participatingConversationIds = new Set<string>([contact.id, ...allowedActorIds]);
-  if (state) {
-    if (allowedActorIds.has(POCKET_MOMENTS_USER_ID)) {
-      for (const person of state.contacts) participatingConversationIds.add(person.id);
-      for (const grp of state.groups) participatingConversationIds.add(grp.id);
+  const participatingConversationIds = new Set<string>();
+  if (isGenerateContacts || isGenerateRecords) {
+    const ownerPhone = generateOwnerId && state ? state.characterPhones?.[generateOwnerId] : undefined;
+    if (ownerPhone) {
+      for (const person of ownerPhone.contacts) participatingConversationIds.add(person.id);
+      for (const grp of ownerPhone.groups) participatingConversationIds.add(grp.id);
     }
-    for (const grp of state.groups) {
-      if (grp.members.some(member => allowedActorIds.has(member.id))) {
-        participatingConversationIds.add(grp.id);
+  } else if (isMultiActorMoments) {
+    const viewers = momentViewers.filter(Boolean);
+    if (state && viewers.length > 0) {
+      for (const grp of state.groups) {
+        const memberIds = new Set(grp.members.map(member => member.id));
+        if (viewers.every(viewerId => viewerId === POCKET_MOMENTS_USER_ID || memberIds.has(viewerId))) {
+          participatingConversationIds.add(grp.id);
+        }
+      }
+      for (const [ownerId, phone] of Object.entries(state.characterPhones || {})) {
+        for (const grp of phone.groups) {
+          const memberIds = new Set(grp.members.map(member => member.id));
+          if (viewers.every(viewerId => viewerId === ownerId || memberIds.has(viewerId))) {
+            participatingConversationIds.add(grp.id);
+          }
+        }
       }
     }
-    for (const [ownerId, phone] of Object.entries(state.characterPhones || {})) {
-      if (allowedActorIds.has(ownerId)) {
-        participatingConversationIds.add(ownerId);
-        for (const person of phone.contacts) participatingConversationIds.add(person.id);
-        for (const grp of phone.groups) participatingConversationIds.add(grp.id);
-      }
-      for (const person of phone.contacts) {
+  } else if (isXiaohongshu) {
+    if (state) {
+      for (const person of state.contacts) {
         if (allowedActorIds.has(person.id)) participatingConversationIds.add(person.id);
       }
-      for (const grp of phone.groups) {
+      for (const grp of state.groups) {
         if (grp.members.some(member => allowedActorIds.has(member.id))) {
           participatingConversationIds.add(grp.id);
         }
       }
     }
+  } else if (isSyncedUser) {
+    participatingConversationIds.add(contact.id);
+    if (state) {
+      for (const person of state.contacts) participatingConversationIds.add(person.id);
+      for (const grp of state.groups) participatingConversationIds.add(grp.id);
+    }
+  } else {
+    participatingConversationIds.add(contact.id);
+    for (const actorId of allowedActorIds) participatingConversationIds.add(actorId);
+    if (state) {
+      if (allowedActorIds.has(POCKET_MOMENTS_USER_ID)) {
+        for (const person of state.contacts) participatingConversationIds.add(person.id);
+        for (const grp of state.groups) participatingConversationIds.add(grp.id);
+      }
+      for (const grp of state.groups) {
+        if (grp.members.some(member => allowedActorIds.has(member.id))) {
+          participatingConversationIds.add(grp.id);
+        }
+      }
+      for (const [ownerId, phone] of Object.entries(state.characterPhones || {})) {
+        if (allowedActorIds.has(ownerId)) {
+          participatingConversationIds.add(ownerId);
+          for (const person of phone.contacts) participatingConversationIds.add(person.id);
+          for (const grp of phone.groups) participatingConversationIds.add(grp.id);
+        }
+        for (const person of phone.contacts) {
+          if (allowedActorIds.has(person.id)) participatingConversationIds.add(person.id);
+        }
+        for (const grp of phone.groups) {
+          if (grp.members.some(member => allowedActorIds.has(member.id))) {
+            participatingConversationIds.add(grp.id);
+          }
+        }
+      }
+    }
   }
 
-  const surviving = messages.filter((message) => {
-    if (!pocketMomentContextAllowed(message, momentViewers)) return false;
+  const allowedMainIndices = buildAllowedMainMessageIndices(messages, contact, options, flags, momentViewers);
+
+  const surviving = messages.filter((message, index) => {
+    if (message.source === "calendar") return true;
+
+    if (message.source === "moments") {
+      if (isGenerateRecords) {
+        const meta = message.extra?.pocketMoment;
+        return Boolean(meta && typeof meta === "object" && !Array.isArray(meta) && (meta as Record<string, unknown>).visibility === "public");
+      }
+      return pocketMomentContextAllowed(message, momentViewers);
+    }
+
     const identity = getPocketMessageIdentity(message);
-    if (!identity) return true;
+    if (!identity) {
+      if (allowedMainIndices === "all") return true;
+      if (allowedMainIndices === "none") return false;
+      return allowedMainIndices.has(index);
+    }
+
     if (identity.contactId === contact.id && excludedSet.has(identity.messageId)) return false;
 
     if (identity.kind === "inner-monologue") {
+      if (isMoments || isXiaohongshu || isGenerateContacts || isGenerateRecords) return false;
+      if (isSyncedUser) {
+        return Boolean(identity.phoneOwnerId && identity.phoneOwnerId === contact.syncedOwnerId && identity.contactId === contact.syncedOwnerId);
+      }
       if (!identity.speakerId || !innerActorIds.has(identity.speakerId)) return false;
       if (!group && !contact.app && contact.id === identity.contactId) {
         const isSyncedOwnerContext = Boolean(contact.syncedOwnerId);
@@ -294,17 +572,24 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
     }
 
     if (identity.app === "notes") {
+      if (isSyncedUser || isXiaohongshu || isMultiActorMoments || isGenerateContacts || isGenerateRecords || isCharacterPhoneNpc) return false;
       const noteOwnerId = identity.phoneOwnerId || identity.contactId.replace(/^notes:/, "");
       return allowedActorIds.has(noteOwnerId);
     }
 
     if (identity.app === "browser") {
+      if (isSyncedUser || isXiaohongshu || isMultiActorMoments || isGenerateContacts || isGenerateRecords || isCharacterPhoneNpc) return false;
       const browserOwnerId = identity.phoneOwnerId || identity.contactId.replace(/^browser:/, "");
       return allowedActorIds.has(browserOwnerId);
     }
 
-    if (identity.app === "moments" || identity.app === "xiaohongshu") {
+    if (identity.app === "xiaohongshu") {
+      if (isCharacterPhoneNpc || isGenerateContacts || isGenerateRecords || isTaPhoneNpcMoments) return false;
       return true;
+    }
+
+    if (isMultiActorMoments || isGenerateContacts || isGenerateRecords || isXiaohongshu || isSyncedUser) {
+      return participatingConversationIds.has(identity.contactId);
     }
 
     return (
@@ -379,6 +664,7 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
       placements.afterCharacter, placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,
       `真实用户为「${user.nickname}」${user.bio.trim() ? `，资料：${user.bio}` : ""}。手机主人与真实用户可能不同，按最后任务指定的人物 id 和设定发言。`,
       renderPocketPrompt("moments.rules", prompts),
+      renderPocketPrompt("phone.epistemic", prompts),
     ].filter(Boolean).join("\n\n");
     return insertWorldBookPromptAtDepth<PocketRequestMessage>([{ role: "system", content: systemPrompt }, ...history], placements.atDepth);
   }
@@ -399,6 +685,7 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
       placements.afterCharacter, placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,
       renderPocketPrompt("notes.context", prompts),
       renderPocketPrompt("notes.rules", prompts),
+      renderPocketPrompt("phone.epistemic", prompts),
     ].filter(Boolean).join("\n\n");
     return insertWorldBookPromptAtDepth<PocketRequestMessage>([{ role: "system", content: systemPrompt }, ...history], placements.atDepth);
   }
@@ -418,6 +705,7 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
       user.bio.trim() ? `真实用户「${user.nickname}」的个人简介：\n${user.bio.trim()}` : "",
       placements.afterCharacter, placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,
       renderPocketPrompt("browser.rules", prompts),
+      renderPocketPrompt("phone.epistemic", prompts),
     ].filter(Boolean).join("\n\n");
     return insertWorldBookPromptAtDepth<PocketRequestMessage>([{ role: "system", content: systemPrompt }, ...history], placements.atDepth);
   }
@@ -440,6 +728,7 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
       mode: renderPocketPrompt(`wechat.${mode}`, prompts),
       pending: pending.length ? `本次待回复消息的任务索引（引用已有消息，不是新增聊天）：${JSON.stringify(pending.map(message => message.content))}。生成期间后发的消息可能排在上一条回复之前，请按这个索引回应。` : "",
     }),
+    renderPocketPrompt("phone.epistemic", prompts),
     group ? renderPocketPrompt("wechat.groupRules", prompts) : "",
     pocketMediaPrompt(contact, speaker?.id, prompts),
     pocketInnerGenerationPrompt(group ? speaker!.innerState : contact.innerState, group, prompts, {

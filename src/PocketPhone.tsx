@@ -420,7 +420,7 @@ export function PocketPhone(props: PocketPhoneProps) {
     const activeProvider = selection.provider;
     const activeModelId = selection.modelId;
     const activePrompts = promptsRef.current;
-    const task: PocketContact = { ...targetOwner, id: taskKey, phoneOwner: targetOwner, messages: [], greeting: "", contextCharacterCardIds: targetOwner.sourceCharacterCardId ? [targetOwner.sourceCharacterCardId] : [] };
+    const task: PocketContact = { ...targetOwner, id: contactsOnly ? `generate-contacts:${targetOwner.id}` : taskKey, phoneOwner: targetOwner, messages: [], greeting: "", contextCharacterCardIds: targetOwner.sourceCharacterCardId ? [targetOwner.sourceCharacterCardId] : [] };
     const context = withWechatTime(buildConversation(props.sessionId, task, { nickname: activeNickname, bio: targetOwner.personality }, "reply"));
     const promptBody = characterPhoneGenerationPrompt(targetOwner, view, activeUserProfile, contactsOnly, activePrompts);
     setError("generation", "");

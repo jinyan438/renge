@@ -14968,6 +14968,11 @@ export function App() {
       speaker,
       state: readPocketSessionState(sessionId),
       excludedMessageIds,
+      mainSession: {
+        mode: session?.mode,
+        roleplayCharacterCardId: session?.mode === "roleplay" ? session.roleplayCharacterCardId : undefined,
+        roleplayCharacterNames: roleplayCard ? [roleplayCard.name, roleplayCard.nickname || ""].filter(Boolean) : [],
+      },
     }).map(message => {
       if (getPocketMessageIdentity(message)) return buildPocketHistoryMessage(message, contact.id, "助手", speaker?.id, reversed);
       const content = getChatApiMessageText(buildChatMessageForApi(message, personas, userProfile, undefined));
@@ -14978,7 +14983,12 @@ export function App() {
     });
     const books = new Map(worldBooks.map(book => [book.id, book]));
     const activeIds = new Set(activeWorldBookIds);
-    const cardIds = [session?.mode === "roleplay" ? session.roleplayCharacterCardId : undefined, contact.phoneOwner?.sourceCharacterCardId, isPocketGroup(contact) ? speaker?.sourceCharacterCardId : contact.sourceCharacterCardId, ...(!isPocketGroup(contact) ? contact.contextCharacterCardIds || [] : [])];
+    const activeActorCardId = isPocketGroup(contact) ? speaker?.sourceCharacterCardId : contact.sourceCharacterCardId;
+    const isXhsOrigin = !isPocketGroup(contact) && Boolean(contact.sourceXiaohongshuActorId);
+    const includeRoleplayCard = session?.mode === "roleplay" && !isXhsOrigin && (
+      Boolean(contact.phoneOwner) || !activeActorCardId || activeActorCardId === session.roleplayCharacterCardId
+    );
+    const cardIds = [includeRoleplayCard ? session?.roleplayCharacterCardId : undefined, contact.phoneOwner?.sourceCharacterCardId, activeActorCardId, ...(!isPocketGroup(contact) ? contact.contextCharacterCardIds || [] : [])];
     for (const id of cardIds) {
       const card = characterCards.find(candidate => candidate.id === id);
       const book = card ? resolveSessionCharacterWorldBook(session, card, worldBooks) : null;

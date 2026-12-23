@@ -137,3 +137,149 @@ test("WeChat receives complete shared history and enabled matching worldbooks in
   assert.deepEqual(result.at(-1), shared.at(-1));
   assert.doesNotMatch(JSON.stringify(result), /DISABLED_LORE|UNMATCHED_LORE|INACTIVE_LORE/);
 });
+
+test("hard and soft epistemic isolation block private A↔B context, NPC leaks, and detective hints across phone contexts", () => {
+  const ownerA = { ...contact("小棠", [message("a-b-secret", "user")]), sourceCharacterCardId: "card-a" };
+  ownerA.innerHistory = [{ id: "a-thought", speaker: { id: ownerA.id, name: ownerA.name, avatar: ownerA.avatar }, content: "小棠对用户的心动独白", createdAt: "2026-10-07T12:00:00Z" }];
+  const otherB = { ...contact("林晓夏", [message("b-secret", "user")]), sourceCharacterCardId: "card-b" };
+  const xhsFriend = { ...contact("小红书路人", [message("xhs-dm", "user")]), sourceXiaohongshuActorId: "community:xhs-1" };
+  const npcC = { ...contact("雪糕要化了", [message("a-c-chat", "user")]), phoneOwner: { ...ownerA, userName: "用户" } };
+  npcC.innerHistory = [{ id: "c-thought", speaker: { id: npcC.id, name: npcC.name, avatar: npcC.avatar }, content: "雪糕自己的想法", createdAt: "2026-10-07T12:00:00Z" }];
+  const npcD = { ...contact("王浩", [message("a-d-chat", "user")]), phoneOwner: { ...ownerA, userName: "用户" } };
+  const groupCD = { id: "grp-cd", name: "补习班群", members: [{ id: npcC.id, name: npcC.name, avatar: npcC.avatar, personality: "同学" }, { id: npcD.id, name: npcD.name, avatar: npcD.avatar, personality: "班长" }], messages: [message("grp-cd-msg", "user")], phoneOwner: { ...ownerA, userName: "用户" }, createdAt: "2026-10-07T12:00:00Z" };
+  const syncedUser = { ...contact(ownerA.id, [message("mirror-msg", "assistant")]), name: "用户", syncedOwnerId: ownerA.id, phoneOwner: { ...ownerA, userName: "用户" } };
+  syncedUser.innerHistory = [{ id: "user-thought", speaker: { id: ownerA.id, name: "用户", avatar: ownerA.avatar }, content: "用户的镜像独白", createdAt: "2026-10-07T12:00:00Z" }];
+
+  const state = {
+    version: 1,
+    contacts: [ownerA, otherB, xhsFriend],
+    groups: [],
+    settings: { theme: "rose", nickname: "用户", providerId: "", modelId: "", largeText: false },
+    wallet: { balance: 0, bills: [] },
+    deletedContextMessages: [],
+    characterPhones: {
+      [ownerA.id]: {
+        contacts: [{ ...npcC, phoneOwner: undefined }, { ...npcD, phoneOwner: undefined }],
+        groups: [{ ...groupCD, phoneOwner: undefined }],
+        wallet: { balance: 0, bills: [] },
+        notes: [{ id: "a-note", title: "小棠日记", body: "私密便签秘密", createdAt: "2026-10-07T12:00:00Z" }],
+        browserHistory: [{ id: "a-browser", query: "偷偷搜的恋爱问题", createdAt: "2026-10-07T12:00:00Z" }],
+        userInnerHistory: syncedUser.innerHistory,
+      },
+    },
+  };
+
+  const timeline = [
+    { id: "cal", role: "user", source: "calendar", content: "当前时间：10月23日 21:00", createdAt: "2026-10-07T11:59:00Z" },
+    { id: "m1-u", role: "user", content: "我拉住小棠的手问她怎么了", createdAt: "2026-10-07T12:00:00Z" },
+    { id: "m1-a", role: "assistant", content: "她红着脸点头，没有说话。", createdAt: "2026-10-07T12:00:01Z" },
+    { id: "m1b-u", role: "user", content: "我轻声安慰她别担心", createdAt: "2026-10-07T12:00:01Z" },
+    { id: "m1b-a", role: "assistant", content: "她把头轻轻靠在我肩上。", createdAt: "2026-10-07T12:00:01Z" },
+    { id: "m2-u", role: "user", content: "后来我在操场遇见林晓夏", createdAt: "2026-10-07T12:00:02Z" },
+    { id: "m2-a", role: "assistant", content: "她笑着递给我一瓶水。", createdAt: "2026-10-07T12:00:03Z" },
+    { id: "w-ab", role: "user", source: "wechat", content: "A和B的私聊八卦", createdAt: "2026-10-07T12:00:04Z", extra: { pocketPhone: { contactId: ownerA.id, messageId: "a-b-secret", contactName: ownerA.name, contactAvatar: "", userName: "用户" } } },
+    { id: "in-a", role: "assistant", source: "wechat", content: "小棠对用户的心动独白", createdAt: "2026-10-07T12:00:05Z", extra: { pocketPhone: { contactId: ownerA.id, messageId: "inner:a-thought", contactName: ownerA.name, contactAvatar: "", userName: "用户", kind: "inner-monologue", speakerId: ownerA.id } } },
+    { id: "in-u", role: "assistant", source: "wechat", content: "用户的镜像独白", createdAt: "2026-10-07T12:00:05Z", extra: { pocketPhone: { contactId: ownerA.id, messageId: "inner:user-thought", contactName: "用户", contactAvatar: "", userName: "用户", kind: "inner-monologue", speakerId: ownerA.id, phoneOwnerId: ownerA.id } } },
+    { id: "note-a", role: "assistant", source: "notes", content: "私密便签秘密", createdAt: "2026-10-07T12:00:06Z", extra: { pocketPhone: { contactId: `notes:${ownerA.id}`, messageId: "a-note", contactName: ownerA.name, contactAvatar: "", userName: "用户", app: "notes", phoneOwnerId: ownerA.id } } },
+    { id: "br-a", role: "assistant", source: "browser", content: "偷偷搜的恋爱问题", createdAt: "2026-10-07T12:00:07Z", extra: { pocketPhone: { contactId: `browser:${ownerA.id}`, messageId: "a-browser", contactName: ownerA.name, contactAvatar: "", userName: "用户", app: "browser", phoneOwnerId: ownerA.id } } },
+    { id: "xhs-1", role: "assistant", source: "xiaohongshu", content: "小红书公开笔记", createdAt: "2026-10-07T12:00:08Z", extra: { pocketPhone: { contactId: "pocket:xiaohongshu", messageId: "n1", contactName: "路人", contactAvatar: "", userName: "用户", app: "xiaohongshu" } } },
+    { id: "w-ac", role: "user", source: "wechat", content: "数学卷子最后一题写了没", createdAt: "2026-10-07T12:00:09Z", extra: { pocketPhone: { contactId: npcC.id, messageId: "a-c-chat", contactName: npcC.name, contactAvatar: "", userName: ownerA.name, phoneOwnerId: ownerA.id } } },
+    { id: "in-c", role: "assistant", source: "wechat", content: "雪糕自己的想法", createdAt: "2026-10-07T12:00:10Z", extra: { pocketPhone: { contactId: npcC.id, messageId: "inner:c-thought", contactName: npcC.name, contactAvatar: "", userName: ownerA.name, kind: "inner-monologue", speakerId: npcC.id, phoneOwnerId: ownerA.id } } },
+    { id: "w-cd", role: "assistant", source: "wechat", content: "王浩在群里催作业", createdAt: "2026-10-07T12:00:11Z", extra: { pocketPhone: { contactId: groupCD.id, messageId: "grp-cd-msg", contactName: npcD.name, contactAvatar: "", userName: ownerA.name, groupName: groupCD.name, speakerId: npcD.id, phoneOwnerId: ownerA.id } } },
+    { id: "mom-priv", role: "assistant", source: "moments", content: "仅自己可见动态", createdAt: "2026-10-07T12:00:12Z", extra: { pocketPhone: { contactId: "pocket:wechat-moments", messageId: "post:p1", contactName: ownerA.name, contactAvatar: "", userName: "用户", app: "moments" }, pocketMoment: { authorId: ownerA.id, visibility: "private", visibleTo: [], audienceIds: [ownerA.id] } } },
+    { id: "mom-pub", role: "assistant", source: "moments", content: "大家可见动态", createdAt: "2026-10-07T12:00:13Z", extra: { pocketPhone: { contactId: "pocket:wechat-moments", messageId: "post:p2", contactName: ownerA.name, contactAvatar: "", userName: "用户", app: "moments" }, pocketMoment: { authorId: ownerA.id, visibility: "public", visibleTo: [], audienceIds: [ownerA.id, npcC.id, npcD.id] } } },
+  ];
+
+  // 1. TA's phone NPC 1-on-1 chat (C = 雪糕要化了)
+  const cIds = filterPocketConversationHistory(timeline, npcC, { state }).map(m => m.id);
+  assert.deepEqual(cIds, ["cal", "w-ac", "in-c", "w-cd", "mom-pub"]);
+  const cPrompt = buildSharedPocketConversation(npcC, { nickname: ownerA.name, bio: ownerA.personality }, [], [], [])[0].content;
+  assert.match(cPrompt, /角色认知隔离铁律/);
+  assert.match(cPrompt, /严禁“侦探附体”/);
+  assert.match(cPrompt, /仅作系统一致性基准/);
+
+  // 2. TA's phone group chat (member D = 王浩)
+  const dGroupIds = filterPocketConversationHistory(timeline, groupCD, { state, speaker: groupCD.members[1] }).map(m => m.id);
+  assert.deepEqual(dGroupIds, ["cal", "w-cd", "mom-pub"]);
+
+  // 3. TA's phone mirrored user chat (syncedOwnerId)
+  const mirrorIds = filterPocketConversationHistory(timeline, syncedUser, { state }).map(m => m.id);
+  assert.ok(mirrorIds.includes("m1-u") && mirrorIds.includes("w-ab") && mirrorIds.includes("in-u") && mirrorIds.includes("cal"));
+  assert.equal(mirrorIds.includes("note-a"), false);
+  assert.equal(mirrorIds.includes("br-a"), false);
+  assert.equal(mirrorIds.includes("in-a"), false);
+  assert.equal(mirrorIds.includes("w-ac"), false);
+  assert.equal(mirrorIds.includes("w-cd"), false);
+
+  // 4. TA's phone generation: contactsOnly vs records
+  const genContacts = { ...ownerA, id: `generate-contacts:${ownerA.id}`, phoneOwner: ownerA, messages: [] };
+  const genContactsIds = filterPocketConversationHistory(timeline, genContacts, { state }).map(m => m.id);
+  assert.ok(genContactsIds.includes("m1-u") && genContactsIds.includes("w-ac") && genContactsIds.includes("w-cd") && genContactsIds.includes("cal"));
+  assert.equal(genContactsIds.includes("w-ab"), false);
+  assert.equal(genContactsIds.includes("note-a"), false);
+  assert.equal(genContactsIds.includes("br-a"), false);
+  assert.equal(genContactsIds.includes("in-a"), false);
+  assert.equal(genContactsIds.includes("xhs-1"), false);
+
+  const genRecords = { ...ownerA, id: `generate:${ownerA.id}`, phoneOwner: ownerA, messages: [] };
+  const genRecordsIds = filterPocketConversationHistory(timeline, genRecords, { state }).map(m => m.id);
+  assert.deepEqual(genRecordsIds, ["cal", "w-ac", "w-cd", "mom-pub"]);
+
+  // 5. User's phone multi-character main-session scene isolation (including pronoun continuation)
+  const aMainIds = filterPocketConversationHistory(timeline, ownerA, {
+    state,
+    mainSession: { mode: "roleplay", roleplayCharacterCardId: "card-a", roleplayCharacterNames: ["小棠"] },
+  }).map(m => m.id);
+  assert.ok(aMainIds.includes("m1-u") && aMainIds.includes("m1-a") && aMainIds.includes("m1b-u") && aMainIds.includes("m1b-a"));
+  assert.equal(aMainIds.includes("m2-u"), false);
+  assert.equal(aMainIds.includes("m2-a"), false);
+
+  const bMainIds = filterPocketConversationHistory(timeline, otherB, {
+    state,
+    mainSession: { mode: "roleplay", roleplayCharacterCardId: "card-a", roleplayCharacterNames: ["小棠"] },
+  }).map(m => m.id);
+  assert.equal(bMainIds.includes("m1-u"), false);
+  assert.equal(bMainIds.includes("m1b-u"), false);
+  assert.equal(bMainIds.includes("m2-u"), false);
+
+  const bAiIds = filterPocketConversationHistory(timeline, otherB, {
+    state,
+    mainSession: { mode: "ai" },
+  }).map(m => m.id);
+  assert.equal(bAiIds.includes("m1-u"), false);
+  assert.equal(bAiIds.includes("m1-a"), false);
+  assert.equal(bAiIds.includes("m1b-u"), false);
+  assert.equal(bAiIds.includes("m1b-a"), false);
+  assert.ok(bAiIds.includes("m2-u") && bAiIds.includes("m2-a"));
+
+  const xhsIds = filterPocketConversationHistory(timeline, xhsFriend, { state }).map(m => m.id);
+  assert.equal(xhsIds.includes("m1-u"), false);
+  assert.equal(xhsIds.includes("m2-u"), false);
+
+  // 6. Multi-actor Moments, TA's phone NPC Moments, and Xiaohongshu
+  const multiMoments = { ...contact("朋友圈", []), app: "moments", momentViewerIds: [ownerA.id, otherB.id] };
+  const multiMomentIds = filterPocketConversationHistory(timeline, multiMoments, { state }).map(m => m.id);
+  assert.equal(multiMomentIds.includes("note-a"), false);
+  assert.equal(multiMomentIds.includes("br-a"), false);
+  assert.equal(multiMomentIds.includes("in-a"), false);
+  assert.equal(multiMomentIds.includes("w-ab"), false);
+  assert.equal(multiMomentIds.includes("m1-u"), false);
+  assert.equal(multiMomentIds.includes("m2-u"), false);
+
+  const singleMomentsA = { ...contact("朋友圈", []), app: "moments", momentViewerIds: [ownerA.id] };
+  const singleMomentsAIds = filterPocketConversationHistory(timeline, singleMomentsA, { state }).map(m => m.id);
+  assert.ok(singleMomentsAIds.includes("note-a") && singleMomentsAIds.includes("br-a") && singleMomentsAIds.includes("w-ab"));
+
+  const npcMoments = { ...contact("朋友圈", []), app: "moments", momentViewerIds: [npcC.id] };
+  const npcMomentIds = filterPocketConversationHistory(timeline, npcMoments, { state }).map(m => m.id);
+  assert.deepEqual(npcMomentIds, ["cal", "w-ac", "w-cd", "mom-pub"]);
+
+  const xhsTask = { ...contact("小红书", []), app: "xiaohongshu", allowedActorIds: [ownerA.id] };
+  const xhsTaskIds = filterPocketConversationHistory(timeline, xhsTask, { state }).map(m => m.id);
+  assert.ok(xhsTaskIds.includes("w-ab") && xhsTaskIds.includes("m1-u") && xhsTaskIds.includes("xhs-1"));
+  assert.equal(xhsTaskIds.includes("note-a"), false);
+  assert.equal(xhsTaskIds.includes("br-a"), false);
+  assert.equal(xhsTaskIds.includes("in-a"), false);
+  assert.equal(xhsTaskIds.includes("w-ac"), false);
+  assert.equal(xhsTaskIds.includes("w-cd"), false);
+});
