@@ -19,7 +19,7 @@ import { getRedRoles } from "./pocketXiaohongshuGeneration";
 import type { RedActor, RedNote } from "./pocketXiaohongshuState";
 import { redContextConversation } from "./pocketXiaohongshuContext";
 import { addRedWechatFriend, syncRedWechatNicknames } from "./pocketXiaohongshuFriend";
-import { computePocketEmotionSnapshot, effectiveEmotionProfileForGender, normalizePocketEmotionProfile } from "./pocketEmotionEngine";
+import { computePocketEmotionSnapshot, effectiveEmotionProfileForGender, normalizePocketEmotionProfile, randomPocketCycleStart } from "./pocketEmotionEngine";
 import { schedulePocketProactive, startPocketReply, withWechatTime as addWechatTime } from "./pocketWechatDelivery";
 import { changePocketBubble, describePocketBubble, pocketLastRound, readPocketChat, type PocketBubble } from "./pocketWechatActions";
 import { PocketBubbleContent, PocketBubbleMenu } from "./PocketBubbleMenu";
@@ -385,7 +385,10 @@ export function PocketPhone(props: PocketPhoneProps) {
           }
         }
         updateContact(editor.id, contact => {
-          const emotionProfile = effectiveEmotionProfileForGender(contact.emotionProfile, validated.gender);
+          let emotionProfile = effectiveEmotionProfileForGender(contact.emotionProfile, validated.gender);
+          if (previous?.gender === "male" && validated.gender === "female" && emotionProfile?.cycleEnabled === undefined && !emotionProfile?.cycleStart) {
+            emotionProfile = { ...emotionProfile, cycleEnabled: true, cycleStart: randomPocketCycleStart() };
+          }
           return { ...contact, ...editor.draft, name: validated.name, nickname: validated.nickname, gender: validated.gender, personality: validated.personality, avatar: validated.avatar, greeting: validated.greeting, emotionProfile };
         });
       }

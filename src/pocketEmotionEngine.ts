@@ -19,18 +19,33 @@ export const POCKET_ZODIACS = [
 export type PocketZodiac = typeof POCKET_ZODIACS[number];
 
 export const POCKET_ZODIAC_TABLE: Record<PocketZodiac, Partial<PocketEmotionPersonality>> = {
-  白羊座: { warmth: 0.15, resilience: 0.05, stubbornness: -0.05 },
-  金牛座: { resilience: 0.12, openness: -0.08, stubbornness: 0.10 },
-  双子座: { openness: 0.15, warmth: 0.10, sensitivity: -0.05 },
-  巨蟹座: { sensitivity: 0.15, warmth: 0.08, resilience: -0.05 },
-  狮子座: { warmth: 0.12, optimism: 0.10, stubbornness: 0.08 },
-  处女座: { sensitivity: 0.08, resilience: 0.08, openness: -0.05 },
-  天秤座: { warmth: 0.08, openness: 0.08, stubbornness: -0.08 },
-  天蝎座: { sensitivity: 0.12, stubbornness: 0.12, resilience: 0.05 },
-  射手座: { optimism: 0.15, openness: 0.12, resilience: -0.05 },
-  摩羯座: { resilience: 0.15, warmth: -0.05, optimism: -0.05 },
-  水瓶座: { openness: 0.15, sensitivity: -0.08, stubbornness: 0.05 },
-  双鱼座: { sensitivity: 0.15, openness: 0.08, optimism: -0.05 },
+  白羊座: { warmth: 0.38, sensitivity: -0.30, resilience: 0.16, optimism: 0.32, openness: 0.26, stubbornness: -0.32 },
+  金牛座: { warmth: -0.24, sensitivity: -0.16, resilience: 0.38, optimism: -0.18, openness: -0.36, stubbornness: 0.34 },
+  双子座: { warmth: 0.30, sensitivity: -0.26, resilience: -0.28, optimism: 0.34, openness: 0.42, stubbornness: -0.22 },
+  巨蟹座: { warmth: 0.34, sensitivity: 0.40, resilience: -0.32, optimism: -0.24, openness: -0.30, stubbornness: 0.14 },
+  狮子座: { warmth: 0.36, sensitivity: -0.22, resilience: 0.24, optimism: 0.36, openness: 0.20, stubbornness: 0.36 },
+  处女座: { warmth: -0.28, sensitivity: 0.34, resilience: 0.30, optimism: -0.32, openness: -0.34, stubbornness: 0.26 },
+  天秤座: { warmth: 0.28, sensitivity: 0.22, resilience: -0.26, optimism: 0.22, openness: 0.32, stubbornness: -0.36 },
+  天蝎座: { warmth: -0.34, sensitivity: 0.38, resilience: 0.32, optimism: -0.30, openness: -0.32, stubbornness: 0.40 },
+  射手座: { warmth: 0.32, sensitivity: -0.36, resilience: -0.22, optimism: 0.42, openness: 0.38, stubbornness: -0.34 },
+  摩羯座: { warmth: -0.38, sensitivity: -0.28, resilience: 0.42, optimism: -0.34, openness: -0.34, stubbornness: 0.32 },
+  水瓶座: { warmth: -0.26, sensitivity: -0.34, resilience: 0.18, optimism: 0.14, openness: 0.40, stubbornness: 0.28 },
+  双鱼座: { warmth: 0.26, sensitivity: 0.42, resilience: -0.36, optimism: -0.28, openness: 0.30, stubbornness: -0.26 },
+};
+
+export const POCKET_ZODIAC_COURAGE: Record<PocketZodiac, number> = {
+  白羊座: 88,
+  金牛座: 32,
+  双子座: 72,
+  巨蟹座: 18,
+  狮子座: 86,
+  处女座: 28,
+  天秤座: 34,
+  天蝎座: 78,
+  射手座: 84,
+  摩羯座: 68,
+  水瓶座: 74,
+  双鱼座: 16,
 };
 
 export const POCKET_ZODIAC_MOOD: Record<PocketZodiac, { bias: number; note: string }> = {
@@ -54,7 +69,7 @@ export type PocketEmotionProfile = {
   personality?: Partial<PocketEmotionPersonality>;
   zodiac?: PocketZodiac;
   cycleEnabled?: boolean;
-  cycleStart?: string; // YYYY-MM-DD
+  cycleStart?: string; // MM-DD
   courage?: number; // 0~100
   sleepTime?: string; // HH:MM
   wakeTime?: string; // HH:MM
@@ -363,11 +378,40 @@ export function classifyPocketEmotionEvent(text: string): { kind: PocketEmotionE
   return best ? { ...best, label: POCKET_EMOTION_EVENT_LABELS[best.kind] } : null;
 }
 
+export function daysInPocketCycleMonth(month: number, year?: number): number {
+  if (!Number.isInteger(month) || month < 1 || month > 12) return 31;
+  if (month === 2) {
+    if (year === undefined) return 29;
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+export function normalizePocketCycleStart(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  const match = /^(?:\d{4}-)?(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return undefined;
+  const month = Number(match[1]);
+  const day = Number(match[2]);
+  if (!Number.isInteger(month) || month < 1 || month > 12) return undefined;
+  if (!Number.isInteger(day) || day < 1 || day > daysInPocketCycleMonth(month)) return undefined;
+  return `${match[1]}-${match[2]}`;
+}
+
+export function randomPocketCycleStart(random: () => number = Math.random): string {
+  const dayIndex = Math.floor(clamp(random(), 0, 0.999999999) * 365);
+  const date = new Date(Date.UTC(2025, 0, 1 + dayIndex));
+  const mm = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(date.getUTCDate()).padStart(2, "0");
+  return `${mm}-${dd}`;
+}
+
 export function inferZodiacFromPersonality(personalityText?: string): PocketZodiac | undefined {
   if (!personalityText) return undefined;
   const direct = POCKET_ZODIACS.find(sign => personalityText.includes(sign));
   if (direct) return direct;
-  const bday = /(?:生日|出生|诞辰)[^\d\n]{0,6}(?:\d{4}\s*[-/.年]\s*)?(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*[日号]?/.exec(personalityText);
+  const bday = /(?:生日|出生|诞辰|生于)[^\d\n]{0,6}(?:\d{4}\s*[-/.年]\s*)?(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*[日号]?/.exec(personalityText);
   if (bday) return zodiacFromMonthDay(Number(bday[1]), Number(bday[2]));
   return undefined;
 }
@@ -405,11 +449,13 @@ export function inferTraitsFromPersonalityText(personalityText?: string): {
 
   const nightOwl = /夜猫子|经常熬夜|昼伏夜出|通宵/.test(text);
   const earlyBird = /早睡早起|作息规律|晨跑/.test(text);
-  const proactiveLevel: PocketProactiveLevel | undefined = /黏人|粘人|话痨|爱分享/.test(text)
+  const proactiveLevel: PocketProactiveLevel | undefined = /黏人|粘人|话痨|爱分享|缠人|热情主动|很主动|爱找人聊|离不开/.test(text)
     ? 2
-    : /高冷|寡言|被动|不主动/.test(text)
+    : /高冷|寡言|被动|不主动|社恐|冷淡|冷漠|疏离|慢热|内向|话少/.test(text)
       ? 0
-      : undefined;
+      : /主动适中|随和|平易近人|日常相处/.test(text)
+        ? 1
+        : undefined;
 
   return {
     ...(zodiac ? { zodiac } : {}),
@@ -418,6 +464,57 @@ export function inferTraitsFromPersonalityText(personalityText?: string): {
     ...(nightOwl ? { sleepTime: "02:00", wakeTime: "10:00" } : earlyBird ? { sleepTime: "22:30", wakeTime: "06:30" } : {}),
     ...(proactiveLevel !== undefined ? { proactiveLevel } : {}),
   };
+}
+
+function pickZodiacForTraits(
+  deltas: Partial<PocketEmotionPersonality>,
+  courage: number | undefined,
+  random: () => number,
+): PocketZodiac {
+  const hasCues = Object.keys(deltas).length > 0 || courage !== undefined;
+  if (!hasCues) {
+    return POCKET_ZODIACS[Math.floor(clamp(random(), 0, 0.999999999) * POCKET_ZODIACS.length)];
+  }
+  const scored = POCKET_ZODIACS.map(sign => {
+    const table = POCKET_ZODIAC_TABLE[sign];
+    let score = 0;
+    for (const [axis, delta] of Object.entries(deltas)) {
+      if (typeof delta === "number") score += delta * (table[axis as PocketEmotionAxis] ?? 0);
+    }
+    if (courage !== undefined) {
+      score += ((courage - 50) / 50) * ((POCKET_ZODIAC_COURAGE[sign] - 50) / 50) * 0.12;
+    }
+    return { sign, score };
+  });
+  const topScore = Math.max(...scored.map(item => item.score));
+  const pool = scored.filter(item => topScore - item.score <= 0.03);
+  return pool[Math.floor(clamp(random(), 0, 0.999999999) * pool.length)].sign;
+}
+
+export function createInitialPocketEmotionProfile(
+  personalityText?: string,
+  gender: "female" | "male" = "female",
+  existing?: PocketEmotionProfile,
+  random: () => number = Math.random,
+): PocketEmotionProfile {
+  const inferred = inferTraitsFromPersonalityText(personalityText);
+  const zodiac = existing?.zodiac ?? inferred.zodiac ?? pickZodiacForTraits(inferred.deltas, inferred.courage, random);
+  const proactiveLevel: PocketProactiveLevel = existing?.proactiveLevel
+    ?? inferred.proactiveLevel
+    ?? (Math.floor(clamp(random(), 0, 0.999999999) * 3) as PocketProactiveLevel);
+  const base: PocketEmotionProfile = {
+    ...(existing?.personality ? { personality: existing.personality } : {}),
+    zodiac,
+    ...(existing?.courage !== undefined ? { courage: existing.courage } : {}),
+    ...(existing?.sleepTime ? { sleepTime: existing.sleepTime } : {}),
+    ...(existing?.wakeTime ? { wakeTime: existing.wakeTime } : {}),
+    proactiveLevel,
+  };
+  if (gender !== "male") {
+    base.cycleEnabled = existing?.cycleEnabled ?? true;
+    base.cycleStart = normalizePocketCycleStart(existing?.cycleStart) ?? randomPocketCycleStart(random);
+  }
+  return normalizePocketEmotionProfile(base) ?? { zodiac, proactiveLevel };
 }
 
 export function effectivePocketPersonality(profile?: PocketEmotionProfile, personalityText?: string): {
@@ -440,7 +537,7 @@ export function effectivePocketPersonality(profile?: PocketEmotionProfile, perso
   };
   if (zodiac) {
     for (const [axis, delta] of Object.entries(POCKET_ZODIAC_TABLE[zodiac])) {
-      base[axis as PocketEmotionAxis] = clamp(base[axis as PocketEmotionAxis] + (delta || 0), 0, 1);
+      base[axis as PocketEmotionAxis] = round2(clamp(base[axis as PocketEmotionAxis] + (delta || 0), 0, 1));
     }
   }
   for (const [axis, delta] of Object.entries(inferred.deltas)) {
@@ -455,7 +552,7 @@ export function effectivePocketPersonality(profile?: PocketEmotionProfile, perso
   return {
     personality: base,
     ...(zodiac ? { zodiac } : {}),
-    courage: clamp(profile?.courage ?? inferred.courage ?? 45, 0, 100),
+    courage: clamp(profile?.courage ?? inferred.courage ?? (zodiac ? POCKET_ZODIAC_COURAGE[zodiac] : 45), 0, 100),
     sleepTime: profile?.sleepTime && TIME_RE.test(profile.sleepTime) ? profile.sleepTime : (inferred.sleepTime || DEFAULT_SLEEP),
     wakeTime: profile?.wakeTime && TIME_RE.test(profile.wakeTime) ? profile.wakeTime : (inferred.wakeTime || DEFAULT_WAKE),
     proactiveLevel: profile?.proactiveLevel ?? inferred.proactiveLevel ?? 1,
@@ -478,12 +575,20 @@ export function melatoninTarget(bioHour: number): number {
 }
 
 export function computeCycleInfo(cycleStart: string | undefined, nowIso: string): PocketEmotionCycle {
-  if (!cycleStart || !/^\d{4}-\d{2}-\d{2}/.test(cycleStart)) {
+  const normalized = normalizePocketCycleStart(cycleStart);
+  if (!normalized) {
     return { day: 0, stage: "", estrogen: 52, progesterone: 52 };
   }
-  const startMs = Date.parse(`${cycleStart.slice(0, 10)}T00:00:00Z`);
+  const [startMonth, startDay] = normalized.split("-").map(Number);
   const nowDate = new Date(Number.isFinite(Date.parse(nowIso)) ? nowIso : Date.now());
-  const nowDayMs = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate());
+  const nowYear = nowDate.getUTCFullYear();
+  const nowMonth = nowDate.getUTCMonth() + 1;
+  const nowDay = nowDate.getUTCDate();
+  const nowDayMs = Date.UTC(nowYear, nowMonth - 1, nowDay);
+  const thisYearDay = Math.min(startDay, daysInPocketCycleMonth(startMonth, nowYear));
+  const anchorYear = (nowMonth > startMonth || (nowMonth === startMonth && nowDay >= thisYearDay)) ? nowYear : nowYear - 1;
+  const anchorDay = Math.min(startDay, daysInPocketCycleMonth(startMonth, anchorYear));
+  const startMs = Date.UTC(anchorYear, startMonth - 1, anchorDay);
   if (!Number.isFinite(startMs)) return { day: 0, stage: "", estrogen: 52, progesterone: 52 };
   const diffDays = Math.floor((nowDayMs - startMs) / 86400000);
   const day = ((diffDays % CYCLE_LEN) + CYCLE_LEN) % CYCLE_LEN + 1;
@@ -1014,9 +1119,7 @@ export function normalizePocketEmotionProfile(value: unknown): PocketEmotionProf
     ? value.zodiac as PocketZodiac
     : undefined;
   const cycleEnabled = typeof value.cycleEnabled === "boolean" ? value.cycleEnabled : undefined;
-  const cycleStart = typeof value.cycleStart === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.cycleStart.trim())
-    ? value.cycleStart.trim()
-    : undefined;
+  const cycleStart = normalizePocketCycleStart(value.cycleStart);
   const courage = typeof value.courage === "number" && Number.isFinite(value.courage) && value.courage >= 0 && value.courage <= 100
     ? Math.round(value.courage)
     : undefined;

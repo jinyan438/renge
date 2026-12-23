@@ -1,6 +1,6 @@
 import { normalizePocketPromptOverrides, renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import { normalizePocketInnerHistory, normalizePocketInnerState, type PocketInnerEntry, type PocketInnerState } from "./pocketPhoneInner.ts";
-import { normalizePocketEmotionProfile, type PocketEmotionProfile } from "./pocketEmotionEngine.ts";
+import { createInitialPocketEmotionProfile, effectiveEmotionProfileForGender, normalizePocketEmotionProfile, type PocketEmotionProfile } from "./pocketEmotionEngine.ts";
 import { normalizePocketAttachment, normalizePocketWallet, safePocketImageUrl, type PocketAttachment, type PocketWallet } from "./pocketWechatMedia.ts";
 import { normalizePocketWechatClock, type PocketWechatClock } from "./pocketWechatClock.ts";
 import { normalizePocketNotes, pocketNotesConversation, type PocketNote } from "./pocketNotesState.ts";
@@ -392,16 +392,22 @@ export function getPocketConversationBubbles(conversation: PocketConversation, m
   return getPocketMessageBubbles({ ...message, role });
 }
 
-export function makePocketContact(input: Pick<PocketContact, "name" | "nickname" | "gender" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId">): PocketContact {
+export function makePocketContact(input: Pick<PocketContact, "name" | "nickname" | "gender" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId"> & { emotionProfile?: PocketEmotionProfile }): PocketContact {
   if (!input.name.trim()) throw new Error("给这位朋友起个名字吧。");
   if (!input.personality.trim()) throw new Error("写一点角色设定，让 TA 更了解自己吧。");
   const createdAt = new Date().toISOString();
-  const { nickname, ...details } = input;
+  const { nickname, emotionProfile: rawEmotionProfile, ...details } = input;
   const gender = resolvePocketGender(input.gender, input.personality, input.avatar);
+  const personality = input.personality.trim();
+  const emotionProfile = effectiveEmotionProfileForGender(
+    createInitialPocketEmotionProfile(personality, gender, normalizePocketEmotionProfile(rawEmotionProfile)),
+    gender,
+  );
   return {
     ...details, id: pocketId(), name: input.name.trim().slice(0, 30), gender, avatar: safePocketAvatar(input.avatar, gender),
     ...(nickname?.trim() ? { nickname: nickname.trim().slice(0, 30) } : {}),
-    personality: input.personality.trim(), greeting: input.greeting.trim(), createdAt,
+    personality, greeting: input.greeting.trim(), createdAt,
+    ...(emotionProfile ? { emotionProfile } : {}),
     messages: input.greeting.trim() ? [{ id: pocketId(), role: "assistant", content: input.greeting.trim(), createdAt }] : [],
   };
 }

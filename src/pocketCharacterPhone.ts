@@ -1,4 +1,5 @@
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
+import { createInitialPocketEmotionProfile } from "./pocketEmotionEngine.ts";
 import { emptyPocketState, makePocketContact, pickPocketAvatarForGender, pocketDisplayName, pocketGenderLabel, pocketId, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, resolvePocketGender, type PocketContact, type PocketGroupMember, type PocketMessage, type PocketState } from "./pocketPhoneState.ts";
 import { makePocketGroup, pocketGroupMember } from "./pocketPhoneGroup.ts";
 import { pocketAttachmentContent, type PocketWalletEntry } from "./pocketWechatMedia.ts";
@@ -187,7 +188,8 @@ export function applyCharacterPhoneGeneration(view: PocketState, raw: string, us
         if (typeof member.personality !== "string" || !member.personality.trim()) throw new Error("新群成员需要完整人设，请重试。");
         const gender = resolvePocketGender(member.gender, member.personality);
         const avatarIndex = typeof member.avatarIndex === "number" && Number.isInteger(member.avatarIndex) && member.avatarIndex >= 1 ? member.avatarIndex - 1 : 0;
-        profile = { id: pocketId(), name: memberName, gender, ...(nickname ? { nickname } : {}), personality: member.personality.trim(), avatar: pickPocketAvatarForGender(gender, avatarIndex) };
+        const personality = member.personality.trim();
+        profile = { id: pocketId(), name: memberName, gender, ...(nickname ? { nickname } : {}), personality, avatar: pickPocketAvatarForGender(gender, avatarIndex), emotionProfile: createInitialPocketEmotionProfile(personality, gender) };
       }
       if (memberIds.has(profile.id)) throw new Error("生成了重复群成员，请重试。");
       memberIds.add(profile.id);

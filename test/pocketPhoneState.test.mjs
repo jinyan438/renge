@@ -38,6 +38,15 @@ test("creating a character requires a name and a role, and preserves the explici
   assert.equal(contact.messages.length, 1);
   assert.equal(contact.messages[0].role, "assistant");
   assert.equal(contact.messages[0].content, draft.greeting);
+  assert.ok(contact.emotionProfile?.zodiac);
+  assert.ok([0, 1, 2].includes(contact.emotionProfile?.proactiveLevel));
+  assert.equal(contact.emotionProfile?.cycleEnabled, true);
+  assert.match(contact.emotionProfile?.cycleStart || "", /^\d{2}-\d{2}$/);
+  const male = makePocketContact({ name: "阿林", gender: "male", avatar: "/touxiang/17.png", personality: "冷静话少", greeting: "", sourceLabel: "自定义角色" });
+  assert.ok(male.emotionProfile?.zodiac);
+  assert.ok([0, 1, 2].includes(male.emotionProfile?.proactiveLevel));
+  assert.equal(male.emotionProfile?.cycleEnabled, undefined);
+  assert.equal(male.emotionProfile?.cycleStart, undefined);
   assert.deepEqual(makePocketContact({ ...draft, greeting: "" }).messages, []);
 });
 

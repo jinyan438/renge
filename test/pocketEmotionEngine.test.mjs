@@ -7,14 +7,18 @@ import {
   computeDecayedHormoneHint,
   computePocketEmotionSnapshot,
   createDefaultEmotionState,
+  createInitialPocketEmotionProfile,
   decayEmotionState,
   effectivePocketPersonality,
   finalizePocketEmotionTurn,
   formatPocketEmotionPromptContext,
   isRoutineNight,
+  normalizePocketCycleStart,
   normalizePocketEmotionProfile,
   normalizePocketEmotionState,
   POCKET_HORMONE_REST,
+  POCKET_ZODIAC_COURAGE,
+  POCKET_ZODIACS,
   zodiacFromMonthDay,
 } from "../src/pocketEmotionEngine.ts";
 import { emptyPocketState, makePocketContact, normalizePocketState } from "../src/pocketPhoneState.ts";
@@ -178,4 +182,69 @@ test("finalizePocketEmotionTurn, normalization, and cross-app Notes/Moments sync
   const nextDaySaved = { ...saved, wechatClock: { initialTime: "2026-10-09T15:00:00Z", initialRealTime: Date.now() } };
   const nextDayCircle = pocketMomentActors(nextDaySaved, "", { nickname: "小月", bio: "", avatarImage: "" });
   assert.notEqual(nextDayCircle.friends[0].currentMood, "外显「别扭」/内心「委屈」");
+});
+
+test("every zodiac distributes the 7 base traits sharply and sets distinct courage when persona does not override it", () => {
+  const courages = new Set();
+  for (const sign of POCKET_ZODIACS) {
+    const resolved = effectivePocketPersonality({ zodiac: sign }, "普通朋友");
+    const values = [
+      ...Object.values(resolved.personality).map(v => Math.round(v * 100)),
+      resolved.courage,
+    ];
+    const spread = Math.max(...values) - Math.min(...values);
+    assert.ok(spread >= 50, `${sign} expected spread >= 50, got ${spread} (${values.join(", ")})`);
+    assert.equal(resolved.courage, POCKET_ZODIAC_COURAGE[sign]);
+    courages.add(resolved.courage);
+  }
+  assert.equal(courages.size, POCKET_ZODIACS.length);
+  assert.equal(effectivePocketPersonality({ zodiac: "白羊座" }, "胆小怕打雷").courage, 24);
+});
+
+test("initial emotion profile auto-matches or randomizes zodiac and proactive level and defaults female cycle to random MM-DD", () => {
+  // Explicit birthday & proactive keywords take precedence
+  const explicit = createInitialPocketEmotionProfile("生日：11月8日，很黏人", "female", undefined, () => 0.25);
+  assert.equal(explicit.zodiac, "天蝎座");
+  assert.equal(explicit.proactiveLevel, 2);
+  assert.equal(explicit.cycleEnabled, true);
+  assert.match(explicit.cycleStart || "", /^\d{2}-\d{2}$/);
+
+  // Trait-based zodiac matching
+  const coldStubborn = createInitialPocketEmotionProfile("高冷寡言，理性克制，沉稳抗压", "male", undefined, () => 0);
+  assert.ok(["摩羯座", "天蝎座", "处女座", "金牛座"].includes(coldStubborn.zodiac));
+  assert.equal(coldStubborn.proactiveLevel, 0);
+  assert.equal(coldStubborn.cycleEnabled, undefined);
+  assert.equal(coldStubborn.cycleStart, undefined);
+
+  // Neutral persona falls back to random zodiac across all 12 signs & proactive levels 0..2
+  const pickedZodiacs = new Set();
+  const pickedLevels = new Set();
+  for (let i = 0; i < 12; i++) {
+    const r = (i + 0.1) / 12;
+    const p = createInitialPocketEmotionProfile("普通邻居", "female", undefined, () => r);
+    pickedZodiacs.add(p.zodiac);
+    pickedLevels.add(p.proactiveLevel);
+    assert.equal(p.cycleEnabled, true);
+    assert.match(p.cycleStart || "", /^\d{2}-\d{2}$/);
+  }
+  assert.equal(pickedZodiacs.size, 12);
+  assert.deepEqual([...pickedLevels].sort(), [0, 1, 2]);
+});
+
+test("cycle start normalizes MM-DD and legacy YYYY-MM-DD and rolls cleanly across year boundaries and Feb 29", () => {
+  assert.equal(normalizePocketCycleStart("05-04"), "05-04");
+  assert.equal(normalizePocketCycleStart("2025-05-04"), "05-04");
+  assert.equal(normalizePocketCycleStart("02-29"), "02-29");
+  assert.equal(normalizePocketCycleStart("02-30"), undefined);
+  assert.equal(normalizePocketCycleStart("04-31"), undefined);
+  assert.equal(normalizePocketCycleStart("13-01"), undefined);
+  assert.equal(normalizePocketCycleStart("bad"), undefined);
+
+  assert.equal(computeCycleInfo("12-30", "2026-12-30T10:00:00Z").day, 1);
+  assert.equal(computeCycleInfo("12-30", "2026-12-31T10:00:00Z").day, 2);
+  assert.equal(computeCycleInfo("12-30", "2027-01-01T10:00:00Z").day, 3);
+  assert.equal(computeCycleInfo("2025-12-30", "2027-01-01T10:00:00Z").day, 3);
+  // Non-leap year clamps Feb 29 to Feb 28 cleanly
+  assert.equal(computeCycleInfo("02-29", "2025-02-28T10:00:00Z").day, 1);
+  assert.equal(computeCycleInfo("02-29", "2025-03-01T10:00:00Z").day, 2);
 });

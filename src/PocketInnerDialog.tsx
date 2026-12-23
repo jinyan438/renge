@@ -4,13 +4,17 @@ import { POCKET_HORMONES, type PocketInnerEntry } from "./pocketPhoneInner";
 import { pocketDisplayName, resolvePocketGender, safePocketAvatar, type PocketGroupMember } from "./pocketPhoneState";
 import {
   computePocketEmotionSnapshot,
+  createInitialPocketEmotionProfile,
+  daysInPocketCycleMonth,
   effectiveEmotionProfileForGender,
   effectivePocketPersonality,
   inferTraitsFromPersonalityText,
+  normalizePocketCycleStart,
   POCKET_EMOTION_AXES,
   POCKET_EMOTION_EVENT_LABELS,
   POCKET_HORMONE_REST,
   POCKET_ZODIACS,
+  randomPocketCycleStart,
   type PocketEmotionCurvePoint,
   type PocketEmotionProfile,
   type PocketProactiveLevel,
@@ -88,7 +92,12 @@ export function PocketPhoneInner({
     state?.emotion?.lastAt || state?.updatedAt,
   );
   const effective = effectivePocketPersonality(emotionProfile, person.personality);
-  const cycleEnabled = gender !== "male" && (emotionProfile?.cycleEnabled ?? !!emotionProfile?.cycleStart);
+  const normalizedCycleStart = normalizePocketCycleStart(emotionProfile?.cycleStart);
+  const cycleEnabled = gender !== "male" && (emotionProfile?.cycleEnabled ?? !!normalizedCycleStart);
+  const cycleParts = normalizedCycleStart ? normalizedCycleStart.split("-") : ["", ""];
+  const cycleMonth = cycleParts[0];
+  const cycleDay = cycleParts[1];
+  const maxCycleDay = daysInPocketCycleMonth(Number(cycleMonth) || 1);
   const inferred = inferTraitsFromPersonalityText(person.personality);
 
   const patchProfile = (patch: Partial<PocketEmotionProfile>) => {
@@ -232,21 +241,67 @@ export function PocketPhoneInner({
             {gender !== "male" && <>
             <div className="pocket-emotion-row">
               <label htmlFor="pocket-cycle-enabled">生理周期</label>
-              <input id="pocket-cycle-enabled" type="checkbox" role="switch" checked={cycleEnabled} onChange={event => patchProfile({ cycleEnabled: event.target.checked })} />
+              <input
+                id="pocket-cycle-enabled"
+                type="checkbox"
+                role="switch"
+                checked={cycleEnabled}
+                onChange={event => {
+                  const checked = event.target.checked;
+                  patchProfile(checked && !normalizedCycleStart
+                    ? { cycleEnabled: true, cycleStart: randomPocketCycleStart() }
+                    : { cycleEnabled: checked });
+                }}
+              />
             </div>
             {cycleEnabled && <div className="pocket-emotion-row">
-              <label htmlFor="pocket-emotion-cycle">周期起始{snapshot.cycle.day > 0 ? ` · 第${snapshot.cycle.day}天` : ""}</label>
-              <input
-                id="pocket-emotion-cycle"
-                type="date"
-                value={emotionProfile?.cycleStart || ""}
-                onChange={event => patchProfile({ cycleStart: event.target.value || undefined })}
-              />
+              <label htmlFor="pocket-emotion-cycle-month">周期起始{snapshot.cycle.day > 0 ? ` · 第${snapshot.cycle.day}天` : ""}</label>
+              <div className="pocket-cycle-inputs">
+                <select
+                  id="pocket-emotion-cycle-month"
+                  aria-label="周期起始月份"
+                  value={cycleMonth}
+                  onChange={event => {
+                    const nextMonth = event.target.value;
+                    if (!nextMonth) {
+                      patchProfile({ cycleStart: undefined });
+                      return;
+                    }
+                    const nextMax = daysInPocketCycleMonth(Number(nextMonth));
+                    const nextDay = String(Math.min(Number(cycleDay) || 1, nextMax)).padStart(2, "0");
+                    patchProfile({ cycleStart: `${nextMonth}-${nextDay}` });
+                  }}
+                >
+                  {Array.from({ length: 12 }, (_, idx) => {
+                    const value = String(idx + 1).padStart(2, "0");
+                    return <option key={value} value={value}>{idx + 1}月</option>;
+                  })}
+                </select>
+                <select
+                  id="pocket-emotion-cycle-day"
+                  aria-label="周期起始日期"
+                  value={cycleDay}
+                  onChange={event => {
+                    const nextDay = event.target.value;
+                    if (!nextDay) {
+                      patchProfile({ cycleStart: undefined });
+                      return;
+                    }
+                    const nextMonth = cycleMonth || "01";
+                    patchProfile({ cycleStart: `${nextMonth}-${nextDay}` });
+                  }}
+                >
+                  {Array.from({ length: maxCycleDay }, (_, idx) => {
+                    const value = String(idx + 1).padStart(2, "0");
+                    return <option key={value} value={value}>{idx + 1}日</option>;
+                  })}
+                </select>
+              </div>
             </div>}
             </>}
 
             {person.emotionProfile && (
-              <button type="button" className="pocket-emotion-reset" onClick={() => onUpdateProfile(undefined)}>
+              <button type="button" className="pocket-emotion-reset" onClick={() => onUpdateProfile(createInitialPocketEmotionProfile(person.personality, gender))}>
                 <RotateCcw size={12} />恢复自动推断底色
               </button>
             )}

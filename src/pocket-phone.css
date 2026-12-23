@@ -504,7 +504,9 @@
 .pocket-emotion-profile { display: flex; flex-direction: column; gap: 11px; }
 .pocket-zodiac-note { padding: 5px 9px; border-radius: 9px; background: #f7eff2; color: #835f6d; font-size: 10.5px; }
 .pocket-emotion-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: #6e555d; min-width: 0; }
-.pocket-emotion-row select, .pocket-emotion-row > input { flex: 1; max-width: 60%; min-width: 0; padding: 5px 8px; border: 1px solid #e6d7db; border-radius: 9px; background: #fff; font-size: 11px; color: #4e3940; }
+.pocket-emotion-row > select, .pocket-emotion-row > input { flex: 1; max-width: 60%; min-width: 0; padding: 5px 8px; border: 1px solid #e6d7db; border-radius: 9px; background: #fff; font-size: 11px; color: #4e3940; }
+.pocket-cycle-inputs { display: flex; align-items: center; gap: 5px; max-width: 60%; min-width: 0; }
+.pocket-cycle-inputs select { flex: 1; min-width: 0; padding: 5px 6px; border: 1px solid #e6d7db; border-radius: 9px; background: #fff; font-size: 11px; color: #4e3940; }
 .pocket-routine-inputs { display: flex; align-items: center; gap: 4px; max-width: 66%; min-width: 0; }
 .pocket-routine-inputs input { flex: 1; min-width: 0; padding: 4px 5px; border: 1px solid #e6d7db; border-radius: 8px; background: #fff; font-size: 10.5px; color: #4e3940; }
 .pocket-proactive-pills { display: flex; gap: 4px; }

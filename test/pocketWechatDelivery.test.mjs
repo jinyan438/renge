@@ -81,7 +81,7 @@ test("automatic delivery rechecks pending input and scene, charges once, and can
     clearPocketSessionStorage(sessionId);
     setPocketPersistentStoreReady(false);
   });
-  const contact = { ...friend("小荷"), wechatCreatedAt: local(6) };
+  const contact = { ...friend("小荷"), wechatCreatedAt: local(6), emotionProfile: { proactiveLevel: 1 } };
   const prepare = storyKey => writePocketSessionState(sessionId, {
     ...emptyPocketState(), contacts: [contact],
     wechatClock: { initialTime: local(6), initialRealTime: Date.now(), storyKey, storyTime: local(13), storyRealTime: Date.now() },
@@ -209,12 +209,15 @@ test("group transfers update the sender once, with no wallet mutations from bubb
   assert.ok(returned.contacts[1].innerState.emotion.relation.security < POCKET_RELATION_REST.security);
 });
 
-test("cycle switch preserves the chosen date, keeps legacy dates active, and disables all cycle effects", () => {
-  const date = { cycleStart: "2025-02-03" };
+test("cycle switch preserves the chosen month-day, normalizes legacy dates, keeps legacy dates active, and disables all cycle effects", () => {
+  const date = { cycleStart: "02-03" };
+  const legacy = { cycleStart: "2025-02-03" };
   const snap = profile => computePocketEmotionSnapshot(POCKET_HORMONE_REST, undefined, normalizePocketEmotionProfile(profile), local(12));
   const off = { ...date, cycleEnabled: false };
+  assert.deepEqual(normalizePocketEmotionProfile(legacy), date);
   assert.deepEqual(normalizePocketEmotionProfile(off), off);
   assert.ok(snap(date).cycle.stage);
+  assert.deepEqual(snap(legacy), snap(date));
   assert.deepEqual(snap(off), snap({}));
   assert.deepEqual(snap({ ...date, cycleEnabled: true }), snap(date));
 });
