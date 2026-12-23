@@ -16,6 +16,10 @@ try {
   });
   const seed = {
     version: 1, providers: [provider("alpha"), provider("beta")], activeProviderId: "alpha",
+    contextCompressionSettings: {
+      enabled: true,
+      modelLimits: ["first", "second", "third"].map(id => ({ id, modelId: id, maxContextTokens: 128000 })),
+    },
     activeChatPresetId: "preset", chatPresets: [{
       id: "preset", name: "多语言预设".repeat(12),
       prompts: ["开场", "写作指导"].map((name, i) => ({
@@ -29,7 +33,7 @@ try {
   assert.equal(response.ok, true);
   browser = await chromium.launch({ headless: true });
   const errors = [];
-  for (const width of [1440, 768, 390, 320]) {
+  for (const width of [2560, 1440, 768, 390, 320]) {
     const mobile = width < 630;
     const page = await browser.newPage({ viewport: { width, height: 844 }, hasTouch: mobile, isMobile: mobile });
     page.setDefaultTimeout(8000);
@@ -45,13 +49,48 @@ try {
     };
     const tabs = await nav.locator(".settings-tab").allTextContents();
     assert.equal(tabs.length, 13);
+    const shell = page.locator(".settings-window-shell");
+    const checkWidth = async name => {
+      const widths = await shell.evaluate(windowEl => {
+        const body = windowEl.querySelector(".settings-window-body");
+        const pane = body.querySelector(".settings-content");
+        const panel = pane.querySelector(":scope > :is(.provider-editor-page,.section-block,.settings-grid,.preset-editor,.data-backup-page)");
+        return [windowEl.clientWidth, body.offsetWidth, pane.clientWidth, panel.offsetWidth];
+      });
+      assert.equal(widths[0], widths[1], `${name} window body`);
+      assert.equal(widths[2], widths[3], `${name} settings panel`);
+    };
+    if (width === 2560) {
+      await openTab("LLM");
+      await checkWidth("floating");
+      await button("最大化设置窗口").click();
+      assert.ok(await shell.evaluate(el => el.clientWidth > 2500));
+    }
     for (const name of tabs) {
       await openTab(name.trim());
+      await checkWidth(`${width}px ${name}`);
       const overflow = await pane.evaluate(node => {
         const elements = [node, ...node.querySelectorAll(".topbar, .topbar-actions, .settings-heading-copy, .section-block, .settings-grid, .provider-section-list, .preset-prompt-list, .preset-prompt-editor")];
         return elements.filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1).map(el => el.className);
       });
       assert.deepEqual(overflow, [], `${width}px ${name}`);
+    }
+    if (width === 2560) {
+      await openTab("LLM");
+      const rows = pane.locator(".context-compression-limit-row");
+      const sameLine = () => rows.evaluateAll(els => els[0].offsetTop === els[1].offsetTop);
+      assert.ok(await sameLine());
+      await button("还原设置窗口").click();
+      const edge = await shell.locator('[data-resize-direction="e"]').boundingBox();
+      await page.mouse.move(edge.x + 4, edge.y + 100);
+      await page.mouse.down();
+      for (const delta of [-1300, -400]) {
+        await page.mouse.move(edge.x + 4 + delta, edge.y + 100, { steps: 6 });
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+        await checkWidth(`resize ${delta}`);
+        assert.equal(await sameLine(), delta === -400);
+      }
+      await page.mouse.up();
     }
     await openTab("供应商渠道");
     await button("切换供应商").click();
@@ -88,7 +127,7 @@ try {
     await page.close();
   }
   assert.deepEqual(errors, []);
-  console.log("Settings passed: 13 tabs at 4 widths, navigation, picker, cancellation, module search, focus mode, variables and theme.");
+  console.log("Settings passed: 13 tabs at 5 widths, maximize and resize, navigation, picker, cancellation, module search, focus mode, variables and theme.");
 } finally {
   await browser?.close();
   server?.server.closeAllConnections();

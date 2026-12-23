@@ -52,7 +52,7 @@
   position: relative;
   z-index: 2;
   display: grid;
-  width: min(1540px, calc(100vw - 64px));
+  width: calc(100vw - 64px);
   height: calc(100dvh - 64px);
   min-height: 0;
   overflow: hidden;
@@ -203,8 +203,6 @@ button.settings-window-light.close:hover {
   display: grid;
   position: relative;
   width: 100%;
-  max-width: 1720px;
-  margin-inline: auto;
   grid-template-columns: clamp(172px, 19cqi, 222px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   min-width: 0;
@@ -517,9 +515,8 @@ button.settings-window-light.close:hover {
   flex: 1;
   min-height: 0;
   width: 100%;
-  max-width: 960px;
+  max-width: none;
   overflow: auto;
-  margin-inline: auto;
   padding: 22px var(--pad) 32px;
   border: 0;
   border-radius: 0;
@@ -701,8 +698,8 @@ button.settings-window-light.close:hover {
 .settings-device-form > :is(p,pre) { grid-column: 1 / -1; }
 .settings-device-form .root-access-details { background: var(--wash); color: var(--text); }
 
-/* Single-column settings */
-.settings-content > .llm-settings { max-width: 860px; padding-top: 0; }
+/* Form pages */
+.settings-content > .llm-settings { padding-top: 0; }
 .settings-content .llm-setting-card {
   grid-template-columns: minmax(0,1fr) auto;
   padding: 18px 0;
@@ -717,6 +714,16 @@ button.settings-window-light.close:hover {
 .settings-content .llm-context-source-row { padding: 8px 0; align-items: center; border-color: var(--line); }
 .settings-content .llm-context-source-copy strong { font-size: 14px; font-weight: 500; color: var(--text); }
 .settings-content .context-compression-limits { padding: 0; border: 0; background: transparent; }
+.settings-content .context-compression-delete {
+  display: grid;
+  place-items: center;
+  height: 39px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+}
+.settings-content .context-compression-delete:hover { background: var(--wash); color: var(--red); }
 .settings-content :is(.context-compression-limits-heading strong,.context-compression-limit-row label) { color: var(--text); }
 .settings-content .context-compression-empty { color: var(--muted); border-color: var(--edge); }
 .settings-content .llm-setting-copy p { color: var(--muted); }
@@ -784,6 +791,31 @@ button.settings-window-light.close:hover {
 .settings-content .data-danger-zone { border: 0; margin-top: 14px; }
 .settings-content .data-backup-summary { font-size: 14px; color: var(--text); }
 .settings-content .data-backup-progress-panel { flex: 1; padding: 10px 12px; background: #fffaf0; display: grid; gap: 8px; }
+
+/* Respond to the space inside the resizable window, including split-screen mode. */
+@container settings-pane (min-width: 1100px) {
+  .settings-content > .llm-settings {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--pad);
+    align-content: start;
+  }
+  .settings-content .llm-setting-card.rp-memory-card { border-top: 0; }
+  .settings-content :is(.llm-context-settings-card,.context-compression-card,.full-text-rewrite-card) { grid-column: 1 / -1; }
+  .settings-content .llm-context-source-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: var(--pad);
+  }
+  .settings-content .llm-context-source-row:nth-child(-n+3) { border-top: 0; }
+  .settings-content .context-compression-limit-list {
+    grid-template-columns: repeat(auto-fit, minmax(700px, 1fr));
+    column-gap: var(--pad);
+  }
+  .settings-content .context-compression-limit-row {
+    grid-template-columns: minmax(0, 1fr) 170px 36px;
+    align-self: start;
+  }
+}
 
 @container settings-window (max-width: 859px) {
   .settings-window-body { grid-template-columns: minmax(0,1fr); }
