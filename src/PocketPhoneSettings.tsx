@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ArrowLeft, Check, ChevronDown, Link, Palette, RotateCcw, SlidersHorizontal, Smartphone } from "lucide-react";
-import { POCKET_THEMES, type PocketSettings } from "./pocketPhoneState";
+import { normalizePocketAge, normalizePocketBirthday, POCKET_THEMES, POCKET_ZODIACS, zodiacFromBirthday, type PocketGender, type PocketSettings, type PocketUserProfileSettings, type PocketZodiac } from "./pocketPhoneState";
 import { pocketIdleTiming } from "./pocketEmotionEngine";
 import { POCKET_PROMPTS, type PocketPromptId, type PocketPromptOverrides } from "./pocketPhonePrompts";
 import type { PocketProvider } from "./pocketPhoneChat";
@@ -12,14 +12,23 @@ function SettingsCard({ title, icon, children, open = false }: { title: string; 
   </details>;
 }
 
-export function PocketPhoneSettings({ settings, promptOverrides, nickname, owner, providers, provider, modelId, canChat, onChange, onPromptChange, onExit }: {
-  settings: PocketSettings; nickname: string; owner: boolean; providers: PocketProvider[];
+export function PocketPhoneSettings({ settings, promptOverrides, nickname, userUid, owner, providers, provider, modelId, canChat, onChange, onPromptChange, onExit }: {
+  settings: PocketSettings; nickname: string; userUid: string; owner: boolean; providers: PocketProvider[];
   provider?: PocketProvider; modelId: string; canChat: boolean;
   promptOverrides: PocketPromptOverrides; onPromptChange: (prompts: PocketPromptOverrides) => string;
   onChange: (patch: Partial<PocketSettings>) => void; onExit: () => void;
 }) {
   const [drafts, setDrafts] = useState<PocketPromptOverrides>({});
   const [feedback, setFeedback] = useState<Partial<Record<PocketPromptId, string>>>({});
+  const savedUserProfile = settings.userProfile || {};
+  const [birthdayDraft, setBirthdayDraft] = useState(savedUserProfile.birthday || "");
+  useEffect(() => {
+    setBirthdayDraft(savedUserProfile.birthday || "");
+  }, [savedUserProfile.birthday]);
+  const patchUserProfile = (patch: Partial<PocketUserProfileSettings>) => {
+    const next: PocketUserProfileSettings = { ...savedUserProfile, uid: userUid, ...patch };
+    onChange({ userProfile: next });
+  };
   const overrides = promptOverrides;
   const { intervalMin, gaps } = pocketIdleTiming(settings.proactiveIntervalMin);
   function save(id: PocketPromptId, defaultText: string) {
@@ -47,6 +56,98 @@ export function PocketPhoneSettings({ settings, promptOverrides, nickname, owner
     <SettingsCard title="手机" icon={<Smartphone size={20} />} open>
       <label className="pocket-settings-label" htmlFor="pocket-nickname">{owner ? "手机主人" : "我的昵称"}</label>
       {owner ? <p className="pocket-settings-owner">{nickname}</p> : <input id="pocket-nickname" className="pocket-input" maxLength={24} placeholder={nickname} value={settings.nickname} onChange={event => onChange({ nickname: event.target.value })} />}
+      {!owner && (
+        <div className="pocket-settings-profile-grid">
+          <div className="pocket-settings-uid-row">
+            <span>UID</span>
+            <code>{userUid}</code>
+          </div>
+          <div className="pocket-settings-profile-row">
+            <label htmlFor="pocket-user-gender">性别</label>
+            <select
+              id="pocket-user-gender"
+              aria-label="我的性别"
+              value={savedUserProfile.gender || ""}
+              onChange={event => patchUserProfile({ gender: (event.target.value || undefined) as PocketGender | undefined })}
+            >
+              <option value="">未设</option>
+              <option value="female">女</option>
+              <option value="male">男</option>
+            </select>
+          </div>
+          <div className="pocket-settings-profile-row">
+            <label htmlFor="pocket-user-age">年龄</label>
+            <input
+              id="pocket-user-age"
+              aria-label="我的年龄"
+              inputMode="numeric"
+              placeholder="1~150"
+              value={savedUserProfile.age !== undefined ? String(savedUserProfile.age) : ""}
+              onChange={event => {
+                const raw = event.target.value.trim();
+                patchUserProfile({ age: raw ? normalizePocketAge(raw) : undefined });
+              }}
+            />
+          </div>
+          <div className="pocket-settings-profile-row">
+            <label htmlFor="pocket-user-birthday">生日</label>
+            <input
+              id="pocket-user-birthday"
+              aria-label="我的生日"
+              placeholder="例如 05-14"
+              value={birthdayDraft}
+              onChange={event => {
+                const raw = event.target.value;
+                setBirthdayDraft(raw);
+                if (!raw.trim()) {
+                  patchUserProfile({ birthday: undefined });
+                  return;
+                }
+                const normalized = normalizePocketBirthday(raw);
+                if (normalized) {
+                  patchUserProfile({ birthday: normalized, zodiac: zodiacFromBirthday(normalized) ?? savedUserProfile.zodiac });
+                }
+              }}
+              onBlur={() => {
+                if (!birthdayDraft.trim()) {
+                  patchUserProfile({ birthday: undefined });
+                  return;
+                }
+                const normalized = normalizePocketBirthday(birthdayDraft);
+                if (normalized) {
+                  setBirthdayDraft(normalized);
+                  patchUserProfile({ birthday: normalized, zodiac: zodiacFromBirthday(normalized) ?? savedUserProfile.zodiac });
+                } else {
+                  setBirthdayDraft(savedUserProfile.birthday || "");
+                }
+              }}
+            />
+          </div>
+          <div className="pocket-settings-profile-row">
+            <label htmlFor="pocket-user-zodiac">星座</label>
+            <select
+              id="pocket-user-zodiac"
+              aria-label="我的星座"
+              value={savedUserProfile.zodiac || ""}
+              onChange={event => patchUserProfile({ zodiac: (event.target.value || undefined) as PocketZodiac | undefined })}
+            >
+              <option value="">未设</option>
+              {POCKET_ZODIACS.map(sign => <option key={sign} value={sign}>{sign}</option>)}
+            </select>
+          </div>
+          <label className="pocket-settings-label pocket-settings-sig-label" htmlFor="pocket-user-signature">个性简介</label>
+          <textarea
+            id="pocket-user-signature"
+            className="pocket-input"
+            aria-label="我的个性简介"
+            maxLength={200}
+            rows={2}
+            placeholder="公开给小手机里其他角色看的个性简介"
+            value={savedUserProfile.signature || ""}
+            onChange={event => patchUserProfile({ signature: event.target.value || undefined })}
+          />
+        </div>
+      )}
       <button className="pocket-setting-toggle" type="button" role="switch" aria-label="大一点的聊天文字" aria-checked={settings.largeText} onClick={() => onChange({ largeText: !settings.largeText })}><span><strong>大一点的聊天文字</strong></span><i className={settings.largeText ? "is-on" : ""} /></button>
       {!owner && <>
         <button className="pocket-setting-toggle" type="button" role="switch" aria-label="定时主动来信" aria-checked={!!settings.proactiveAuto} onClick={() => onChange({ proactiveAuto: !settings.proactiveAuto })}>

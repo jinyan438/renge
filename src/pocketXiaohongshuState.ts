@@ -1,7 +1,7 @@
-import { normalizePocketGender, pocketAvatarsForGender, pocketGenderLabel, POCKET_AVATARS, resolvePocketGender, safePocketAvatar, type PocketContextDeletion, type PocketGender } from "./pocketPhoneState.ts";
+import { normalizePocketBirthday, normalizePocketGender, normalizePocketZodiac, pocketAvatarsForGender, pocketGenderLabel, POCKET_AVATARS, resolvePocketGender, safePocketAvatar, type PocketContextDeletion, type PocketGender, type PocketZodiac } from "./pocketPhoneState.ts";
 
 export const RED_PROFILE_TONES = ["ocean", "forest", "sunset", "violet"] as const;
-export type RedActorProfile = { handle: string; bio: string; gender: string; age: number; location: string; following: number; followers: number; receivedLikes: number; background: typeof RED_PROFILE_TONES[number] };
+export type RedActorProfile = { handle: string; bio: string; gender: string; age: number; birthday?: string; zodiac?: PocketZodiac; location: string; following: number; followers: number; receivedLikes: number; background: typeof RED_PROFILE_TONES[number] };
 export type RedActor = { id: string; name: string; nickname?: string; gender?: PocketGender; avatar: string; personality: string; sourceCharacterCardId?: string; origin?: "community"; profile?: RedActorProfile };
 export type RedNote = {
   id: string; title: string; content: string; tags: string[]; images: string[];
@@ -55,7 +55,9 @@ export function redActorProfile(value: unknown, id: string, fallbackGender?: Poc
   const handle = redText(raw.handle, 24);
   const parsedGender = normalizePocketGender(raw.gender);
   const gender = parsedGender ? pocketGenderLabel(parsedGender) : fallbackGender ? pocketGenderLabel(fallbackGender) : redText(raw.gender, 10);
-  return { handle: /^[a-z\d_]{3,24}$/i.test(handle) ? handle : `red_${id.replace(/[^a-z\d]/gi, "").slice(-8)}`, bio: redText(raw.bio, 200), gender, age: Math.min(120, redCount(raw.age)), location: redText(raw.location, 30), following: redCount(raw.following), followers: redCount(raw.followers), receivedLikes: redCount(raw.receivedLikes), background: RED_PROFILE_TONES.includes(raw.background as RedActorProfile["background"]) ? raw.background as RedActorProfile["background"] : "ocean" };
+  const birthday = normalizePocketBirthday(raw.birthday);
+  const zodiac = normalizePocketZodiac(raw.zodiac, birthday);
+  return { handle: /^[a-z\d_]{3,24}$/i.test(handle) ? handle : `red_${id.replace(/[^a-z\d]/gi, "").slice(-8)}`, bio: redText(raw.bio, 200), gender, age: Math.min(120, redCount(raw.age)), ...(birthday ? { birthday } : {}), ...(zodiac ? { zodiac } : {}), location: redText(raw.location, 30), following: redCount(raw.following), followers: redCount(raw.followers), receivedLikes: redCount(raw.receivedLikes), background: RED_PROFILE_TONES.includes(raw.background as RedActorProfile["background"]) ? raw.background as RedActorProfile["background"] : "ocean" };
 }
 export function isRedCommunityActor(actor: Pick<RedActor, "id" | "origin">) { return actor.origin === "community" || actor.id.startsWith("community:") || /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(actor.id); }
 

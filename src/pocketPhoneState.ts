@@ -1,6 +1,7 @@
 import { normalizePocketPromptOverrides, renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import { normalizePocketInnerHistory, normalizePocketInnerState, type PocketInnerEntry, type PocketInnerState } from "./pocketPhoneInner.ts";
-import { createInitialPocketEmotionProfile, effectiveEmotionProfileForGender, normalizePocketEmotionProfile, type PocketEmotionProfile } from "./pocketEmotionEngine.ts";
+import { createInitialPocketEmotionProfile, effectiveEmotionProfileForGender, normalizePocketEmotionProfile, POCKET_ZODIACS, zodiacFromMonthDay, type PocketEmotionProfile, type PocketZodiac } from "./pocketEmotionEngine.ts";
+export { POCKET_ZODIACS, type PocketZodiac };
 import { normalizePocketAttachment, normalizePocketWallet, safePocketImageUrl, type PocketAttachment, type PocketWallet } from "./pocketWechatMedia.ts";
 import { normalizePocketWechatClock, type PocketWechatClock } from "./pocketWechatClock.ts";
 import { normalizePocketNotes, pocketNotesConversation, type PocketNote } from "./pocketNotesState.ts";
@@ -28,11 +29,40 @@ export type PocketMessage = {
 
 export type PocketGender = "female" | "male";
 
+export type PocketPublicProfile = {
+  uid?: string;
+  age?: number;
+  birthday?: string;
+  zodiac?: PocketZodiac;
+  signature?: string;
+};
+
+export type PocketUserProfileSettings = PocketPublicProfile & {
+  gender?: PocketGender;
+};
+
+export type PocketPromptUser = {
+  nickname: string;
+  bio: string;
+  uid?: string;
+  gender?: PocketGender;
+  age?: number;
+  birthday?: string;
+  zodiac?: PocketZodiac;
+  signature?: string;
+  sendAppBio?: boolean;
+};
+
 export type PocketContact = {
   id: string;
+  uid?: string;
   name: string;
   nickname?: string;
   gender?: PocketGender;
+  age?: number;
+  birthday?: string;
+  zodiac?: PocketZodiac;
+  signature?: string;
   avatar: string;
   personality: string;
   greeting: string;
@@ -54,10 +84,10 @@ export type PocketContact = {
   syncedOwnerId?: string;
 };
 
-export type PocketPhoneOwner = Pick<PocketContact, "id" | "name" | "nickname" | "gender" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile"> & { userName?: string };
+export type PocketPhoneOwner = Pick<PocketContact, "id" | "uid" | "name" | "nickname" | "gender" | "age" | "birthday" | "zodiac" | "signature" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile"> & { userName?: string };
 export type PocketCharacterPhone = { favorites?: PocketFavorite[]; contacts: PocketContact[]; groups: PocketGroup[]; wallet: PocketWallet; notes?: PocketNote[]; browserHistory?: PocketBrowserEntry[]; userInnerState?: PocketInnerState; userInnerHistory?: PocketInnerEntry[] };
 
-export type PocketGroupMember = Pick<PocketContact, "id" | "name" | "nickname" | "gender" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile">;
+export type PocketGroupMember = Pick<PocketContact, "id" | "uid" | "name" | "nickname" | "gender" | "age" | "birthday" | "zodiac" | "signature" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile">;
 export function pocketDisplayName(person: { name: string; nickname?: string }) { return person.nickname?.trim() || person.name; }
 export type PocketGroup = {
   id: string;
@@ -87,6 +117,7 @@ export type PocketSettings = {
   theme: PocketTheme;
   nickname: string;
   avatar?: string;
+  userProfile?: PocketUserProfileSettings;
   providerId: string;
   modelId: string;
   largeText: boolean;
@@ -169,6 +200,263 @@ export function inferPocketGender(personality?: string, avatar?: unknown): Pocke
 
 export function resolvePocketGender(value: unknown, personality?: string, avatar?: unknown): PocketGender {
   return normalizePocketGender(value) ?? inferPocketGender(personality, avatar);
+}
+
+const POCKET_ZODIAC_ALIASES: Record<string, PocketZodiac> = {
+  山羊座: "摩羯座",
+  山羊: "摩羯座",
+  宝瓶座: "水瓶座",
+  宝瓶: "水瓶座",
+  人马座: "射手座",
+  人马: "射手座",
+  天平座: "天秤座",
+  天平: "天秤座",
+  牡羊座: "白羊座",
+  牡羊: "白羊座",
+};
+
+export function normalizePocketUid(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return /^[a-zA-Z0-9_-]{4,24}$/.test(trimmed) ? trimmed : undefined;
+}
+
+export function generatePocketUid(seed: string, used?: ReadonlySet<string>): string {
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash = Math.imul(hash ^ seed.charCodeAt(i), 16777619);
+  }
+  let numeric = 10000000 + ((hash >>> 0) % 90000000);
+  if (used) {
+    while (used.has(String(numeric))) {
+      numeric = numeric >= 99999999 ? 10000000 : numeric + 1;
+    }
+  }
+  return String(numeric);
+}
+
+export function resolvePocketUid(actorId: string, existingUid?: string, used?: ReadonlySet<string>): string {
+  const valid = normalizePocketUid(existingUid);
+  if (valid && (!used || !used.has(valid))) return valid;
+  return generatePocketUid(actorId || "pocket-user", used);
+}
+
+export function normalizePocketAge(value: unknown): number | undefined {
+  let num: number | undefined;
+  if (typeof value === "number" && Number.isFinite(value)) num = Math.trunc(value);
+  else if (typeof value === "string") {
+    const match = value.normalize("NFKC").trim().match(/^(\d{1,3})\s*(?:岁|周岁)?$/);
+    if (match) num = Number(match[1]);
+  }
+  if (num === undefined || !Number.isInteger(num) || num < 1 || num > 150) return undefined;
+  return num;
+}
+
+function isValidMonthDay(month: number, day: number, year?: number): boolean {
+  if (!Number.isInteger(month) || !Number.isInteger(day) || month < 1 || month > 12 || day < 1) return false;
+  const maxDay = [31, year !== undefined ? ((year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28) : 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return day <= maxDay;
+}
+
+export function normalizePocketBirthday(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.normalize("NFKC").trim();
+  if (!normalized) return undefined;
+  const full = normalized.match(/^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?$/);
+  if (full) {
+    const year = Number(full[1]);
+    const month = Number(full[2]);
+    const day = Number(full[3]);
+    if (year < 1800 || year > 2200 || !isValidMonthDay(month, day, year)) return undefined;
+    return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+  const md = normalized.match(/^(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?$/);
+  if (md) {
+    const month = Number(md[1]);
+    const day = Number(md[2]);
+    if (!isValidMonthDay(month, day)) return undefined;
+    return `${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+  return undefined;
+}
+
+export function formatPocketBirthday(birthday?: string): string {
+  const normalized = normalizePocketBirthday(birthday);
+  if (!normalized) return "";
+  const full = normalized.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (full) return `${Number(full[1])}年${Number(full[2])}月${Number(full[3])}日`;
+  const md = normalized.match(/^(\d{2})-(\d{2})$/);
+  if (md) return `${Number(md[1])}月${Number(md[2])}日`;
+  return "";
+}
+
+export function zodiacFromBirthday(birthday?: string): PocketZodiac | undefined {
+  const normalized = normalizePocketBirthday(birthday);
+  if (!normalized) return undefined;
+  const parts = normalized.split("-");
+  const month = Number(parts.length === 3 ? parts[1] : parts[0]);
+  const day = Number(parts.length === 3 ? parts[2] : parts[1]);
+  return zodiacFromMonthDay(month, day);
+}
+
+export function normalizePocketZodiac(value: unknown, birthday?: string): PocketZodiac | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.normalize("NFKC").trim();
+    if (trimmed) {
+      if ((POCKET_ZODIACS as readonly string[]).includes(trimmed)) return trimmed as PocketZodiac;
+      if (POCKET_ZODIAC_ALIASES[trimmed]) return POCKET_ZODIAC_ALIASES[trimmed];
+      const withSuffix = `${trimmed}座`;
+      if ((POCKET_ZODIACS as readonly string[]).includes(withSuffix)) return withSuffix as PocketZodiac;
+      if (POCKET_ZODIAC_ALIASES[withSuffix]) return POCKET_ZODIAC_ALIASES[withSuffix];
+    }
+  }
+  return zodiacFromBirthday(birthday);
+}
+
+export function normalizePocketSignature(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim().slice(0, 200);
+  return trimmed || undefined;
+}
+
+export function normalizePocketUserProfileSettings(value: unknown): PocketUserProfileSettings | undefined {
+  if (!record(value)) return undefined;
+  const uid = normalizePocketUid(value.uid);
+  const gender = normalizePocketGender(value.gender);
+  const age = normalizePocketAge(value.age);
+  const birthday = normalizePocketBirthday(value.birthday);
+  const zodiac = normalizePocketZodiac(value.zodiac, birthday);
+  const signature = normalizePocketSignature(value.signature);
+  if (!uid && !gender && age === undefined && !birthday && !zodiac && !signature) return undefined;
+  return {
+    ...(uid ? { uid } : {}),
+    ...(gender ? { gender } : {}),
+    ...(age !== undefined ? { age } : {}),
+    ...(birthday ? { birthday } : {}),
+    ...(zodiac ? { zodiac } : {}),
+    ...(signature ? { signature } : {}),
+  };
+}
+
+export function formatPocketPublicProfile(person: {
+  name?: string;
+  nickname?: string;
+  uid?: string;
+  gender?: PocketGender;
+  age?: number;
+  birthday?: string;
+  zodiac?: PocketZodiac;
+  signature?: string;
+}): string {
+  const parts: string[] = [];
+  const displayName = person.nickname?.trim() || person.name?.trim() || "";
+  if (displayName) parts.push(`昵称：${displayName}`);
+  const uid = normalizePocketUid(person.uid);
+  if (uid) parts.push(`UID：${uid}`);
+  if (person.gender) parts.push(`性别：${pocketGenderLabel(person.gender)}`);
+  const age = normalizePocketAge(person.age);
+  if (age !== undefined) parts.push(`年龄：${age}岁`);
+  const bday = formatPocketBirthday(person.birthday);
+  if (bday) parts.push(`生日：${bday}`);
+  const zodiac = normalizePocketZodiac(person.zodiac, person.birthday);
+  if (zodiac) parts.push(`星座：${zodiac}`);
+  const signature = normalizePocketSignature(person.signature);
+  if (signature) parts.push(`个性简介：${signature}`);
+  return parts.join("｜");
+}
+
+export function buildPocketUserBioBlock(user: PocketPromptUser): string {
+  const sections: string[] = [];
+  const publicLine = formatPocketPublicProfile({
+    name: user.nickname,
+    nickname: user.nickname,
+    uid: user.uid,
+    gender: user.gender,
+    age: user.age,
+    birthday: user.birthday,
+    zodiac: user.zodiac,
+    signature: user.signature,
+  });
+  const hasExplicitPublicFields = Boolean(user.uid || user.gender || user.age !== undefined || user.birthday || user.zodiac || user.signature);
+  if (hasExplicitPublicFields && publicLine) {
+    sections.push(`对方的公开个人资料（双方互相可见）：\n${publicLine}`);
+  }
+  if (user.sendAppBio !== false && user.bio.trim()) {
+    sections.push(`对方的个人简介：\n${user.bio.trim()}`);
+  }
+  return sections.join("\n\n");
+}
+
+export function ensurePocketStateUids(state: PocketState): PocketState {
+  const used = new Set<string>();
+  const actorUid = new Map<string, string>();
+  let changed = false;
+
+  const claim = (actorId: string, existing?: string): string => {
+    const known = actorUid.get(actorId);
+    if (known) return known;
+    const valid = normalizePocketUid(existing);
+    const chosen = valid && !used.has(valid) ? valid : generatePocketUid(actorId, used);
+    used.add(chosen);
+    actorUid.set(actorId, chosen);
+    return chosen;
+  };
+
+  // Seed already-valid unique UIDs first so newly generated UIDs never collide with them.
+  const preseed = (actorId: string, existing?: string) => {
+    const valid = normalizePocketUid(existing);
+    if (valid && !used.has(valid) && !actorUid.has(actorId)) {
+      used.add(valid);
+      actorUid.set(actorId, valid);
+    }
+  };
+  preseed("pocket:real-user", state.settings.userProfile?.uid);
+  for (const person of state.contacts) preseed(person.id, person.uid);
+  for (const group of state.groups) for (const member of group.members) preseed(member.id, member.uid);
+  for (const phone of Object.values(state.characterPhones || {})) {
+    for (const person of phone.contacts) preseed(person.id, person.uid);
+    for (const group of phone.groups) for (const member of group.members) preseed(member.id, member.uid);
+  }
+
+  const userUid = claim("pocket:real-user", state.settings.userProfile?.uid);
+  let settings = state.settings;
+  if (state.settings.userProfile?.uid !== userUid) {
+    changed = true;
+    settings = { ...state.settings, userProfile: { ...state.settings.userProfile, uid: userUid } };
+  }
+
+  const stampPerson = <T extends PocketGroupMember>(person: T): T => {
+    const uid = claim(person.id, person.uid);
+    if (person.uid === uid) return person;
+    changed = true;
+    return { ...person, uid };
+  };
+
+  const contacts = state.contacts.map(stampPerson);
+  const groups = state.groups.map(group => {
+    const members = group.members.map(stampPerson);
+    return members.every((m, i) => m === group.members[i]) ? group : { ...group, members };
+  });
+
+  let characterPhones = state.characterPhones;
+  if (state.characterPhones) {
+    let phonesChanged = false;
+    const nextPhones: Record<string, PocketCharacterPhone> = {};
+    for (const [ownerId, phone] of Object.entries(state.characterPhones)) {
+      const pContacts = phone.contacts.map(stampPerson);
+      const pGroups = phone.groups.map(group => {
+        const members = group.members.map(stampPerson);
+        return members.every((m, i) => m === group.members[i]) ? group : { ...group, members };
+      });
+      const same = pContacts.every((c, i) => c === phone.contacts[i]) && pGroups.every((g, i) => g === phone.groups[i]);
+      if (!same) phonesChanged = true;
+      nextPhones[ownerId] = same ? phone : { ...phone, contacts: pContacts, groups: pGroups };
+    }
+    if (phonesChanged) characterPhones = nextPhones;
+  }
+
+  if (!changed) return state;
+  return { ...state, settings, contacts, groups, ...(characterPhones ? { characterPhones } : {}) };
 }
 export const POCKET_THEMES: { id: PocketTheme; name: string; color: string; note: string }[] = [
   { id: "rose", name: "草莓奶霜", color: "#efb4c6", note: "一点点甜，刚刚好" },
@@ -277,10 +565,12 @@ export function normalizePocketState(value: unknown): PocketState {
     const quietStart = validClock(settings.proactiveQuietStart);
     const quietEnd = validClock(settings.proactiveQuietEnd);
     const avatar = normalizePocketUserAvatar(settings.avatar);
+    const userProfile = normalizePocketUserProfileSettings(settings.userProfile);
     state.settings = {
       theme: POCKET_THEMES.some(theme => theme.id === settings.theme) ? settings.theme as PocketTheme : "rose",
       nickname: text(settings.nickname).slice(0, 24),
       ...(avatar ? { avatar } : {}),
+      ...(userProfile ? { userProfile } : {}),
       providerId: text(settings.providerId), modelId: text(settings.modelId), largeText: settings.largeText === true,
       ...(settings.proactiveAuto === true ? { proactiveAuto: true } : {}),
       ...(interval !== undefined ? { proactiveIntervalMin: interval } : {}),
@@ -290,17 +580,48 @@ export function normalizePocketState(value: unknown): PocketState {
     };
   }
   const contactIds = new Set<string>();
+  const usedUids = new Set<string>();
+  const actorUidById = new Map<string, string>();
+  const dedupeExplicitUid = (actorId: string, rawUid: unknown): string | undefined => {
+    const valid = normalizePocketUid(rawUid);
+    if (!valid) return undefined;
+    const known = actorUidById.get(actorId);
+    if (known) return known;
+    if (!usedUids.has(valid)) {
+      usedUids.add(valid);
+      actorUidById.set(actorId, valid);
+      return valid;
+    }
+    const fresh = generatePocketUid(actorId, usedUids);
+    usedUids.add(fresh);
+    actorUidById.set(actorId, fresh);
+    return fresh;
+  };
+  if (state.settings.userProfile?.uid) {
+    usedUids.add(state.settings.userProfile.uid);
+    actorUidById.set("pocket:real-user", state.settings.userProfile.uid);
+  }
   for (const contact of Array.isArray(value.contacts) ? value.contacts : []) {
     if (!record(contact) || !text(contact.id) || !text(contact.name).trim() || contactIds.has(text(contact.id))) continue;
     contactIds.add(text(contact.id));
     const personality = text(contact.personality);
     const gender = resolvePocketGender(contact.gender, personality, contact.avatar);
+    const uid = dedupeExplicitUid(text(contact.id), contact.uid);
+    const age = normalizePocketAge(contact.age);
+    const birthday = normalizePocketBirthday(contact.birthday);
+    const zodiac = normalizePocketZodiac(contact.zodiac, birthday);
+    const signature = normalizePocketSignature(contact.signature);
     const messages = normalizeMessages(contact.messages);
     const innerState = normalizePocketInnerState(contact.innerState);
     const innerHistory = normalizePocketInnerHistory(contact.innerHistory, safePocketAvatar);
     const emotionProfile = normalizePocketEmotionProfile(contact.emotionProfile);
     state.contacts.push({
-      id: text(contact.id), name: text(contact.name).trim().slice(0, 30), gender, avatar: safePocketAvatar(contact.avatar, gender),
+      id: text(contact.id), ...(uid ? { uid } : {}), name: text(contact.name).trim().slice(0, 30), gender,
+      ...(age !== undefined ? { age } : {}),
+      ...(birthday ? { birthday } : {}),
+      ...(zodiac ? { zodiac } : {}),
+      ...(signature ? { signature } : {}),
+      avatar: safePocketAvatar(contact.avatar, gender),
       personality, greeting: text(contact.greeting), sourceLabel: text(contact.sourceLabel),
       ...(text(contact.nickname).trim() ? { nickname: text(contact.nickname).trim().slice(0, 30) } : {}),
       ...(text(contact.sourceCharacterCardId) ? { sourceCharacterCardId: text(contact.sourceCharacterCardId) } : {}),
@@ -321,9 +642,19 @@ export function normalizePocketState(value: unknown): PocketState {
       memberIds.add(text(member.id));
       const personality = text(member.personality);
       const gender = resolvePocketGender(member.gender, personality, member.avatar);
+      const uid = dedupeExplicitUid(text(member.id), member.uid);
+      const age = normalizePocketAge(member.age);
+      const birthday = normalizePocketBirthday(member.birthday);
+      const zodiac = normalizePocketZodiac(member.zodiac, birthday);
+      const signature = normalizePocketSignature(member.signature);
       const innerState = normalizePocketInnerState(member.innerState);
       const emotionProfile = normalizePocketEmotionProfile(member.emotionProfile);
-      return [{ id: text(member.id), name: text(member.name).trim().slice(0, 30), gender, avatar: safePocketAvatar(member.avatar, gender), personality,
+      return [{ id: text(member.id), ...(uid ? { uid } : {}), name: text(member.name).trim().slice(0, 30), gender,
+        ...(age !== undefined ? { age } : {}),
+        ...(birthday ? { birthday } : {}),
+        ...(zodiac ? { zodiac } : {}),
+        ...(signature ? { signature } : {}),
+        avatar: safePocketAvatar(member.avatar, gender), personality,
         ...(text(member.nickname).trim() ? { nickname: text(member.nickname).trim().slice(0, 30) } : {}),
         ...(innerState ? { innerState } : {}),
         ...(emotionProfile ? { emotionProfile } : {}),
@@ -407,19 +738,32 @@ export function getPocketConversationBubbles(conversation: PocketConversation, m
   return getPocketMessageBubbles({ ...message, role });
 }
 
-export function makePocketContact(input: Pick<PocketContact, "name" | "nickname" | "gender" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId"> & { emotionProfile?: PocketEmotionProfile }): PocketContact {
+export function makePocketContact(input: Pick<PocketContact, "name" | "nickname" | "gender" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId"> & { uid?: string; age?: number; birthday?: string; zodiac?: PocketZodiac; signature?: string; emotionProfile?: PocketEmotionProfile }): PocketContact {
   if (!input.name.trim()) throw new Error("给这位朋友起个名字吧。");
   if (!input.personality.trim()) throw new Error("写一点角色设定，让 TA 更了解自己吧。");
   const createdAt = new Date().toISOString();
-  const { nickname, emotionProfile: rawEmotionProfile, ...details } = input;
+  const id = pocketId();
+  const { nickname, uid: rawUid, age: rawAge, birthday: rawBirthday, zodiac: rawZodiac, signature: rawSignature, emotionProfile: rawEmotionProfile, ...details } = input;
   const gender = resolvePocketGender(input.gender, input.personality, input.avatar);
   const personality = input.personality.trim();
+  const uid = normalizePocketUid(rawUid) ?? generatePocketUid(id);
+  const age = normalizePocketAge(rawAge);
+  const birthday = normalizePocketBirthday(rawBirthday);
+  const explicitZodiac = normalizePocketZodiac(rawZodiac, birthday);
+  const signature = normalizePocketSignature(rawSignature);
+  const baseEmotion = normalizePocketEmotionProfile(rawEmotionProfile) ?? (explicitZodiac ? { zodiac: explicitZodiac } : undefined);
   const emotionProfile = effectiveEmotionProfileForGender(
-    createInitialPocketEmotionProfile(personality, gender, normalizePocketEmotionProfile(rawEmotionProfile)),
+    createInitialPocketEmotionProfile(personality, gender, explicitZodiac ? { ...baseEmotion, zodiac: explicitZodiac } : baseEmotion),
     gender,
   );
+  const zodiac = explicitZodiac ?? emotionProfile?.zodiac;
   return {
-    ...details, id: pocketId(), name: input.name.trim().slice(0, 30), gender, avatar: safePocketAvatar(input.avatar, gender),
+    ...details, id, uid, name: input.name.trim().slice(0, 30), gender,
+    ...(age !== undefined ? { age } : {}),
+    ...(birthday ? { birthday } : {}),
+    ...(zodiac ? { zodiac } : {}),
+    ...(signature ? { signature } : {}),
+    avatar: safePocketAvatar(input.avatar, gender),
     ...(nickname?.trim() ? { nickname: nickname.trim().slice(0, 30) } : {}),
     personality, greeting: input.greeting.trim(), createdAt,
     ...(emotionProfile ? { emotionProfile } : {}),
@@ -433,14 +777,14 @@ export function resetPocketContactChat(contact: PocketContact, nickname: string)
   return { ...profile, messages: greeting ? [{ id: pocketId(), role: "assistant", content: greeting, createdAt: new Date().toISOString() }] : [] };
 }
 
-export function buildPocketConversation(contact: PocketContact, user: { nickname: string; bio: string }, prompts?: PocketPromptOverrides): PocketRequestMessage[] {
+export function buildPocketConversation(contact: PocketContact, user: PocketPromptUser, prompts?: PocketPromptOverrides): PocketRequestMessage[] {
   const nickname = user.nickname.trim() || "我";
   const expand = (value: string) => value.replace(/\{\{char\}\}/gi, contact.name).replace(/\{\{user\}\}/gi, nickname);
   const gender = pocketGenderLabel(resolvePocketGender(contact.gender, contact.personality, contact.avatar));
   return [
     { role: "system", content: renderPocketPrompt("wechat.role", prompts, { char: contact.name, gender, user: nickname,
       nicknameInfo: contact.nickname ? `你的微信昵称是「${pocketDisplayName(contact)}」，角色名称是「${contact.name}」。两个名字指向同一人物，保持原有身份、人设与关系。` : "",
-      personality: expand(contact.personality), userBio: user.bio.trim() ? `对方的个人简介：\n${user.bio.trim()}` : "" }) },
+      personality: expand(contact.personality), userBio: buildPocketUserBioBlock(user) }) },
     ...contact.messages.slice(-60).map(message => ({ role: message.role, content: expand(message.content) })),
   ];
 }

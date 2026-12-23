@@ -4,9 +4,9 @@ import { DEFAULT_POCKET_USER_AVATAR, POCKET_MALE_AVATARS, pocketAvatarsForGender
 import { formatPocketMoney, parsePocketMoney, type PocketWallet } from "./pocketWechatMedia";
 
 export type PocketWalletPage = "me" | "service" | "wallet" | "balance" | "bills" | "favorites";
-export function PocketWechatWallet({ wallet, favorites, onUnfavorite, nickname, avatar, customAvatar, onAvatarChange, page, onPage, onBalance, onSettings, onMoments }: {
-  wallet: PocketWallet; favorites: PocketFavorite[]; onUnfavorite: (id: string) => void; nickname: string; avatar: string;
-  customAvatar?: string; onAvatarChange?: (avatar: string | undefined) => void; page: PocketWalletPage;
+export function PocketWechatWallet({ wallet, favorites, onUnfavorite, nickname, uid, avatar, customAvatar, onAvatarChange, onOpenProfile, page, onPage, onBalance, onSettings, onMoments }: {
+  wallet: PocketWallet; favorites: PocketFavorite[]; onUnfavorite: (id: string) => void; nickname: string; uid?: string; avatar: string;
+  customAvatar?: string; onAvatarChange?: (avatar: string | undefined) => void; onOpenProfile?: () => void; page: PocketWalletPage;
   onPage: (page: PocketWalletPage) => void; onBalance: (amount: number) => void; onSettings: () => void; onMoments: () => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -49,7 +49,7 @@ export function PocketWechatWallet({ wallet, favorites, onUnfavorite, nickname, 
   return <div className={`pocket-wx-account wx-page-${page}`}>
     <div className="pocket-wx-account-content pocket-scroll" inert={modalOpen ? true : undefined}>
       {page === "me" ? <>
-        <div className="pocket-wx-profile">{onAvatarChange ? <button type="button" className="pocket-wx-avatar-button" aria-label="更换头像" onClick={openAvatarPicker}><img src={currentAvatar} alt={nickname} /></button> : <img src={currentAvatar} alt={nickname} />}<span><strong>{nickname}</strong><small>微信号：{nickname}</small><span className="pocket-wx-status"><Smile size={11} /> 状态</span></span><QrCode size={18} /><ChevronRight size={16} /></div>
+        <div className="pocket-wx-profile">{onAvatarChange ? <button type="button" className="pocket-wx-avatar-button" aria-label="更换头像" onClick={openAvatarPicker}><img src={currentAvatar} alt={nickname} /></button> : <img src={currentAvatar} alt={nickname} />}{onOpenProfile ? <button type="button" className="pocket-wx-profile-info" aria-label="查看个人资料" onClick={onOpenProfile}><strong>{nickname}</strong><small>{uid ? `UID：${uid}` : `微信号：${nickname}`}</small><span className="pocket-wx-status"><Smile size={11} /> 状态</span></button> : <span><strong>{nickname}</strong><small>{uid ? `UID：${uid}` : `微信号：${nickname}`}</small><span className="pocket-wx-status"><Smile size={11} /> 状态</span></span>}<QrCode size={18} /><ChevronRight size={16} /></div>
         <button className="pocket-wx-row pocket-wx-service-entry" type="button" onClick={() => onPage("service")}><Wallet size={22} color="#07c160" /><span>服务</span><ChevronRight size={17} /></button>
         <div className="pocket-wx-row-group">{rows.map(row => <button className="pocket-wx-row" type="button" key={row.name} onClick={() => row.name === "朋友圈" ? onMoments() : row.name === "收藏" ? onPage("favorites") : setDetail(row.note)}><row.icon size={22} color={row.color} /><span>{row.name}</span><ChevronRight size={17} /></button>)}</div>
         <button className="pocket-wx-row" type="button" onClick={onSettings}><Settings size={22} /><span>设置</span><ChevronRight size={17} /></button>

@@ -7,7 +7,7 @@ import { applyPocketInnerTurns, PocketWechatFormatError, type PocketInnerEntry, 
 import { loadGlobalPocketPrompts } from "./pocketPhonePromptStorage";
 import type { PocketPromptOverrides } from "./pocketPhonePrompts";
 import { abortPocketTask, commitPocketRootState, getPocketSessionRuntime, notifyPocketProactiveMessage, runPocketTask, setPocketGroupRoundProgress, setPocketRuntimeError } from "./pocketPhoneRuntime";
-import { getPocketGenerationMode, getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketId, pocketStorageKey, resolvePocketGender, type PocketContact, type PocketConversation, type PocketGroupMember, type PocketMessage, type PocketRequestMessage, type PocketState } from "./pocketPhoneState";
+import { getPocketGenerationMode, getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketId, pocketStorageKey, resolvePocketGender, resolvePocketUid, zodiacFromBirthday, type PocketContact, type PocketConversation, type PocketGroupMember, type PocketMessage, type PocketPromptUser, type PocketRequestMessage, type PocketState } from "./pocketPhoneState";
 import { readPocketSessionState } from "./pocketPhoneStorage";
 import { pocketLastRound, replacePocketRound } from "./pocketWechatActions";
 import { ensurePocketWechatClock, pocketWechatNow, pocketWechatTimePrompt, type PocketWechatClock } from "./pocketWechatClock";
@@ -138,8 +138,27 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
     return false;
   }
   const owner = root.contacts.find(person => person.id === ownerId);
-  const user = owner ? { nickname: pocketDisplayName(owner), bio: owner.personality }
-    : { nickname: root.settings.nickname.trim() || userProfile.nickname.trim() || "小小的我", bio: userProfile.bio };
+  const userPub = root.settings.userProfile;
+  const user: PocketPromptUser = owner ? {
+    nickname: pocketDisplayName(owner),
+    bio: owner.personality,
+    uid: resolvePocketUid(owner.id, owner.uid),
+    gender: resolvePocketGender(owner.gender, owner.personality, owner.avatar),
+    age: owner.age,
+    birthday: owner.birthday,
+    zodiac: owner.zodiac ?? owner.emotionProfile?.zodiac,
+    signature: owner.signature,
+  } : {
+    nickname: root.settings.nickname.trim() || userProfile.nickname.trim() || "小小的我",
+    bio: userProfile.bio,
+    sendAppBio: userProfile.sendToAi,
+    uid: resolvePocketUid("pocket:real-user", userPub?.uid),
+    gender: userPub?.gender,
+    age: userPub?.age,
+    birthday: userPub?.birthday,
+    zodiac: userPub?.zodiac ?? zodiacFromBirthday(userPub?.birthday),
+    signature: userPub?.signature,
+  };
   const prompts = options.prompts || loadGlobalPocketPrompts(pocketStorageKey(sessionId)).prompts;
   const base = round?.context || original;
   const chat = isPocketGroup(base) ? resolvePocketGroup(base, viewOf(root).contacts) : base;

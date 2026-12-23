@@ -3,6 +3,11 @@ import { getPocketMessageBubbles, pocketDisplayName, pocketId, resolvePocketGend
 export function pocketGroupMember(contact: PocketGroupMember): PocketGroupMember {
   const gender = resolvePocketGender(contact.gender, contact.personality, contact.avatar);
   return { id: contact.id, name: contact.name, gender, avatar: safePocketAvatar(contact.avatar, gender), personality: contact.personality,
+    ...(contact.uid ? { uid: contact.uid } : {}),
+    ...(contact.age !== undefined ? { age: contact.age } : {}),
+    ...(contact.birthday ? { birthday: contact.birthday } : {}),
+    ...(contact.zodiac ? { zodiac: contact.zodiac } : {}),
+    ...(contact.signature ? { signature: contact.signature } : {}),
     ...(contact.nickname ? { nickname: contact.nickname } : {}),
     ...(contact.innerState ? { innerState: contact.innerState } : {}),
     ...(contact.emotionProfile ? { emotionProfile: contact.emotionProfile } : {}),

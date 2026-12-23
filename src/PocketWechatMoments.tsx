@@ -7,6 +7,7 @@ import "./pocket-moments.css";
 
 type Props = {
   viewer: MomentActor; friends: MomentActor[]; posts: PocketMoment[]; cover: string;
+  initialAuthorId?: string;
   busy: boolean; pending: boolean; error: string; feedback: string;
   onPublish: (draft: MomentDraft, id?: string) => void; onLike: (id: string) => void;
   onComment: (id: string, text: string, replyTo?: MomentPerson) => void;
@@ -22,9 +23,10 @@ function momentTime(post: PocketMoment) {
 export function PocketWechatMoments(props: Props) {
   const [publishing, setPublishing] = useState(false); const [editId, setEditId] = useState("");
   const [draft, setDraft] = useState<MomentDraft>(emptyDraft); const [localError, setLocalError] = useState(""); const [reading, setReading] = useState(false);
-  const [menuId, setMenuId] = useState(""); const [authorId, setAuthorId] = useState(""); const [photo, setPhoto] = useState("");
+  const [menuId, setMenuId] = useState(""); const [authorId, setAuthorId] = useState(props.initialAuthorId || ""); const [photo, setPhoto] = useState("");
   const [comment, setComment] = useState<{ postId: string; text: string; replyTo?: MomentPerson } | null>(null);
   const mounted = useRef(true); const lightbox = useRef<HTMLDivElement>(null);
+  useEffect(() => { setAuthorId(props.initialAuthorId || ""); }, [props.initialAuthorId]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
     if (!photo) return; const button = lightbox.current?.querySelector<HTMLButtonElement>("button"); button?.focus();
@@ -55,7 +57,7 @@ export function PocketWechatMoments(props: Props) {
         {reading && <p role="status">正在读取图片…</p>}{localError && <p className="pocket-moment-error" role="alert">{localError}</p>}
       </form>
     </> : <>
-      <header className="pocket-moments-header"><button type="button" aria-label={authorId ? "查看全部朋友圈" : "返回微信"} onClick={() => authorId ? setAuthorId("") : props.onExit()}><ArrowLeft size={20} /></button><strong>朋友圈</strong><button type="button" aria-label="生成好友朋友圈" title="生成好友动态" disabled={props.busy} onClick={() => props.onGenerate("feed")}><RefreshCw size={18} /></button><button type="button" aria-label="发表朋友圈" onClick={() => start()}><Camera size={21} /></button></header>
+      <header className="pocket-moments-header"><button type="button" aria-label={authorId && authorId !== props.initialAuthorId ? "查看全部朋友圈" : "返回微信"} onClick={() => authorId && authorId !== props.initialAuthorId ? setAuthorId("") : props.onExit()}><ArrowLeft size={20} /></button><strong>朋友圈</strong><button type="button" aria-label="生成好友朋友圈" title="生成好友动态" disabled={props.busy} onClick={() => props.onGenerate("feed")}><RefreshCw size={18} /></button><button type="button" aria-label="发表朋友圈" onClick={() => start()}><Camera size={21} /></button></header>
       {props.pending && <div className="pocket-moment-progress" role="status"><span>正在生成朋友圈…</span><button type="button" aria-label="停止朋友圈生成" onClick={props.onCancel}><Square size={12} />停止</button></div>}
       {(props.error || localError) && <p className="pocket-moment-error" role="alert">{props.error || localError}</p>}{props.feedback && !props.pending && <p className="pocket-moment-feedback" role="status">{props.feedback}</p>}
       <div className="pocket-moments-scroll pocket-scroll">

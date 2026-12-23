@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildPocketConversation, DEFAULT_POCKET_AVATAR, DEFAULT_POCKET_MALE_AVATAR, DEFAULT_POCKET_USER_AVATAR, emptyPocketState, getPocketGenerationMode, inferPocketGender, makePocketContact, normalizePocketState, normalizePocketUserAvatar, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, pocketStorageKey, resetPocketContactChat, resolvePocketGender, resolvePocketUserAvatar, safePocketAvatar } from "../src/pocketPhoneState.ts";
+import { buildPocketConversation, DEFAULT_POCKET_AVATAR, DEFAULT_POCKET_MALE_AVATAR, DEFAULT_POCKET_USER_AVATAR, emptyPocketState, ensurePocketStateUids, formatPocketBirthday, generatePocketUid, getPocketGenerationMode, inferPocketGender, makePocketContact, normalizePocketAge, normalizePocketBirthday, normalizePocketSignature, normalizePocketState, normalizePocketUserAvatar, normalizePocketZodiac, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, pocketStorageKey, resetPocketContactChat, resolvePocketGender, resolvePocketUserAvatar, safePocketAvatar, zodiacFromBirthday } from "../src/pocketPhoneState.ts";
 
 const draft = { name: " 奶糖 ", avatar: "🐰", personality: "{{char}} 是 {{user}} 温柔的朋友，喜欢草莓。", greeting: "今天过得好吗？", sourceLabel: "自定义角色" };
 
@@ -194,4 +194,49 @@ test("protagonist avatar follows app avatar by default, allows safe library over
   const bad = emptyPocketState();
   bad.settings.avatar = "https://evil.example/x.png";
   assert.equal(normalizePocketState(bad).settings.avatar, undefined);
+});
+
+test("unique UIDs, birthday, zodiac, age and signature normalize cleanly and deduplicate across the whole phone", () => {
+  assert.equal(normalizePocketAge(22), 22);
+  assert.equal(normalizePocketAge("19岁"), 19);
+  assert.equal(normalizePocketAge(0), undefined);
+  assert.equal(normalizePocketAge(151), undefined);
+  assert.equal(normalizePocketBirthday("5月14日"), "05-14");
+  assert.equal(normalizePocketBirthday("2004/2/29"), "2004-02-29");
+  assert.equal(normalizePocketBirthday("2003-02-29"), undefined);
+  assert.equal(formatPocketBirthday("05-14"), "5月14日");
+  assert.equal(formatPocketBirthday("2004-02-29"), "2004年2月29日");
+  assert.equal(zodiacFromBirthday("05-14"), "金牛座");
+  assert.equal(normalizePocketZodiac("山羊座"), "摩羯座");
+  assert.equal(normalizePocketZodiac("双鱼"), "双鱼座");
+  assert.equal(normalizePocketZodiac(undefined, "11-03"), "天蝎座");
+  assert.equal(normalizePocketSignature("  喜欢晴天和草莓  "), "喜欢晴天和草莓");
+
+  const used = new Set();
+  const u1 = generatePocketUid("actor-a", used); used.add(u1);
+  const u2 = generatePocketUid("actor-a", used); used.add(u2);
+  assert.match(u1, /^\d{8}$/);
+  assert.notEqual(u1, u2);
+
+  const c1 = makePocketContact({ ...draft, birthday: "05-14", age: 21, signature: "早安世界" });
+  const c2 = makePocketContact({ ...draft, name: "薄荷", uid: c1.uid });
+  assert.equal(c1.zodiac, "金牛座");
+  assert.equal(c1.emotionProfile?.zodiac, "金牛座");
+  assert.equal(c1.age, 21);
+  assert.equal(c1.signature, "早安世界");
+  assert.match(c1.uid, /^\d{8}$/);
+
+  const rawState = {
+    ...emptyPocketState(),
+    contacts: [c1, c2],
+    groups: [{ id: "g1", name: "小群", members: [{ id: c1.id, name: c1.name, avatar: c1.avatar, personality: c1.personality }], messages: [], createdAt: "" }],
+  };
+  const stamped = ensurePocketStateUids(rawState);
+  const userUid = stamped.settings.userProfile?.uid;
+  assert.match(userUid, /^\d{8}$/);
+  assert.equal(stamped.contacts[0].uid, c1.uid);
+  assert.notEqual(stamped.contacts[1].uid, c1.uid);
+  assert.equal(stamped.groups[0].members[0].uid, c1.uid);
+  assert.equal(new Set([userUid, stamped.contacts[0].uid, stamped.contacts[1].uid]).size, 3);
+  assert.equal(ensurePocketStateUids(stamped), stamped);
 });

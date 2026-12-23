@@ -1,10 +1,10 @@
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import { createInitialPocketEmotionProfile } from "./pocketEmotionEngine.ts";
-import { emptyPocketState, makePocketContact, pickPocketAvatarForGender, pocketDisplayName, pocketGenderLabel, pocketId, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, resolvePocketGender, resolvePocketUserAvatar, type PocketContact, type PocketGroupMember, type PocketMessage, type PocketState } from "./pocketPhoneState.ts";
+import { emptyPocketState, generatePocketUid, makePocketContact, normalizePocketAge, normalizePocketBirthday, normalizePocketSignature, normalizePocketZodiac, pickPocketAvatarForGender, pocketDisplayName, pocketGenderLabel, pocketId, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, resolvePocketGender, resolvePocketUid, resolvePocketUserAvatar, type PocketContact, type PocketGroupMember, type PocketMessage, type PocketState } from "./pocketPhoneState.ts";
 import { makePocketGroup, pocketGroupMember } from "./pocketPhoneGroup.ts";
 import { pocketAttachmentContent, type PocketWalletEntry } from "./pocketWechatMedia.ts";
 
-export type PocketPhoneUser = { nickname: string; bio: string; avatarImage: string };
+export type PocketPhoneUser = { nickname: string; bio: string; avatarImage: string; sendToAi?: boolean };
 const identity = (name: string) => name.normalize("NFKC").trim().toLocaleLowerCase();
 
 // The user conversation is a view of the original messages, never a second log.
@@ -17,9 +17,16 @@ export function characterPhoneView(root: PocketState, ownerId: string, user: Poc
   if (!owner) return root;
   const phone = root.characterPhones?.[ownerId];
   const phoneOwner = { ...owner, userName: root.settings.nickname.trim() || user.nickname.trim() || "小小的我" };
+  const userPub = root.settings.userProfile;
   const userContact: PocketContact = {
     id: owner.id, syncedOwnerId: owner.id, phoneOwner,
+    uid: resolvePocketUid("pocket:real-user", userPub?.uid),
     name: root.settings.nickname.trim() || user.nickname.trim() || "小小的我", avatar: resolvePocketUserAvatar(root.settings.avatar, user.avatarImage),
+    ...(userPub?.gender ? { gender: userPub.gender } : {}),
+    ...(userPub?.age !== undefined ? { age: userPub.age } : {}),
+    ...(userPub?.birthday ? { birthday: userPub.birthday } : {}),
+    ...(userPub?.zodiac ? { zodiac: userPub.zodiac } : {}),
+    ...(userPub?.signature ? { signature: userPub.signature } : {}),
     personality: user.bio.trim() || "按用户已明确提供的信息和真实聊天记录保持其身份，不编造新的经历、喜好或决定。",
     greeting: "", sourceLabel: "与你的聊天 · 双向同步", sourceCharacterCardId: owner.sourceCharacterCardId,
     messages: owner.messages.map(reversePocketMessage), createdAt: owner.createdAt,
@@ -130,6 +137,10 @@ export function applyCharacterPhoneGeneration(view: PocketState, raw: string, us
   const ownerNames = new Set([owner.name, owner.nickname || "", "{{char}}"].filter(Boolean).map(identity));
   const excluded = new Set([...excludedUsers, ...ownerNames]);
   const contacts = [...view.contacts];
+  const usedUids = new Set<string>();
+  if (owner.uid) usedUids.add(owner.uid);
+  for (const person of contacts) if (person.uid) usedUids.add(person.uid);
+  for (const group of view.groups) for (const member of group.members) if (member.uid) usedUids.add(member.uid);
   const seen = new Set<string>();
   const createdAt = new Date().toISOString();
   for (const value of entries) {
@@ -151,9 +162,15 @@ export function applyCharacterPhoneGeneration(view: PocketState, raw: string, us
     if (index >= 0) contacts[index] = { ...contacts[index], messages: [...contacts[index].messages, ...messages] };
     else {
       const gender = resolvePocketGender(entry.gender, entry.personality);
+      const age = normalizePocketAge(entry.age);
+      const birthday = normalizePocketBirthday(entry.birthday);
+      const zodiac = normalizePocketZodiac(entry.zodiac, birthday);
+      const signature = normalizePocketSignature(entry.signature ?? entry.bio);
       const avatarIndex = typeof entry.avatarIndex === "number" && Number.isInteger(entry.avatarIndex) && entry.avatarIndex >= 1 ? entry.avatarIndex - 1 : 0;
-      const contact = makePocketContact({ name, nickname, gender, avatar: pickPocketAvatarForGender(gender, avatarIndex), personality: entry.personality, greeting: "", sourceLabel: `${owner.name}的联系人` });
-      contacts.push({ ...contact, phoneOwner: owner, messages });
+      const contact = makePocketContact({ name, nickname, gender, age, birthday, zodiac, signature, avatar: pickPocketAvatarForGender(gender, avatarIndex), personality: entry.personality, greeting: "", sourceLabel: `${owner.name}的联系人` });
+      const uniqueUid = contact.uid && !usedUids.has(contact.uid) ? contact.uid : generatePocketUid(contact.id, usedUids);
+      usedUids.add(uniqueUid);
+      contacts.push({ ...contact, uid: uniqueUid, phoneOwner: owner, messages });
     }
   }
   const groups = [...view.groups]; const seenGroups = new Set<string>();
@@ -187,9 +204,25 @@ export function applyCharacterPhoneGeneration(view: PocketState, raw: string, us
       else {
         if (typeof member.personality !== "string" || !member.personality.trim()) throw new Error("新群成员需要完整人设，请重试。");
         const gender = resolvePocketGender(member.gender, member.personality);
+        const age = normalizePocketAge(member.age);
+        const birthday = normalizePocketBirthday(member.birthday);
+        const zodiac = normalizePocketZodiac(member.zodiac, birthday);
+        const signature = normalizePocketSignature(member.signature ?? member.bio);
         const avatarIndex = typeof member.avatarIndex === "number" && Number.isInteger(member.avatarIndex) && member.avatarIndex >= 1 ? member.avatarIndex - 1 : 0;
         const personality = member.personality.trim();
-        profile = { id: pocketId(), name: memberName, gender, ...(nickname ? { nickname } : {}), personality, avatar: pickPocketAvatarForGender(gender, avatarIndex), emotionProfile: createInitialPocketEmotionProfile(personality, gender) };
+        const memberId = pocketId();
+        const uid = generatePocketUid(memberId, usedUids);
+        usedUids.add(uid);
+        profile = {
+          id: memberId, uid, name: memberName, gender,
+          ...(age !== undefined ? { age } : {}),
+          ...(birthday ? { birthday } : {}),
+          ...(zodiac ? { zodiac } : {}),
+          ...(signature ? { signature } : {}),
+          ...(nickname ? { nickname } : {}),
+          personality, avatar: pickPocketAvatarForGender(gender, avatarIndex),
+          emotionProfile: createInitialPocketEmotionProfile(personality, gender, zodiac ? { zodiac } : undefined),
+        };
       }
       if (memberIds.has(profile.id)) throw new Error("生成了重复群成员，请重试。");
       memberIds.add(profile.id);

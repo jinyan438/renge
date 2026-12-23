@@ -385,3 +385,50 @@ test("NPCs see main-session turns where they are directly present while staying 
   const bIds = filterPocketConversationHistory(timeline, otherB, { state, mainSession }).map(m => m.id);
   assert.deepEqual(bIds, ["cal", "t8-u"]);
 });
+
+test("conversing characters mutually see public profile details and respect sendAppBio toggle", () => {
+  const alice = {
+    ...contact("顾晚晴", [message("hi", "user")]),
+    uid: "20000002",
+    gender: "female",
+    age: 20,
+    birthday: "05-14",
+    zodiac: "金牛座",
+    signature: "周末也要上课",
+  };
+  const bob = {
+    ...contact("林霖", []),
+    uid: "20000003",
+    gender: "male",
+    age: 22,
+    birthday: "10-28",
+    zodiac: "天蝎座",
+    signature: "咖啡续命",
+  };
+  const userWithProfile = {
+    nickname: "林风",
+    bio: "林风是一个男人，30岁，无业游民",
+    uid: "10000001",
+    gender: "male",
+    age: 30,
+    birthday: "03-18",
+    zodiac: "双鱼座",
+    signature: "正在找新灵感",
+    sendAppBio: true,
+  };
+  const oneOnOne = buildSharedPocketConversation(alice, userWithProfile, [], [], [])[0].content;
+  assert.match(oneOnOne, /对方的公开个人资料[\s\S]*UID：10000001[\s\S]*年龄：30岁[\s\S]*生日：3月18日[\s\S]*星座：双鱼座[\s\S]*个性简介：正在找新灵感/);
+  assert.match(oneOnOne, /对方的个人简介：\n林风是一个男人，30岁，无业游民/);
+  assert.match(oneOnOne, /你的公开个人资料[\s\S]*UID：20000002[\s\S]*年龄：20岁[\s\S]*生日：5月14日[\s\S]*星座：金牛座[\s\S]*个性简介：周末也要上课/);
+  assert.match(oneOnOne, /公开个人资料属于双方已知信息/);
+
+  const hiddenAppBio = buildSharedPocketConversation(alice, { ...userWithProfile, sendAppBio: false }, [], [], [])[0].content;
+  assert.match(hiddenAppBio, /UID：10000001[\s\S]*正在找新灵感/);
+  assert.doesNotMatch(hiddenAppBio, /无业游民/);
+
+  const grp = { id: "grp-pub", name: "周末群", members: [alice, bob], messages: [], createdAt: "" };
+  const grpPrompt = buildSharedPocketConversation(grp, userWithProfile, [], [], [], "reply", alice)[0].content;
+  assert.match(grpPrompt, /UID：10000001[\s\S]*正在找新灵感/);
+  assert.match(grpPrompt, /UID：20000002[\s\S]*周末也要上课/);
+  assert.match(grpPrompt, /UID：20000003[\s\S]*咖啡续命/);
+});

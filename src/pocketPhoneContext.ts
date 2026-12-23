@@ -1,5 +1,5 @@
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
-import { DEFAULT_POCKET_AVATAR, buildPocketConversation, getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketGenderLabel, pocketSpeakerName, resolvePocketGender, safePocketAvatar, type PocketContextDeletion, type PocketConversation, type PocketGroupMember, type PocketGenerationMode, type PocketRequestMessage, type PocketState } from "./pocketPhoneState";
+import { DEFAULT_POCKET_AVATAR, buildPocketConversation, buildPocketUserBioBlock, formatPocketPublicProfile, getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketGenderLabel, pocketSpeakerName, resolvePocketGender, safePocketAvatar, type PocketContextDeletion, type PocketConversation, type PocketGroupMember, type PocketGenerationMode, type PocketPromptUser, type PocketRequestMessage, type PocketState } from "./pocketPhoneState";
 import { buildWorldBookPromptPlacements, insertWorldBookPromptAtDepth, type WorldBook } from "./worldbookUtils";
 import { buildSharedRedConversation } from "./pocketXiaohongshuContext";
 import { getPocketContextRecords, normalizePocketHormones, pocketInnerGenerationPrompt, type PocketInnerState, type PocketContextRecord } from "./pocketPhoneInner";
@@ -30,7 +30,7 @@ export type PocketMessageIdentity = {
   phoneOwnerId?: string;
 };
 export type PocketContextSync = (sessionId: string, previous: PocketConversation[] | null, contacts: PocketConversation[], nickname: string, deletedMessages?: PocketContextDeletion[], calendarJump?: PocketCalendarJump) => void | Promise<void>;
-export type PocketConversationBuilder = (sessionId: string, contact: PocketConversation, user: { nickname: string; bio: string }, mode: PocketGenerationMode, speaker?: PocketGroupMember, excludedMessageIds?: string[], prompts?: PocketPromptOverrides, nowIso?: string) => PocketRequestMessage[];
+export type PocketConversationBuilder = (sessionId: string, contact: PocketConversation, user: PocketPromptUser, mode: PocketGenerationMode, speaker?: PocketGroupMember, excludedMessageIds?: string[], prompts?: PocketPromptOverrides, nowIso?: string) => PocketRequestMessage[];
 
 export function getPocketMessageIdentity(message: Pick<PocketContextMessage, "source" | "extra">): PocketMessageIdentity | null {
   const value = message.extra?.pocketPhone;
@@ -723,7 +723,7 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
   return surviving.filter((_, index) => keepIndices.has(index));
 }
 
-export function buildSharedPocketConversation(contact: PocketConversation, user: { nickname: string; bio: string }, history: PocketRequestMessage[], books: WorldBook[], activeBookIds: string[], mode: PocketGenerationMode = "reply", speaker?: PocketGroupMember, prompts?: PocketPromptOverrides, nowIso?: string): PocketRequestMessage[] {
+export function buildSharedPocketConversation(contact: PocketConversation, user: PocketPromptUser, history: PocketRequestMessage[], books: WorldBook[], activeBookIds: string[], mode: PocketGenerationMode = "reply", speaker?: PocketGroupMember, prompts?: PocketPromptOverrides, nowIso?: string): PocketRequestMessage[] {
   if (!isPocketGroup(contact) && contact.app === "xiaohongshu") return buildSharedRedConversation(contact, user, history, books, activeBookIds, prompts);
   const group = isPocketGroup(contact);
   if (group && !speaker) throw new Error("请选择发言的群成员。");
@@ -783,17 +783,44 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
   }
   const activeActor = group ? speaker! : contact;
   const activeGender = resolvePocketGender(activeActor.gender, activeActor.personality, activeActor.avatar);
+  const selfPublicLine = formatPocketPublicProfile({
+    name: activeActor.name,
+    nickname: activeActor.nickname,
+    uid: activeActor.uid,
+    gender: activeGender,
+    age: activeActor.age,
+    birthday: activeActor.birthday,
+    zodiac: activeActor.zodiac ?? activeActor.emotionProfile?.zodiac,
+    signature: activeActor.signature,
+  });
+  const selfHasPublicFields = Boolean(activeActor.uid || activeActor.age !== undefined || activeActor.birthday || activeActor.zodiac || activeActor.emotionProfile?.zodiac || activeActor.signature);
+  const userBioBlock = buildPocketUserBioBlock(user);
   const rolePrompt = group ? renderPocketPrompt("wechat.groupRole", prompts, { groupName: contact.name, char: characterName, gender: pocketGenderLabel(activeGender), user: user.nickname,
     personality: expand(speaker!.personality, characterName),
     nicknameInfo: speaker!.nickname ? `你的微信昵称是「${pocketDisplayName(speaker!)}」，角色名称是「${characterName}」，两个名字指向同一人物。` : "",
-    members: contact.members.map(member => `${member.id === speaker!.id ? "你" : "朋友"}「${pocketDisplayName(member)}」（性别：${pocketGenderLabel(resolvePocketGender(member.gender, member.personality, member.avatar))}）${member.nickname ? `（角色名称：${member.name}）` : ""}：${expand(member.personality, member.name)}`).join("\n"),
-    userBio: user.bio.trim() ? `「${user.nickname}」的个人简介：\n${user.bio.trim()}` : "",
+    members: contact.members.map(member => {
+      const mGender = resolvePocketGender(member.gender, member.personality, member.avatar);
+      const mPublic = formatPocketPublicProfile({
+        name: member.name,
+        nickname: member.nickname,
+        uid: member.uid,
+        gender: mGender,
+        age: member.age,
+        birthday: member.birthday,
+        zodiac: member.zodiac ?? member.emotionProfile?.zodiac,
+        signature: member.signature,
+      });
+      return `${member.id === speaker!.id ? "你" : "朋友"}「${pocketDisplayName(member)}」（性别：${pocketGenderLabel(mGender)}）${member.nickname ? `（角色名称：${member.name}）` : ""}：${expand(member.personality, member.name)}${mPublic ? `\n  公开个人资料：${mPublic}` : ""}`;
+    }).join("\n"),
+    userBio: userBioBlock,
   }) : buildPocketConversation(contact, user, prompts)[0].content;
   const pending = mode === "reply" ? getPocketPendingMessages(contact) : [];
   const ownerGender = contact.phoneOwner ? pocketGenderLabel(resolvePocketGender(contact.phoneOwner.gender, contact.phoneOwner.personality, contact.phoneOwner.avatar)) : "";
   const charGender = !group && contact.syncedOwnerId ? "以用户资料为准" : pocketGenderLabel(activeGender);
   const systemPrompt = [
-    placements.beforeCharacter, rolePrompt, placements.afterCharacter,
+    placements.beforeCharacter, rolePrompt,
+    !group && selfHasPublicFields && selfPublicLine ? `你的公开个人资料（双方互相可见）：\n${selfPublicLine}` : "",
+    placements.afterCharacter,
     contact.phoneOwner ? renderPocketPrompt("character.identity", prompts, { owner: contact.phoneOwner.name, ownerGender, ownerNickname: pocketDisplayName(contact.phoneOwner), char: characterName, charGender, personality: contact.phoneOwner.personality.replace(/\{\{char\}\}/gi, contact.phoneOwner.name).replace(/\{\{user\}\}/gi, contact.phoneOwner.userName || "真实用户"), identityRule: !group && contact.syncedOwnerId ? "当前联系人是真实用户，记录由用户手机实时同步；只按用户资料和已发生的聊天模拟其微信回复，不编造新的经历、重大决定或行为。" : "只以当前联系人或群成员身份回复手机主人，不代替真实用户发言。" }) : "",
     placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,
     renderPocketPrompt("wechat.style", prompts, { char: characterName,

@@ -72,7 +72,7 @@ try {
     version: 1, chatMode: "ai", activeProviderId: provider.id, activePersonaId: "fixture-persona",
     providers: [provider, { ...provider, id: "fixture-responses", name: "Responses Fixture", apiType: "responses", modelId: "phone-responses", models: ["phone-responses", "phone-other"] },
       { ...provider, id: "fixture-local-qwen", name: "Local Qwen Fixture", modelId: localQwenModel, models: [localQwenModel], reasoningEnabled: true }],
-    userProfile: { nickname: "小月", bio: "喜欢画画和草莓", avatarImage: "" },
+    userProfile: { nickname: "小月", bio: "喜欢画画和草莓", avatarImage: "", sendToAi: true },
     personas: [{ id: "fixture-persona", name: "薄荷", description: "薄荷是一个喜欢种花的温柔朋友。", entryTypes: [{ id: "type", name: "喜好", influence: "HIGH", entries: [{ id: "enabled", key: "喜欢", value: "向日葵", enabled: true }, { id: "disabled", key: "不应导入", value: "disabled-persona-entry", enabled: false }] }], modelProfile: { provider: "", model: "", temperature: 1, responseStyle: "" }, createdAt: now, updatedAt: now }],
     characterCards: [{ id: "fixture-card", name: "月岛", nickname: "", description: "{{char}}是{{user}}的青梅竹马。", personality: "耐心、可爱，记得对方的喜好。", scenario: "放学后一起买甜点。", firstMessage: "{{user}}，今天也想和你一起回家。", messageExample: "", systemPrompt: "", characterBook: { id: "card-phone-world", name: "月岛的世界", entries: [{ content: "月岛角色卡世界书", constant: true }] }, createdAt: now, updatedAt: now }],
     worldBooks: [{ id: "phone-world", name: "草莓花园", entries: [
@@ -858,6 +858,47 @@ try {
   await phone.getByRole("button", { name: "返回微信列表", exact: true }).click();
   await phone.locator(".pocket-contact-row").filter({ hasText: "奶糖" }).click();
   console.log("PASS: male contact gender/avatar persistence and hidden menstrual cycle setting");
+
+  // Edit user public profile in settings, verify reload persistence, profile view via header nickname, Moments jump, and LLM prompt injection.
+  await phone.getByRole("button", { name: "回到手机桌面", exact: true }).click();
+  await phone.getByRole("button", { name: "打开手机设置", exact: true }).click();
+  await phone.getByLabel("我的性别", { exact: true }).selectOption("male");
+  await phone.getByLabel("我的年龄", { exact: true }).fill("28");
+  await phone.getByLabel("我的生日", { exact: true }).fill("05-14");
+  await phone.getByLabel("我的个性简介", { exact: true }).fill("喜欢散步和手冲咖啡");
+  await phone.getByRole("button", { name: "完成手机设置", exact: true }).click();
+  await page.reload(); await openPhone();
+  await phone.getByRole("button", { name: "打开微信", exact: true }).click();
+  await phone.locator(".pocket-contact-row").filter({ hasText: "奶糖" }).click();
+  await phone.locator(".pocket-wechat-header").getByRole("button", { name: "查看奶糖的个人资料", exact: true }).click();
+  await phone.locator(".pocket-profile-view").waitFor();
+  assert.match(await phone.locator(".pocket-profile-uid").innerText(), /^UID \d{8}$/);
+  assert.equal(await phone.locator(".pocket-profile-view").evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+  await phone.screenshot({ path: ".runtime/pocket-profile-view.png", animations: "disabled" });
+  await phone.getByRole("button", { name: "查看朋友圈", exact: true }).click();
+  await phone.locator(".pocket-moments").waitFor();
+  await phone.getByRole("button", { name: "返回微信", exact: true }).click();
+  await phone.locator(".pocket-profile-view").waitFor();
+  await phone.getByRole("button", { name: "返回", exact: true }).click();
+  await phone.getByRole("button", { name: "返回微信列表", exact: true }).click();
+  await phone.getByRole("button", { name: "我", exact: true }).click();
+  await phone.getByRole("button", { name: "查看个人资料", exact: true }).click();
+  await phone.locator(".pocket-profile-view").getByText("28岁", { exact: true }).waitFor();
+  await phone.locator(".pocket-profile-view").getByText("5月14日", { exact: true }).waitFor();
+  await phone.locator(".pocket-profile-view").getByText("金牛座", { exact: true }).waitFor();
+  await phone.locator(".pocket-profile-view").getByText("喜欢散步和手冲咖啡", { exact: true }).waitFor();
+  await phone.getByRole("button", { name: "返回", exact: true }).click();
+  await phone.getByRole("button", { name: "微信", exact: true }).click();
+  await phone.locator(".pocket-contact-row").filter({ hasText: "奶糖" }).click();
+  await send("看看我的新资料");
+  await phone.locator(".pocket-message.assistant").filter({ hasText: reply }).last().waitFor();
+  await phone.getByRole("button", { name: "发送消息", exact: true }).waitFor();
+  const profileReqText = JSON.stringify(requests.at(-1).body);
+  assert.match(profileReqText, /28岁/);
+  assert.match(profileReqText, /5月14日/);
+  assert.match(profileReqText, /金牛座/);
+  assert.match(profileReqText, /喜欢散步和手冲咖啡/);
+  console.log("PASS: personal profile view, unique UID, settings profile editing, Moments jump, reload and mutual LLM visibility");
 
   const handle = page.locator(".right-sidebar-resize-handle");
   const bounds = await handle.boundingBox();

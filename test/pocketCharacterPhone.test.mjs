@@ -247,3 +247,33 @@ test("character phone mirrored user contact follows protagonist avatar override,
   const custom = { ...root, settings: { ...root.settings, avatar: "/touxiang/male-1.jpg" } };
   assert.equal(characterPhoneView(custom, owner.id, user).contacts[0].avatar, "/touxiang/male-1.jpg");
 });
+
+test("character phone generation assigns unique UIDs and parses public profile fields for contacts and group members", () => {
+  const root = seed();
+  root.settings.userProfile = { uid: "11223344", gender: "male", age: 30, birthday: "03-18", zodiac: "双鱼座", signature: "慢生活" };
+  const owner = root.contacts[0];
+  const view = characterPhoneView(root, owner.id, user);
+  assert.equal(view.contacts[0].uid, "11223344");
+  assert.equal(view.contacts[0].age, 30);
+  assert.equal(view.contacts[0].birthday, "03-18");
+  assert.equal(view.contacts[0].zodiac, "双鱼座");
+  assert.equal(view.contacts[0].signature, "慢生活");
+
+  const payload = {
+    contacts: [{ name: "阿禾", gender: "女", age: 21, birthday: "08-09", signature: "早班花艺师", personality: "开朗同事", avatarIndex: 1, messages: [] }],
+    groups: [{ name: "值班群", members: [{ name: "阿林", gender: "男", age: 26, birthday: "12-01", zodiac: "射手座", signature: "排班找我", personality: "店长", avatarIndex: 2 }], messages: [] }],
+  };
+  const next = applyCharacterPhoneGeneration(view, JSON.stringify(payload), [user.nickname], owner, true);
+  const npc = next.contacts.find(c => c.name === "阿禾");
+  const member = next.groups[0].members.find(m => m.name === "阿林");
+  assert.match(npc.uid, /^\d{8}$/);
+  assert.equal(npc.age, 21);
+  assert.equal(npc.birthday, "08-09");
+  assert.equal(npc.zodiac, "狮子座");
+  assert.equal(npc.signature, "早班花艺师");
+  assert.match(member.uid, /^\d{8}$/);
+  assert.equal(member.age, 26);
+  assert.equal(member.zodiac, "射手座");
+  assert.equal(member.signature, "排班找我");
+  assert.equal(new Set([owner.uid, view.contacts[0].uid, npc.uid, member.uid]).size, 4);
+});

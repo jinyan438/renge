@@ -19,7 +19,7 @@ export function addRedWechatFriend(state: PocketState, actor: RedActor) {
   const profile = actor.profile;
   const gender = resolvePocketGender(actor.gender ?? profile?.gender, actor.personality, actor.avatar);
   const contact = {
-    ...makePocketContact({ name: actor.name, gender, avatar: safePocketAvatar(actor.avatar, gender), personality: [actor.personality, profile && [profile.bio, profile.gender, profile.age ? `${profile.age}岁` : "", profile.location].filter(Boolean).join(" · ")].filter(Boolean).join("\n"), greeting: "", sourceLabel: "小红书", sourceCharacterCardId: actor.sourceCharacterCardId }),
+    ...makePocketContact({ name: actor.name, gender, age: profile?.age || undefined, birthday: profile?.birthday, zodiac: profile?.zodiac, signature: profile?.bio || undefined, avatar: safePocketAvatar(actor.avatar, gender), personality: [actor.personality, profile && [profile.bio, profile.gender, profile.age ? `${profile.age}岁` : "", profile.location].filter(Boolean).join(" · ")].filter(Boolean).join("\n"), greeting: "", sourceLabel: "小红书", sourceCharacterCardId: actor.sourceCharacterCardId }),
     sourceXiaohongshuActorId: actor.id,
     nickname: redActorNickname(actor),
   };

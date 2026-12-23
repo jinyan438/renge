@@ -3,7 +3,7 @@ import { jumpPocketCalendarClock, type PocketCalendarJump } from "./pocketCalend
 import { changedPocketLibraryContacts, changePocketFriendLibrary, mergePocketLibraryContacts } from "./pocketFriendLibrary.ts";
 import type { PocketContextSync } from "./pocketPhoneContext.ts";
 import { resolvePocketGroup } from "./pocketPhoneGroup.ts";
-import { getPocketConversations, pocketStorageKey, type PocketGroupMember, type PocketState } from "./pocketPhoneState.ts";
+import { ensurePocketStateUids, getPocketConversations, pocketStorageKey, type PocketGroupMember, type PocketState } from "./pocketPhoneState.ts";
 import { readPocketSessionState, readRedSessionState, writePocketSessionState, writeRedSessionState } from "./pocketPhoneStorage.ts";
 import { recordPocketContextDeletions } from "./pocketPhoneSync.ts";
 import { ensurePocketWechatClock, stampPocketWechatTimes } from "./pocketWechatClock.ts";
@@ -312,7 +312,7 @@ export function commitPocketRootState(
   const timed = options.calendarJump
     ? { ...merged, wechatClock: jumpPocketCalendarClock(previous.wechatClock!, options.calendarJump) }
     : merged;
-  const next = stampPocketWechatTimes(recordPocketContextDeletions(previous, syncCharacterPhoneWallets(previous, timed)));
+  const next = ensurePocketStateUids(stampPocketWechatTimes(recordPocketContextDeletions(previous, syncCharacterPhoneWallets(previous, timed))));
   const warning = writePocketSessionState(sessionId, next);
   const runtime = getPocketSessionRuntime(sessionId);
   runtime.storageWarning = warning;

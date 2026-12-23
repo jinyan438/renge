@@ -581,3 +581,71 @@
 .pocket-proactive-quiet { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .pocket-proactive-quiet input { flex: 1; min-width: 84px; padding: 6px 8px; border: 1px solid #d3dce9; border-radius: 8px; background: #fff; color: var(--pocket-text); font-size: 12px; }
 .pocket-proactive-quiet button { padding: 5px 9px; border-radius: 8px; background: #edf1f7; font-size: 11px; }
+
+/* Header clickable nickname & group member pills */
+.pocket-header-name { background: transparent; padding: 0; text-align: left; display: inline-flex; align-items: center; max-width: 100%; min-width: 0; color: inherit; }
+.pocket-header-name strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pocket-header-name:hover strong { color: var(--pocket-accent); }
+.pocket-group-people { display: flex; flex-wrap: nowrap; gap: 10px; overflow-x: auto; scrollbar-width: none; }
+.pocket-group-person { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; padding: 2px 7px 2px 2px; border-radius: 999px; background: #ffffffa8; border: 1px solid #efdfd660; }
+.pocket-group-person .pocket-avatar { width: 24px; height: 24px; border-radius: 8px; }
+.pocket-group-person-name { background: transparent; padding: 0; font-size: 10.5px; color: var(--pocket-text); max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pocket-group-person-name:hover { color: var(--pocket-accent); }
+.pocket-wx-profile-info { display: grid; flex: 1; min-width: 0; gap: 7px; background: transparent; padding: 0; text-align: left; color: inherit; }
+.pocket-wx-profile-info strong { font-size: 20px; overflow-wrap: anywhere; }
+.pocket-wx-profile-info small { font-size: 10px; color: #777; overflow-wrap: anywhere; }
+
+/* Settings user public profile editor */
+.pocket-settings-profile-grid { display: grid; gap: 8px; margin-top: 10px; padding: 10px; border-radius: 12px; background: #f5f0ee80; }
+.pocket-settings-uid-row { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: #8c7b7d; }
+.pocket-settings-uid-row code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #ffffffcc; color: var(--pocket-text); }
+.pocket-settings-profile-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.pocket-settings-profile-row label { font-size: 11px; color: #7d6b6e; flex-shrink: 0; }
+.pocket-settings-profile-row input, .pocket-settings-profile-row select { flex: 1; max-width: 62%; min-width: 0; padding: 6px 8px; border: 1px solid var(--pocket-pale); border-radius: 9px; background: #fffaf7; color: var(--pocket-text); font-size: 11px; }
+.pocket-settings-sig-label { margin: 2px 1px 0 !important; }
+.pocket-field-uid { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border-radius: 10px; background: #f6eeec; font-size: 11px; color: #7f6a6c; }
+.pocket-field-uid code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11px; color: var(--pocket-text); }
+.pocket-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+
+/* Personal Profile View */
+.pocket-profile-view { width: 100%; min-width: 0; padding: 0 14px 20px; background: linear-gradient(175deg, color-mix(in srgb, var(--pocket-pale) 45%, #fffaf7), #fffaf7 45%); }
+.pocket-profile-topbar { position: sticky; top: 0; z-index: 2; display: grid; grid-template-columns: 32px 1fr 32px; align-items: center; gap: 6px; margin-inline: -14px; padding: 6px 14px 10px; background: color-mix(in srgb, #fffaf7 88%, transparent); backdrop-filter: blur(10px); }
+.pocket-profile-topbar strong { text-align: center; font-size: 15px; }
+.pocket-profile-topbar button { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: #ffffffc8; box-shadow: 0 2px 8px #8c656314; }
+.pocket-profile-topbar-spacer { width: 32px; height: 32px; }
+.pocket-profile-hero { border-radius: 22px; overflow: hidden; background: #ffffffd8; border: 1px solid color-mix(in srgb, var(--pocket-pale) 85%, #fff); box-shadow: 0 8px 22px #8c656316; }
+.pocket-profile-banner { height: 74px; background: linear-gradient(135deg, var(--pocket-accent), color-mix(in srgb, var(--pocket-pale) 72%, #fff3ec)); opacity: .88; }
+.pocket-profile-hero-body { display: flex; align-items: flex-end; gap: 12px; padding: 0 15px 14px; margin-top: -32px; position: relative; }
+.pocket-profile-avatar-ring { width: 68px; height: 68px; flex-shrink: 0; border-radius: 20px; padding: 3px; background: #fff; box-shadow: 0 6px 16px #8c656324; }
+.pocket-profile-avatar-ring img { display: block; width: 100%; height: 100%; border-radius: 17px; object-fit: cover; }
+.pocket-profile-identity { display: grid; gap: 4px; min-width: 0; padding-top: 34px; flex: 1; }
+.pocket-profile-identity h3 { margin: 0; font-size: 18px; line-height: 1.25; overflow-wrap: anywhere; }
+.pocket-profile-realname { font-size: 10.5px; color: #9c8689; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pocket-profile-uid { display: inline-flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; padding: 3px 9px; border-radius: 999px; background: color-mix(in srgb, var(--pocket-pale) 65%, #fff); color: var(--pocket-accent); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 10.5px; font-weight: 600; }
+.pocket-profile-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 15px 14px; }
+.pocket-profile-chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border-radius: 999px; font-size: 10.5px; background: color-mix(in srgb, var(--pocket-pale) 45%, #fff); color: var(--pocket-text); border: 1px solid color-mix(in srgb, var(--pocket-pale) 75%, transparent); }
+.pocket-profile-chip svg { color: var(--pocket-accent); flex-shrink: 0; }
+.pocket-profile-section { display: block; width: 100%; margin-top: 12px; padding: 13px 14px; border-radius: 18px; background: #ffffffd8; border: 1px solid color-mix(in srgb, var(--pocket-pale) 80%, #fff); box-shadow: 0 4px 14px #8c65630f; text-align: left; }
+.pocket-profile-section-head { font-size: 11px; font-weight: 700; color: var(--pocket-accent); letter-spacing: .5px; margin-bottom: 6px; }
+.pocket-profile-signature { border-left: 3px solid var(--pocket-accent); }
+.pocket-profile-signature p { margin: 0; font-size: 12.5px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pocket-profile-signature p.is-empty { color: #ad9a9c; font-size: 11.5px; }
+.pocket-profile-moments-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.pocket-profile-moments-head strong { font-size: 13px; }
+.pocket-profile-moments-head span { display: inline-flex; align-items: center; gap: 2px; font-size: 11px; color: #9c8689; }
+.pocket-profile-moments-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.pocket-profile-moment-thumb { aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: color-mix(in srgb, var(--pocket-pale) 45%, #fff); display: grid; place-items: center; color: #9b8588; }
+.pocket-profile-moment-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pocket-profile-moment-thumb small { padding: 5px; font-size: 9px; line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; text-align: center; }
+.pocket-profile-moments-empty { display: block; font-size: 11px; color: #ad9a9c; }
+.pocket-profile-actions { margin-top: 14px; }
+.pocket-profile-actions .pocket-primary { width: 100%; }
+@container (max-width: 300px) {
+  .pocket-profile-view { padding-inline: 10px; }
+  .pocket-profile-topbar { margin-inline: -10px; padding-inline: 10px; }
+  .pocket-profile-hero-body { gap: 9px; padding-inline: 11px; }
+  .pocket-profile-avatar-ring { width: 58px; height: 58px; border-radius: 17px; }
+  .pocket-profile-identity h3 { font-size: 16px; }
+  .pocket-profile-chips { padding-inline: 11px; }
+  .pocket-profile-moments-strip { gap: 5px; }
+}

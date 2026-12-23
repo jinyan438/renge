@@ -173,3 +173,16 @@ test("malformed global library data is preserved and storage failures are visibl
   const result = writePocketFriendLibrary(failing, mergePocketLibraryContacts([], [makePocketContact(profile("阿禾"))]));
   assert.match(result.storageWarning, /暂未保存/); assert.equal(result.characters.length, 1);
 });
+
+test("friend recognition parses optional age, birthday, zodiac and public signature", () => {
+  const parsed = parsePocketFriends(
+    JSON.stringify({
+      characters: [{ name: "顾晚晴", gender: "女", age: "22岁", birthday: "5月14日", signature: "周六也在上课", personality: "傲娇同学" }],
+    }),
+    { sources: [] },
+  );
+  assert.equal(parsed[0].age, 22);
+  assert.equal(parsed[0].birthday, "05-14");
+  assert.equal(parsed[0].zodiac, "金牛座");
+  assert.equal(parsed[0].signature, "周六也在上课");
+});
