@@ -19,6 +19,7 @@ import {
   POCKET_HORMONE_REST,
   POCKET_ZODIAC_COURAGE,
   POCKET_ZODIACS,
+  rollPocketZodiacTraits,
   zodiacFromMonthDay,
 } from "../src/pocketEmotionEngine.ts";
 import { emptyPocketState, makePocketContact, normalizePocketState } from "../src/pocketPhoneState.ts";
@@ -247,4 +248,51 @@ test("cycle start normalizes MM-DD and legacy YYYY-MM-DD and rolls cleanly acros
   // Non-leap year clamps Feb 29 to Feb 28 cleanly
   assert.equal(computeCycleInfo("02-29", "2025-02-28T10:00:00Z").day, 1);
   assert.equal(computeCycleInfo("02-29", "2025-03-01T10:00:00Z").day, 2);
+});
+
+test("rollPocketZodiacTraits jitters all 7 traits within ±10, clamps cleanly, and keeps existing overrides", () => {
+  const low = rollPocketZodiacTraits("白羊座", "普通朋友", () => 0);
+  const mid = rollPocketZodiacTraits("白羊座", "普通朋友", () => 0.5);
+  const high = rollPocketZodiacTraits("白羊座", "普通朋友", () => 0.999);
+  assert.equal(low.personality.warmth, 0.78);
+  assert.equal(low.courage, 78);
+  assert.equal(mid.personality.warmth, 0.88);
+  assert.equal(mid.courage, 88);
+  assert.equal(high.personality.warmth, 0.98);
+  assert.equal(high.courage, 98);
+
+  // Clamping at boundaries
+  const piscesHigh = rollPocketZodiacTraits("双鱼座", "敏感", () => 0.999);
+  assert.equal(piscesHigh.personality.sensitivity, 1);
+  const capricornLow = rollPocketZodiacTraits("摩羯座", "高冷", () => 0);
+  assert.equal(capricornLow.personality.warmth, 0);
+
+  // Same zodiac produces different 7-trait rolls within ±10 while preserving explicit overrides
+  let idxA = 0;
+  const seqA = [0.05, 0.9, 0.2, 0.8, 0.1, 0.7, 0.95];
+  const a = createInitialPocketEmotionProfile("普通朋友", "female", { zodiac: "白羊座" }, () => seqA[idxA++ % seqA.length]);
+  let idxB = 0;
+  const seqB = [0.85, 0.1, 0.75, 0.15, 0.9, 0.2, 0.05];
+  const b = createInitialPocketEmotionProfile("普通朋友", "female", { zodiac: "白羊座" }, () => seqB[idxB++ % seqB.length]);
+  assert.notDeepEqual(a.personality, b.personality);
+  assert.notEqual(a.courage, b.courage);
+
+  const base = effectivePocketPersonality({ zodiac: "白羊座" }, "普通朋友");
+  for (const profile of [a, b]) {
+    for (const key of Object.keys(base.personality)) {
+      const diff = Math.abs(Math.round(profile.personality[key] * 100) - Math.round(base.personality[key] * 100));
+      assert.ok(diff <= 10, `${key} diff ${diff} > 10`);
+    }
+    assert.ok(Math.abs(profile.courage - base.courage) <= 10);
+  }
+
+  const overridden = createInitialPocketEmotionProfile(
+    "普通朋友",
+    "female",
+    { zodiac: "白羊座", personality: { warmth: 0.3 }, courage: 20 },
+    () => 0.999,
+  );
+  assert.equal(overridden.personality.warmth, 0.3);
+  assert.equal(overridden.courage, 20);
+  assert.equal(overridden.personality.optimism, 0.92);
 });

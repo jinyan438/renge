@@ -40,6 +40,12 @@ test("creating a character requires a name and a role, and preserves the explici
   assert.equal(contact.messages[0].content, draft.greeting);
   assert.ok(contact.emotionProfile?.zodiac);
   assert.ok([0, 1, 2].includes(contact.emotionProfile?.proactiveLevel));
+  for (const axis of ["warmth", "sensitivity", "resilience", "optimism", "openness", "stubbornness"]) {
+    assert.equal(typeof contact.emotionProfile?.personality?.[axis], "number");
+    assert.ok(contact.emotionProfile.personality[axis] >= 0 && contact.emotionProfile.personality[axis] <= 1);
+  }
+  assert.equal(typeof contact.emotionProfile?.courage, "number");
+  assert.ok(contact.emotionProfile.courage >= 0 && contact.emotionProfile.courage <= 100);
   assert.equal(contact.emotionProfile?.cycleEnabled, true);
   assert.match(contact.emotionProfile?.cycleStart || "", /^\d{2}-\d{2}$/);
   const male = makePocketContact({ name: "阿林", gender: "male", avatar: "/touxiang/17.png", personality: "冷静话少", greeting: "", sourceLabel: "自定义角色" });

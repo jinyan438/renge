@@ -491,6 +491,26 @@ function pickZodiacForTraits(
   return pool[Math.floor(clamp(random(), 0, 0.999999999) * pool.length)].sign;
 }
 
+function randomTraitJitter(random: () => number, spread = 10): number {
+  return Math.floor(clamp(random(), 0, 0.999999999) * (spread * 2 + 1)) - spread;
+}
+
+export function rollPocketZodiacTraits(
+  zodiac: PocketZodiac | undefined,
+  personalityText?: string,
+  random: () => number = Math.random,
+): { personality: PocketEmotionPersonality; courage: number } {
+  const base = effectivePocketPersonality(zodiac ? { zodiac } : undefined, personalityText);
+  const personality = {} as PocketEmotionPersonality;
+  for (const { key } of POCKET_EMOTION_AXES) {
+    const basePct = Math.round(base.personality[key] * 100);
+    const pct = clamp(basePct + randomTraitJitter(random, 10), 0, 100);
+    personality[key] = round2(pct / 100);
+  }
+  const courage = clamp(Math.round(base.courage) + randomTraitJitter(random, 10), 0, 100);
+  return { personality, courage };
+}
+
 export function createInitialPocketEmotionProfile(
   personalityText?: string,
   gender: "female" | "male" = "female",
@@ -499,13 +519,15 @@ export function createInitialPocketEmotionProfile(
 ): PocketEmotionProfile {
   const inferred = inferTraitsFromPersonalityText(personalityText);
   const zodiac = existing?.zodiac ?? inferred.zodiac ?? pickZodiacForTraits(inferred.deltas, inferred.courage, random);
+  const rolled = rollPocketZodiacTraits(zodiac, personalityText, random);
+  const personality: Partial<PocketEmotionPersonality> = { ...rolled.personality, ...(existing?.personality || {}) };
   const proactiveLevel: PocketProactiveLevel = existing?.proactiveLevel
     ?? inferred.proactiveLevel
     ?? (Math.floor(clamp(random(), 0, 0.999999999) * 3) as PocketProactiveLevel);
   const base: PocketEmotionProfile = {
-    ...(existing?.personality ? { personality: existing.personality } : {}),
+    personality,
     zodiac,
-    ...(existing?.courage !== undefined ? { courage: existing.courage } : {}),
+    courage: existing?.courage ?? rolled.courage,
     ...(existing?.sleepTime ? { sleepTime: existing.sleepTime } : {}),
     ...(existing?.wakeTime ? { wakeTime: existing.wakeTime } : {}),
     proactiveLevel,

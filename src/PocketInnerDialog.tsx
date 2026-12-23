@@ -15,6 +15,7 @@ import {
   POCKET_HORMONE_REST,
   POCKET_ZODIACS,
   randomPocketCycleStart,
+  rollPocketZodiacTraits,
   type PocketEmotionCurvePoint,
   type PocketEmotionProfile,
   type PocketProactiveLevel,
@@ -158,7 +159,15 @@ export function PocketPhoneInner({
               <select
                 id="pocket-emotion-zodiac"
                 value={person.emotionProfile?.zodiac || ""}
-                onChange={event => patchProfile({ zodiac: (event.target.value || undefined) as PocketZodiac | undefined })}
+                onChange={event => {
+                  const nextZodiac = (event.target.value || undefined) as PocketZodiac | undefined;
+                  if (!nextZodiac) {
+                    patchProfile({ zodiac: undefined, personality: undefined, courage: undefined });
+                    return;
+                  }
+                  const rolled = rollPocketZodiacTraits(nextZodiac, person.personality);
+                  patchProfile({ zodiac: nextZodiac, personality: rolled.personality, courage: rolled.courage });
+                }}
               >
                 <option value="">自动（{inferred.zodiac || "默认"}）</option>
                 {POCKET_ZODIACS.map(sign => <option key={sign} value={sign}>{sign}</option>)}
