@@ -280,10 +280,14 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
         const innerState = {
           ...turn.innerState,
           emotion: finalizePocketEmotionTurn(actor.innerState?.emotion, turn.innerState.hormones, {
-            nowIso: pocketWechatNow(latest.wechatClock!), profile: effectiveEmotionProfileForGender(actor.emotionProfile, actorGender), personalityText: actor.personality,
+            nowIso: pocketWechatNow(latest.wechatClock!),
+            profile: effectiveEmotionProfileForGender(actor.emotionProfile, actorGender),
+            personalityText: actor.personality,
             previousHormones: actor.innerState?.monologue ? actor.innerState.hormones : undefined,
-            // A regenerated answer must not score the same user messages twice.
-            incomingTexts: round ? [] : pending.map(message => message.content),
+            relationDelta: turn.emotionUpdate?.relationDelta,
+            bodyDelta: turn.emotionUpdate?.bodyDelta,
+            fear: turn.emotionUpdate?.fear,
+            trigger: turn.emotionUpdate?.trigger,
           }),
         };
         // Parse each text independently. Multi-line text inside one item stays intact.

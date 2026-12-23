@@ -3,7 +3,6 @@ import type { PocketConversation, PocketGroupMember, PocketMessage, PocketState 
 import {
   applyEmotionEventToHormones,
   applyPocketEmotionEvent,
-  classifyPocketEmotionEvent,
   computePocketEmotionSnapshot,
   createDefaultEmotionState,
   decayEmotionState,
@@ -12,7 +11,9 @@ import {
   formatPocketEmotionPromptContext,
   normalizePocketEmotionState,
   POCKET_HORMONE_REST,
+  type PocketEmotionBody,
   type PocketEmotionProfile,
+  type PocketEmotionRelation,
   type PocketEmotionState,
 } from "./pocketEmotionEngine.ts";
 
@@ -30,7 +31,13 @@ export const POCKET_HORMONES = [
 export type PocketHormones = Record<typeof POCKET_HORMONES[number]["key"], number>;
 export type PocketInnerState = { monologue: string; hormones: PocketHormones; previousHormones?: PocketHormones; emotion?: PocketEmotionState; updatedAt: string };
 export type PocketInnerEntry = { id: string; roundId?: string; wechatTime?: string; content: string; createdAt: string; speaker: Pick<PocketGroupMember, "id" | "name" | "avatar"> };
-export type PocketInnerTurn = { texts: string[]; speak: boolean; innerState: PocketInnerState };
+export type PocketSemanticEmotionDelta = {
+  relationDelta?: Partial<PocketEmotionRelation>;
+  bodyDelta?: Partial<PocketEmotionBody>;
+  fear?: { value: number; why: string } | null;
+  trigger?: string;
+};
+export type PocketInnerTurn = { texts: string[]; speak: boolean; innerState: PocketInnerState; emotionUpdate?: PocketSemanticEmotionDelta };
 export type PocketContextRecord = PocketMessage & { innerMonologue?: true };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
@@ -103,6 +110,58 @@ export function parsePocketHormoneFields(value: unknown): PocketHormones | undef
   return modelHormones(value);
 }
 
+const clampDelta = (value: number, limit: number) => Math.round(Math.max(-limit, Math.min(limit, value)) * 10) / 10;
+const RELATION_DELTA_KEYS: ReadonlyArray<keyof PocketEmotionRelation> = ["affection", "trust", "dependence", "security", "rapport"];
+const BODY_DELTA_KEYS: ReadonlyArray<keyof PocketEmotionBody> = ["stamina", "sleepiness", "hunger", "health"];
+
+function sanitizeSemanticDeltaObject<K extends string>(
+  raw: unknown,
+  keys: ReadonlyArray<K>,
+  limitOf: (key: K) => number,
+): Partial<Record<K, number>> | undefined {
+  if (!object(raw)) return undefined;
+  const out: Partial<Record<K, number>> = {};
+  let found = false;
+  for (const key of keys) {
+    const value = raw[key];
+    if (typeof value !== "number" || !Number.isFinite(value)) continue;
+    out[key] = clampDelta(value, limitOf(key));
+    found = true;
+  }
+  return found ? out : undefined;
+}
+
+export function parsePocketSemanticEmotionDelta(candidate: Record<string, unknown>): PocketSemanticEmotionDelta | undefined {
+  const relationDelta = sanitizeSemanticDeltaObject(candidate.relationDelta, RELATION_DELTA_KEYS, () => 8);
+  const bodyDelta = sanitizeSemanticDeltaObject(candidate.bodyDelta, BODY_DELTA_KEYS, key => key === "health" ? 8 : 25);
+
+  let fear: PocketSemanticEmotionDelta["fear"];
+  if (candidate.fear === null || candidate.fear === 0) {
+    fear = null;
+  } else if (object(candidate.fear) && typeof candidate.fear.value === "number" && Number.isFinite(candidate.fear.value)) {
+    const clampedValue = Math.round(Math.max(0, Math.min(100, candidate.fear.value)) * 10) / 10;
+    const why = typeof candidate.fear.why === "string" ? candidate.fear.why.trim().slice(0, 40) : "";
+    fear = clampedValue < 20 || !why ? null : { value: clampedValue, why };
+  }
+
+  const rawTrigger = typeof candidate.trigger === "string"
+    ? candidate.trigger
+    : typeof candidate.emotionTrigger === "string"
+      ? candidate.emotionTrigger
+      : object(candidate.event) && typeof candidate.event.why === "string"
+        ? candidate.event.why
+        : undefined;
+  const trigger = rawTrigger?.trim() ? rawTrigger.trim().slice(0, 40) : undefined;
+
+  if (!relationDelta && !bodyDelta && fear === undefined && !trigger) return undefined;
+  return {
+    ...(relationDelta ? { relationDelta } : {}),
+    ...(bodyDelta ? { bodyDelta } : {}),
+    ...(fear !== undefined ? { fear } : {}),
+    ...(trigger ? { trigger } : {}),
+  };
+}
+
 function parseWechatPayload(value: unknown, previous: PocketInnerState | undefined, group: boolean): PocketInnerTurn {
   if (object(value)) {
     const inner = object(value.innerState) ? value.innerState : {};
@@ -114,7 +173,13 @@ function parseWechatPayload(value: unknown, previous: PocketInnerState | undefin
   if (!object(value) || group && typeof value.speak !== "boolean" || !Array.isArray(value.texts) || value.texts.length > 4 || value.texts.some(text => typeof text !== "string" || !text.trim()) || (!group || value.speak) && !value.texts.length || group && value.speak === false && value.texts.length) throw new PocketWechatFormatError("微信消息格式有误，请重试。");
   const hormones = modelHormones(value.hormones);
   if (!hormones || typeof value.innerMonologue !== "string" || !value.innerMonologue.trim()) throw new PocketWechatFormatError("这次缺少内心独白或完整的 9 项激素状态，请重试。");
-  return { texts: value.texts.map(text => (text as string).trim()), speak: !group || value.speak === true, innerState: { monologue: value.innerMonologue.trim().slice(0, 1600), hormones, updatedAt: new Date().toISOString(), ...(previous?.monologue ? { previousHormones: previous.hormones } : {}) } };
+  const emotionUpdate = parsePocketSemanticEmotionDelta(value);
+  return {
+    texts: value.texts.map(text => (text as string).trim()),
+    speak: !group || value.speak === true,
+    innerState: { monologue: value.innerMonologue.trim().slice(0, 1600), hormones, updatedAt: new Date().toISOString(), ...(previous?.monologue ? { previousHormones: previous.hormones } : {}) },
+    ...(emotionUpdate ? { emotionUpdate } : {}),
+  };
 }
 
 export function parsePocketWechatTurn(raw: string, previous?: PocketInnerState, group = false): PocketInnerTurn {
@@ -138,17 +203,13 @@ export function pocketHormoneUpdatePrompt(state?: PocketInnerState, prompts?: Po
 export function pocketEmotionPrompt(
   state?: PocketInnerState,
   prompts?: PocketPromptOverrides,
-  context?: { profile?: PocketEmotionProfile; personalityText?: string; pendingTexts?: string[]; nowIso?: string },
+  context?: { profile?: PocketEmotionProfile; personalityText?: string; nowIso?: string },
 ) {
   const candidateIso = context?.nowIso || state?.updatedAt;
   const nowIso = candidateIso && Number.isFinite(Date.parse(candidateIso)) ? candidateIso : new Date().toISOString();
   const { sleepTime } = effectivePocketPersonality(context?.profile, context?.personalityText);
   const hormones = state?.hormones || POCKET_HORMONE_REST;
-  let emotionState = state?.emotion ? decayEmotionState(state.emotion, nowIso, sleepTime) : createDefaultEmotionState(nowIso, sleepTime);
-  for (const text of context?.pendingTexts || []) {
-    const hit = classifyPocketEmotionEvent(text);
-    if (hit) emotionState = applyPocketEmotionEvent(emotionState, hit.kind, hit.intensity, hit.why, nowIso, context?.profile, context?.personalityText);
-  }
+  const emotionState = state?.emotion ? decayEmotionState(state.emotion, nowIso, sleepTime) : createDefaultEmotionState(nowIso, sleepTime);
   const snapshot = computePocketEmotionSnapshot(hormones, emotionState, context?.profile, nowIso, context?.personalityText, state?.emotion?.lastAt || state?.updatedAt);
   return renderPocketPrompt("wechat.emotion", prompts, { emotion: formatPocketEmotionPromptContext(snapshot) });
 }
@@ -157,7 +218,7 @@ export function pocketInnerGenerationPrompt(
   state?: PocketInnerState,
   group = false,
   prompts?: PocketPromptOverrides,
-  emotionContext?: { profile?: PocketEmotionProfile; personalityText?: string; pendingTexts?: string[]; nowIso?: string },
+  emotionContext?: { profile?: PocketEmotionProfile; personalityText?: string; nowIso?: string },
 ) {
   return [
     renderPocketPrompt("wechat.inner", prompts),

@@ -94,7 +94,7 @@ export const POCKET_PROMPTS = [
     "id": "wechat.output",
     "group": "微信",
     "title": "回复 JSON 输出格式",
-    "defaultText": "输出规则：只输出合法 JSON，不附解释或 Markdown。格式示例：{{{speakField}}\"texts\":[\"实际发送的短消息\"],\"innerMonologue\":\"角色内心独白\",\"hormones\":{\"dopamine\":40,\"serotonin\":43,\"endorphins\":46,\"oxytocin\":49,\"cortisol\":52,\"norepinephrine\":55,\"gaba\":58,\"sexHormones\":61,\"thyroid\":64}}。示例数值只用于说明格式，不得照抄，实际 9 项都必须是 0~100 的数字。texts 只包含实际微信消息，1~4 条，不含独白、激素、标签或旁白；{{silenceRule}}"
+    "defaultText": "输出规则：只输出合法 JSON，不附解释或 Markdown。格式示例：{{{speakField}}\"texts\":[\"实际发送的短消息\"],\"innerMonologue\":\"角色内心独白\",\"hormones\":{\"dopamine\":40,\"serotonin\":43,\"endorphins\":46,\"oxytocin\":49,\"cortisol\":52,\"norepinephrine\":55,\"gaba\":58,\"sexHormones\":61,\"thyroid\":64}}。示例数值只用于说明格式，不得照抄，实际 9 项都必须是 0~100 的数字。可选语义字段：relationDelta（{\"affection\":0,\"trust\":0,\"security\":0,\"dependence\":0,\"rapport\":0}，各项 -8~8）、bodyDelta（{\"stamina\":0,\"sleepiness\":0,\"hunger\":0,\"health\":0}，体力/困倦/饥饿 -25~25、健康 -8~8）、fear（{\"value\":0~100,\"why\":\"原因\"} 或 null 清除惊惧）、trigger（简短情绪触因短语，不超过 40 字）；仅按角色对当前关系与语义的真实感受填写，不要按字面关键词套用（例如不喜欢或反感某人时听到“喜欢你/抱抱”应引起排斥与负向变化）。texts 只包含实际微信消息，1~4 条，不含独白、激素、标签或旁白；{{silenceRule}}"
   },
   {
     "id": "wechat.hormones",
@@ -118,7 +118,7 @@ export const POCKET_PROMPTS = [
     "id": "wechat.emotion",
     "group": "微信",
     "title": "情绪引擎状态参考",
-    "defaultText": "【当前情绪引擎状态】\n{{emotion}}\n上述情绪状态由 9 项激素、昼夜节律、关系底色与近期触因综合推演。若外显表情与内心真实情绪不同，聊天消息体现外显语气，内心独白体现真实感受；不在消息中报告数值、维度名或引擎规则。"
+    "defaultText": "【当前情绪引擎状态】\n{{emotion}}\n上述情绪状态由 9 项激素、昼夜节律、关系底色与近期触因综合推演。所有情绪与关系变化都应完全基于语义语境和角色本人对对方的真实态度判断，而非字面关键词（例如听到不喜欢或反感的人说“抱抱”“喜欢你”反而会觉得冒犯、恶心或排斥，从而拉高皮质醇并降低好感/安全感）。若外显表情与内心真实情绪不同，聊天消息体现外显语气，内心独白体现真实感受；不在消息中报告数值、维度名或引擎规则。"
   },
   {
     "id": "phone.time",

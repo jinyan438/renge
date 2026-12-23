@@ -4,8 +4,6 @@ import {
   applyEmotionEventToHormones,
   applyHormonesToEmotionState,
   applyPocketEmotionEvent,
-  classifyPocketEmotionEvent,
-  classifyPocketEmotionEvents,
   computeCycleInfo,
   computeDecayedHormoneHint,
   computePocketEmotionSnapshot,
@@ -30,19 +28,6 @@ import { emptyPocketState, makePocketContact, normalizePocketState } from "../sr
 import { buildSharedPocketConversation } from "../src/pocketPhoneContext.ts";
 import { pocketNotesConversation } from "../src/pocketNotesState.ts";
 import { pocketMomentActors } from "../src/pocketMomentsState.ts";
-
-test("event classifier handles CN/EN triggers, attachments, voice transcripts, and weak-word subject guard", () => {
-  assert.equal(classifyPocketEmotionEvent("你今天真好看")?.kind, "praise");
-  assert.equal(classifyPocketEmotionEvent("我好想你，抱抱")?.kind, "hug");
-  assert.equal(classifyPocketEmotionEvent("今天天气不错"), null);
-  assert.equal(classifyPocketEmotionEvent("你今天真不错")?.kind, "praise");
-  assert.equal(classifyPocketEmotionEvent("外面打雷了")?.kind, "thunder");
-  assert.equal(classifyPocketEmotionEvent("goodnight, off to bed")?.kind, "goodnight");
-  assert.equal(classifyPocketEmotionEvent("watching a scary movie")?.kind, "horror");
-  assert.deepEqual(classifyPocketEmotionEvent("[转账:520:给你买奶茶]"), { kind: "hug", intensity: 1, why: "转账", label: "亲近" });
-  assert.equal(classifyPocketEmotionEvent("[语音:8:你今天真温柔]")?.kind, "praise");
-  assert.equal(classifyPocketEmotionEvent("[位置:花店门口:梧桐街12号]")?.kind, "miss");
-});
 
 test("persona text auto-infers zodiac from birthday, stubbornness, courage, and night-owl routine", () => {
   assert.equal(zodiacFromMonthDay(6, 15), "双子座");
@@ -158,9 +143,11 @@ test("finalizePocketEmotionTurn, normalization, and cross-app Notes/Moments sync
     nowIso: "2026-10-08T15:00:00Z",
     profile,
     personalityText: contact.personality,
-    incomingTexts: ["随便你"],
+    trigger: "冷淡敷衍",
   });
   assert.equal(emotion.events.length, 1);
+  assert.equal(emotion.events[0].kind, "semantic");
+  assert.equal(emotion.events[0].why, "冷淡敷衍");
   assert.equal(emotion.curve.length, 1);
   assert.deepEqual(normalizePocketEmotionState(JSON.parse(JSON.stringify(emotion))), emotion);
 
@@ -348,19 +335,58 @@ test("bidirectional emotion engine <-> hormone coupling updates relation, body, 
   const unchanged = applyHormonesToEmotionState(baseState, POCKET_HORMONE_REST, POCKET_HORMONE_REST);
   assert.equal(unchanged, baseState);
 
-  // Multi-event classifier extracts multiple distinct triggers in one turn
-  const multi = classifyPocketEmotionEvents("哈哈你今天真好看，好想抱抱你");
-  assert.ok(multi.length >= 3);
-  assert.ok(multi.some(e => e.kind === "hug"));
-  assert.ok(multi.some(e => e.kind === "praise"));
-  assert.ok(multi.some(e => e.kind === "tease"));
+  // Disliked person hearing "抱抱/喜欢你": pure AI-semantic repulsion lowers relation without keyword boost
+  const dislikedBase = {
+    ...baseState,
+    relation: { affection: 28, trust: 30, security: 35, dependence: 18, rapport: 22 },
+  };
+  const repulsion = finalizePocketEmotionTurn(dislikedBase, {
+    ...POCKET_HORMONE_REST,
+    cortisol: 72,
+    norepinephrine: 62,
+    oxytocin: 22,
+    serotonin: 26,
+    dopamine: 25,
+    gaba: 28,
+  }, {
+    nowIso: t0,
+    previousHormones: POCKET_HORMONE_REST,
+    relationDelta: { affection: -6, trust: -5, security: -5, dependence: -3, rapport: -4 },
+    trigger: "被反感的人说喜欢，感到恶心",
+  });
+  assert.ok(repulsion.relation.affection < dislikedBase.relation.affection);
+  assert.ok(repulsion.relation.trust < dislikedBase.relation.trust);
+  assert.ok(repulsion.relation.security < dislikedBase.relation.security);
+  assert.ok(repulsion.relation.dependence < dislikedBase.relation.dependence);
+  assert.ok(repulsion.relation.rapport < dislikedBase.relation.rapport);
+  assert.equal(repulsion.events[0].kind, "semantic");
+  assert.equal(repulsion.events[0].why, "被反感的人说喜欢，感到恶心");
 
-  // tease event builds rapport and affection
-  const afterTease = applyPocketEmotionEvent(baseState, "tease", 1.0, "哈哈", t0);
-  assert.ok(afterTease.relation.rapport > baseState.relation.rapport);
-  assert.ok(afterTease.relation.affection > baseState.relation.affection);
+  // Semantic relationDelta wins on opposing direction (e.g. external danger raises cortisol yet trust rises)
+  const dangerBonded = finalizePocketEmotionTurn(baseState, {
+    ...POCKET_HORMONE_REST,
+    cortisol: 75,
+    norepinephrine: 70,
+  }, {
+    nowIso: t0,
+    previousHormones: POCKET_HORMONE_REST,
+    relationDelta: { trust: 5 },
+    fear: { value: 64, why: "暗巷异响" },
+    trigger: "一起躲开危险",
+  });
+  assert.equal(dangerBonded.relation.trust, baseState.relation.trust + 5);
+  assert.equal(dangerBonded.fear?.why, "暗巷异响");
+  assert.equal(dangerBonded.fear?.value, 64);
 
-  // Emotion event -> hormones deterministic coupling scales with courage/sensitivity
+  // fear: null clears active fear
+  const relieved = finalizePocketEmotionTurn(dangerBonded, POCKET_HORMONE_REST, {
+    nowIso: "2026-10-08T14:02:00Z",
+    previousHormones: { ...POCKET_HORMONE_REST, cortisol: 75, norepinephrine: 70 },
+    fear: null,
+  });
+  assert.equal(relieved.fear, undefined);
+
+  // Structured fear hormone delta scales with courage
   const timidScared = applyEmotionEventToHormones(POCKET_HORMONE_REST, "horror", 1.0, { courage: 15 });
   const braveScared = applyEmotionEventToHormones(POCKET_HORMONE_REST, "horror", 1.0, { courage: 85 });
   assert.ok(timidScared.norepinephrine > braveScared.norepinephrine);
@@ -403,5 +429,10 @@ test("bidirectional emotion engine <-> hormone coupling updates relation, body, 
     t0,
   );
   assert.equal(sleepyCalm.inner, "困到走神");
-  assert.match(formatPocketEmotionPromptContext(sleepyCalm), /情绪与激素联动参考/);
+  const promptCtx = formatPocketEmotionPromptContext(sleepyCalm);
+  assert.match(promptCtx, /情绪与激素联动参考/);
+
+  const semanticCtx = formatPocketEmotionPromptContext(computePocketEmotionSnapshot(POCKET_HORMONE_REST, repulsion, undefined, t0));
+  assert.match(semanticCtx, /近期情绪触因：被反感的人说喜欢，感到恶心/);
+  assert.doesNotMatch(semanticCtx, /情绪触因\(/);
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { POCKET_HORMONE_REST } from "../src/pocketEmotionEngine.ts";
+import { createDefaultEmotionState, POCKET_HORMONE_REST } from "../src/pocketEmotionEngine.ts";
 import {
   applyMainChatEmotionUpdateToState,
   parseMainChatEmotionSyncPayload,
@@ -64,13 +64,11 @@ test("resolveMainChatEmotionTargets respects mode gating, card binding, name men
   const xhsOnly = { ...makePocketContact({ name: "橘子网友", personality: "网友", greeting: "", sourceLabel: "小红书" }), sourceXiaohongshuActorId: "xhs-1" };
   const state = { ...emptyPocketState(), contacts: [hero, friend, xhsOnly] };
 
-  // ai mode never updates contacts
   assert.deepEqual(
     resolveMainChatEmotionTargets(state, { mode: "ai", roleplayCharacterCardId: "card-1", latestUser: "林月你好", finalAssistant: "林月笑了笑" }),
     [],
   );
 
-  // roleplay matches cardId + direct mention (ignoring absence cue "别告诉")
   const matched = resolveMainChatEmotionTargets(state, {
     mode: "roleplay",
     roleplayCharacterCardId: "card-1",
@@ -80,7 +78,6 @@ test("resolveMainChatEmotionTargets respects mode gating, card binding, name men
   });
   assert.deepEqual(matched.map(c => c.id), [hero.id]);
 
-  // Direct mention of friend includes them; XHS-only contact is excluded from mention matching
   const withFriend = resolveMainChatEmotionTargets(state, {
     mode: "roleplay",
     roleplayCharacterCardId: "card-1",
@@ -89,14 +86,12 @@ test("resolveMainChatEmotionTargets respects mode gating, card binding, name men
   });
   assert.deepEqual(withFriend.map(c => c.id), [hero.id, friend.id]);
 
-  // Fallback to single non-XHS contact when roleplay has no explicit match
   const soloState = { ...emptyPocketState(), contacts: [hero, xhsOnly] };
   assert.deepEqual(
     resolveMainChatEmotionTargets(soloState, { mode: "roleplay", latestUser: "下雨了", finalAssistant: "撑伞回家。" }).map(c => c.id),
     [hero.id],
   );
 
-  // persona / multi match by assistantSpeakerNames
   assert.deepEqual(
     resolveMainChatEmotionTargets(state, { mode: "persona", assistantSpeakerNames: ["周晴"], latestUser: "hi", finalAssistant: "hey" }).map(c => c.id),
     [friend.id],
@@ -107,37 +102,37 @@ test("resolveMainChatEmotionTargets respects mode gating, card binding, name men
   );
 });
 
-test("parseMainChatEmotionSyncPayload handles clean/wrapped JSON, clamping, fallback monologue, and rejects invalid hormones", () => {
+test("parseMainChatEmotionSyncPayload handles clean/wrapped JSON, clamping, fear, trigger, fallback monologue, and rejects invalid hormones", () => {
   const prev = { monologue: "之前的想法", hormones: { ...POCKET_HORMONE_REST }, updatedAt: "2026-10-08T10:00:00Z" };
   const validRaw = JSON.stringify({
-    innerMonologue: "听他这么说心里一暖",
-    hormones: { ...POCKET_HORMONE_REST, dopamine: 70, oxytocin: 68, serotonin: 65, cortisol: 12 },
-    relationDelta: { affection: 12, trust: -99, unknown: 5 },
+    innerMonologue: "听他这么说一阵反胃",
+    hormones: { ...POCKET_HORMONE_REST, dopamine: 22, oxytocin: 18, serotonin: 20, cortisol: 78, norepinephrine: 65 },
+    relationDelta: { affection: -14, trust: -9, unknown: 5 },
     bodyDelta: { stamina: -40, health: -20 },
-    event: { kind: "praise", why: "夸奖" },
+    fear: { value: 120, why: "让人不适的逼近" },
+    trigger: "被讨厌的人示爱",
   });
   const parsed = parseMainChatEmotionSyncPayload(`<think>reasoning</think>\n\`\`\`json\n${validRaw}\n\`\`\``, prev);
   assert.ok(parsed);
-  assert.equal(parsed.monologue, "听他这么说心里一暖");
-  assert.equal(parsed.hormones.dopamine, 70);
+  assert.equal(parsed.monologue, "听他这么说一阵反胃");
+  assert.equal(parsed.hormones.cortisol, 78);
   assert.equal(parsed.previousHormones?.dopamine, POCKET_HORMONE_REST.dopamine);
-  assert.equal(parsed.relationDelta?.affection, 6);
-  assert.equal(parsed.relationDelta?.trust, -6);
+  assert.equal(parsed.relationDelta?.affection, -8);
+  assert.equal(parsed.relationDelta?.trust, -8);
   assert.equal(parsed.bodyDelta?.stamina, -25);
   assert.equal(parsed.bodyDelta?.health, -8);
-  assert.deepEqual(parsed.event, { kind: "praise", intensity: 1, why: "夸奖" });
+  assert.deepEqual(parsed.fear, { value: 100, why: "让人不适的逼近" });
+  assert.equal(parsed.trigger, "被讨厌的人示爱");
 
-  // Missing monologue falls back safely when 9 hormones are valid
   const noMono = parseMainChatEmotionSyncPayload(JSON.stringify({ hormones: { ...POCKET_HORMONE_REST, dopamine: 60 } }), prev);
   assert.equal(noMono?.monologue, "之前的想法");
 
-  // Incomplete hormones are rejected
   const bad = { ...POCKET_HORMONE_REST };
   delete bad.gaba;
   assert.equal(parseMainChatEmotionSyncPayload(JSON.stringify({ innerMonologue: "x", hormones: bad })), null);
 });
 
-test("syncPocketEmotionFromMainChat updates innerState and group mirrors, dedupes, falls back deterministically, and honors concurrency guards", async (t) => {
+test("syncPocketEmotionFromMainChat uses pure AI semantics (including repulsion on unwanted affection), skips regex fallback on failure, and honors concurrency guards", async (t) => {
   const sessionId = "main-sync-test";
   const env = installMockStorageAndWindow();
   const originalFetch = globalThis.fetch;
@@ -152,7 +147,14 @@ test("syncPocketEmotionFromMainChat updates innerState and group mirrors, dedupe
   });
 
   const nowIso = "2026-10-08T15:00:00Z";
-  const hero = makePocketContact({ name: "奶糖", personality: "热情开朗", greeting: "", sourceLabel: "角色卡", sourceCharacterCardId: "card-hero" });
+  const dislikedBase = {
+    ...createDefaultEmotionState(nowIso),
+    relation: { affection: 25, trust: 28, dependence: 15, security: 32, rapport: 20 },
+  };
+  const hero = {
+    ...makePocketContact({ name: "奶糖", personality: "界限感极强，极度反感不熟的人强行亲近", greeting: "", sourceLabel: "角色卡", sourceCharacterCardId: "card-hero" }),
+    innerState: { monologue: "希望别再来烦我", hormones: { ...POCKET_HORMONE_REST }, emotion: dislikedBase, updatedAt: nowIso },
+  };
   const group = makePocketGroup("小群", [hero], "小月");
   const initialState = {
     ...emptyPocketState(),
@@ -169,9 +171,10 @@ test("syncPocketEmotionFromMainChat updates innerState and group mirrors, dedupe
       choices: [{
         message: {
           content: JSON.stringify({
-            innerMonologue: "被他这么夸还是有点开心",
-            hormones: { ...POCKET_HORMONE_REST, dopamine: 72, oxytocin: 66, serotonin: 68, cortisol: 10 },
-            event: { kind: "praise", why: "主剧情夸奖" },
+            innerMonologue: "好恶心，根本不想被他碰",
+            hormones: { ...POCKET_HORMONE_REST, dopamine: 20, oxytocin: 18, serotonin: 22, cortisol: 76, norepinephrine: 64, gaba: 26 },
+            relationDelta: { affection: -6, trust: -5, security: -6 },
+            trigger: "被讨厌的人说喜欢和抱抱",
           }),
         },
       }],
@@ -186,9 +189,9 @@ test("syncPocketEmotionFromMainChat updates innerState and group mirrors, dedupe
     roleplayCharacterCardId: "card-hero",
     roleplayCharacterNames: ["奶糖"],
     assistantMessageId: "msg-1",
-    latestUser: "你今天真好看，抱抱",
-    finalAssistant: "奶糖耳尖微微发红。",
-    nowIso,
+    latestUser: "抱抱，我好喜欢你",
+    finalAssistant: "奶糖冷冷退开一步。",
+    nowIso: "2026-10-08T15:02:00Z",
   };
 
   const didSync = await syncPocketEmotionFromMainChat(baseHost);
@@ -197,10 +200,14 @@ test("syncPocketEmotionFromMainChat updates innerState and group mirrors, dedupe
 
   const after = readPocketSessionState(sessionId);
   const updatedHero = after.contacts[0];
-  assert.equal(updatedHero.innerState?.monologue, "被他这么夸还是有点开心");
-  assert.equal(updatedHero.innerState?.hormones.dopamine, 72);
-  assert.ok((updatedHero.innerState?.emotion?.relation.affection ?? 0) > 65);
-  assert.equal(updatedHero.innerState?.emotion?.curve.length, 1);
+  assert.equal(updatedHero.innerState?.monologue, "好恶心，根本不想被他碰");
+  assert.equal(updatedHero.innerState?.hormones.cortisol, 76);
+  assert.ok(updatedHero.innerState.emotion.relation.affection < 25);
+  assert.ok(updatedHero.innerState.emotion.relation.trust < 28);
+  assert.ok(updatedHero.innerState.emotion.relation.security < 32);
+  assert.equal(updatedHero.innerState.emotion.events.at(-1)?.kind, "semantic");
+  assert.equal(updatedHero.innerState.emotion.events.at(-1)?.why, "被讨厌的人说喜欢和抱抱");
+  assert.equal(updatedHero.innerState.emotion.curve.length, 1);
   assert.equal(updatedHero.innerHistory, undefined);
   assert.deepEqual(after.groups[0].members[0].innerState, updatedHero.innerState);
   assert.ok(env.events.some(e => e?.kind === "phone" && e?.sessionId === sessionId));
@@ -209,20 +216,18 @@ test("syncPocketEmotionFromMainChat updates innerState and group mirrors, dedupe
   assert.equal(await syncPocketEmotionFromMainChat(baseHost), false);
   assert.equal(calls, 1);
 
-  // LLM failure falls back to deterministic event + hormone update when baseline exists
+  // LLM failure must NOT fall back to keyword regex mutation
   globalThis.fetch = async () => { throw new Error("network down"); };
-  const prevDopamine = updatedHero.innerState.hormones.dopamine;
-  const fallbackOk = await syncPocketEmotionFromMainChat({
+  const snapshotBeforeFailure = JSON.parse(JSON.stringify(readPocketSessionState(sessionId).contacts[0].innerState));
+  const failedOk = await syncPocketEmotionFromMainChat({
     ...baseHost,
     assistantMessageId: "msg-2",
-    latestUser: "想你了，抱抱",
-    finalAssistant: "奶糖轻轻靠了过来。",
+    latestUser: "想你了，抱抱，你真好看",
+    finalAssistant: "奶糖没有说话。",
     nowIso: "2026-10-08T15:05:00Z",
   });
-  assert.equal(fallbackOk, true);
-  const afterFallback = readPocketSessionState(sessionId).contacts[0];
-  assert.ok(afterFallback.innerState.hormones.dopamine > prevDopamine);
-  assert.equal(afterFallback.innerState.previousHormones.dopamine, prevDopamine);
+  assert.equal(failedOk, false);
+  assert.deepEqual(readPocketSessionState(sessionId).contacts[0].innerState, snapshotBeforeFailure);
 
   // Busy WeChat task guard skips overwriting
   const runtime = getPocketSessionRuntime(sessionId);
@@ -232,7 +237,7 @@ test("syncPocketEmotionFromMainChat updates innerState and group mirrors, dedupe
     ...baseHost,
     assistantMessageId: "msg-3",
     latestUser: "喜欢你",
-    finalAssistant: "嗯！",
+    finalAssistant: "滚开。",
     nowIso: "2026-10-08T15:10:00Z",
   }), false);
   assert.equal(readPocketSessionState(sessionId).contacts[0].innerState.updatedAt, beforeBusy);
@@ -254,7 +259,7 @@ test("syncPocketEmotionFromMainChat updates innerState and group mirrors, dedupe
     ...baseHost,
     assistantMessageId: "msg-4",
     latestUser: "夸夸你",
-    finalAssistant: "开心",
+    finalAssistant: "别碰我。",
     nowIso: "2026-10-08T15:15:00Z",
   }), false);
   assert.equal(readPocketSessionState(sessionId).contacts[0].innerState.monologue, "微信最新独白");
@@ -263,6 +268,7 @@ test("syncPocketEmotionFromMainChat updates innerState and group mirrors, dedupe
   const direct = applyMainChatEmotionUpdateToState(initialState, hero.id, {
     monologue: "直接更新",
     hormones: { ...POCKET_HORMONE_REST, oxytocin: 80 },
+    trigger: "坦诚相待",
   }, { nowIso });
   assert.equal(direct.contacts[0].innerState.monologue, "直接更新");
   assert.equal(direct.groups[0].members[0].innerState.hormones.oxytocin, 80);

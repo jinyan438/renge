@@ -833,7 +833,6 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
     pocketInnerGenerationPrompt(group ? speaker!.innerState : contact.innerState, group, prompts, {
       profile: effectiveEmotionProfileForGender(group ? speaker!.emotionProfile : contact.emotionProfile, activeGender),
       personalityText: group ? speaker!.personality : contact.personality,
-      pendingTexts: pending.map(message => message.content),
       nowIso,
     }),
   ].filter(Boolean).join("\n\n");

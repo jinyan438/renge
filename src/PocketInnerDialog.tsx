@@ -358,7 +358,7 @@ export function PocketPhoneInner({
               {snapshot.events.length > 0 && (
                 <div className="pocket-emotion-events">
                   {snapshot.events.slice(-4).reverse().map((event, idx) => (
-                    <span key={`${event.at}:${idx}`}>{POCKET_EMOTION_EVENT_LABELS[event.kind]}{event.why ? ` · ${event.why}` : ""}</span>
+                    <span key={`${event.at}:${idx}`}>{event.kind === "semantic" && event.why ? event.why : `${POCKET_EMOTION_EVENT_LABELS[event.kind]}${event.why ? ` · ${event.why}` : ""}`}</span>
                   ))}
                 </div>
               )}

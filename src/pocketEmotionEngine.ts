@@ -119,6 +119,7 @@ export const POCKET_EMOTION_EVENT_LABELS = {
   horror: "恐怖",
   night_walk: "夜路",
   scare: "惊吓",
+  semantic: "情绪触因",
 } as const;
 
 export type PocketEmotionEventKind = keyof typeof POCKET_EMOTION_EVENT_LABELS;
@@ -278,48 +279,6 @@ const MEL_CURVE: readonly number[] = [
   12, 14, 18, 24, 32, 46, 66, 78,
 ];
 
-const CLASSIFY_RULES: ReadonlyArray<[RegExp, PocketEmotionEventKind, number]> = [
-  [/\[转账[:：][^\]]+\]/i, "hug", 1.0],
-  [/\[位置[:：][^\]]+\]/i, "miss", 0.7],
-  [/鬼片|恐怖片|鬼故事|灵异/i, "horror", 1.0],
-  [/打雷|闪电|雷阵雨/i, "thunder", 0.9],
-  [/一个人走|走夜路|黑漆漆/i, "night_walk", 0.8],
-  [/别的女生|前女友|女同事|主播|擦边|美女/i, "cold", 0.5],
-  [/晚安|睡了|我去睡|先睡/i, "goodnight", 0.8],
-  [/想你|想我|抱抱|抱一下|亲亲|贴贴|黏|在一起/i, "hug", 1.0],
-  [/在吗|人呢|理我|怎么不回|怎么不理/i, "miss", 0.8],
-  [/可爱|好看|漂亮|喜欢你|爱你|厉害|真棒|不错|好听|好帅|温柔|聪明|谢谢|辛苦|乖/i, "praise", 1.0],
-  [/累|困|烦|难受|压力|加班|心情不好|难过|emo/i, "comfort", 1.0],
-  [/担心|没事吧|还好吗|别熬|早点睡|吃了吗|吃过没|多喝热水/i, "worry", 0.9],
-  [/笨|闭嘴|烦死|讨厌|滚|随便你|无语/i, "cold", 0.9],
-  [/哈哈|笑死|嘿嘿|hhh/i, "tease", 0.5],
-  [/吃|饭|面|外卖|饿|奶茶/i, "eat", 0.7],
-  [/躺|休息|眯一会|午睡/i, "rest", 0.7],
-  [/还没睡|半夜|一点多|两点/i, "late_night", 0.8],
-  [/厉害吧|我做的|我弄好了|成功/i, "proud", 0.9],
-  [/逗|调戏|欺负/i, "tease", 0.7],
-  [/吓死|吓你|背后有人/i, "scare", 0.95],
-  [/horror|scary movie|ghost story|haunted/i, "horror", 1.0],
-  [/thunder|lightning/i, "thunder", 0.9],
-  [/walking alone|walk alone|dark street|midnight walk/i, "night_walk", 0.8],
-  [/other girl|ex-girlfriend|female colleague|streamer|another woman/i, "cold", 0.5],
-  [/good night|goodnight|\bgn\b|going to sleep|off to bed/i, "goodnight", 0.8],
-  [/miss you|love you|hug|kiss|cuddle|hold me|thinking of you/i, "hug", 1.0],
-  [/are you there|you there|why no reply|no reply|answer me/i, "miss", 0.8],
-  [/cute|pretty|beautiful|awesome|well done|good job|so smart|thank you|thanks|love your/i, "praise", 1.0],
-  [/tired|sleepy|annoyed|stressed|exhausted|rough day|feel bad|not okay/i, "comfort", 1.0],
-  [/are you ok|you ok|worried|don't stay up|eat something|drink water|take care/i, "worry", 0.9],
-  [/stupid|shut up|annoying|whatever|get lost|so dumb/i, "cold", 0.9],
-  [/lol|lmao|haha|hehe/i, "tease", 0.5],
-  [/\beat\b|food|dinner|lunch|hungry|meal/i, "eat", 0.7],
-  [/\bnap\b|lie down|take a rest|resting/i, "rest", 0.7],
-  [/still awake|late night|\d\s?am\b|can't sleep/i, "late_night", 0.8],
-  [/i did it|i made it|i finished|it works/i, "proud", 0.9],
-  [/tease|bully|mess with/i, "tease", 0.7],
-];
-
-const WEAK_PRAISE_WORDS = new Set(["不错", "厉害", "好听", "真棒", "乖", "成功"]);
-const SUBJECT_PATTERN = /你|您|宝贝|老婆|老公|她|他|ta/i;
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
@@ -357,50 +316,6 @@ export function zodiacFromMonthDay(month: number, day: number): PocketZodiac | u
     }
   }
   return undefined;
-}
-
-export function classifyPocketEmotionEvents(
-  text: string,
-  maxEvents = 3,
-): Array<{ kind: PocketEmotionEventKind; intensity: number; why: string; label: string }> {
-  const raw = String(text || "").trim();
-  if (!raw || maxEvents <= 0) return [];
-  const voiceMatch = /^\[语音:\d+:([\s\S]+)\]$/.exec(raw);
-  const input = voiceMatch ? voiceMatch[1].trim() : raw;
-  const hasSubject = SUBJECT_PATTERN.test(input);
-  const bestByKind = new Map<PocketEmotionEventKind, { kind: PocketEmotionEventKind; intensity: number; why: string }>();
-  for (const [pattern, kind, weight] of CLASSIFY_RULES) {
-    const match = pattern.exec(input);
-    if (!match) continue;
-    const rawWord = match[0];
-    if (WEAK_PRAISE_WORDS.has(rawWord) && !hasSubject) continue;
-    const why = rawWord.startsWith("[转账") ? "转账" : rawWord.startsWith("[位置") ? "位置" : rawWord;
-    const prev = bestByKind.get(kind);
-    if (!prev || weight > prev.intensity) bestByKind.set(kind, { kind, intensity: weight, why });
-  }
-  return [...bestByKind.values()]
-    .sort((a, b) => b.intensity - a.intensity)
-    .slice(0, maxEvents)
-    .map(item => ({ ...item, label: POCKET_EMOTION_EVENT_LABELS[item.kind] }));
-}
-
-export function classifyPocketEmotionEvent(text: string): { kind: PocketEmotionEventKind; intensity: number; why: string; label: string } | null {
-  const raw = String(text || "").trim();
-  if (!raw) return null;
-  // Unwrap voice card transcript so spoken content is also classified.
-  const voiceMatch = /^\[语音:\d+:([\s\S]+)\]$/.exec(raw);
-  const input = voiceMatch ? voiceMatch[1].trim() : raw;
-  const hasSubject = SUBJECT_PATTERN.test(input);
-  let best: { kind: PocketEmotionEventKind; intensity: number; why: string } | null = null;
-  for (const [pattern, kind, weight] of CLASSIFY_RULES) {
-    const match = pattern.exec(input);
-    if (!match) continue;
-    const rawWord = match[0];
-    if (WEAK_PRAISE_WORDS.has(rawWord) && !hasSubject) continue;
-    const why = rawWord.startsWith("[转账") ? "转账" : rawWord.startsWith("[位置") ? "位置" : rawWord;
-    if (!best || weight > best.intensity) best = { kind, intensity: weight, why };
-  }
-  return best ? { ...best, label: POCKET_EMOTION_EVENT_LABELS[best.kind] } : null;
 }
 
 export function daysInPocketCycleMonth(month: number, year?: number): number {
@@ -751,6 +666,20 @@ export function applyPocketEmotionEvent(
   profile?: PocketEmotionProfile,
   personalityText?: string,
 ): PocketEmotionState {
+  const event: PocketEmotionEvent = {
+    at: nowIso,
+    kind,
+    intensity: round2(intensity),
+    ...(why.trim() ? { why: why.trim().slice(0, 40) } : {}),
+  };
+  if (kind === "semantic") {
+    return {
+      ...state,
+      events: [...state.events, event].slice(-MAX_EVENTS),
+      updatedAt: nowIso,
+    };
+  }
+
   const nowMs = Number.isFinite(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now();
   const habit = habituationFactor(state.events, kind, nowMs);
   const effectiveIntensity = clamp(intensity, 0.1, 2.0) * habit;
@@ -803,13 +732,6 @@ export function applyPocketEmotionEvent(
     if (value >= FEAR_SHOW) fear = { value, why: fearLabel, at: nowIso };
   }
 
-  const event: PocketEmotionEvent = {
-    at: nowIso,
-    kind,
-    intensity: round2(intensity),
-    ...(why.trim() ? { why: why.trim().slice(0, 40) } : {}),
-  };
-
   return {
     ...state,
     body,
@@ -820,24 +742,12 @@ export function applyPocketEmotionEvent(
   };
 }
 
-const EVENT_HORMONE_DELTAS: Record<PocketEmotionEventKind, Partial<PocketHormones>> = {
+const EVENT_HORMONE_DELTAS: Partial<Record<PocketEmotionEventKind, Partial<PocketHormones>>> = {
   momentLike: { dopamine: 2, oxytocin: 1.5, serotonin: 1.5 },
   momentComment: { dopamine: 3.5, oxytocin: 3, serotonin: 2.5, gaba: 1 },
   transferReceived: { dopamine: 4.5, oxytocin: 3.5, serotonin: 3.5, cortisol: -2.5 },
   transferReturned: { serotonin: -4, cortisol: 4.5, oxytocin: -3, gaba: -2.5, norepinephrine: 2.5 },
-  praise: { dopamine: 4.5, serotonin: 4, oxytocin: 2.5, cortisol: -2 },
-  hug: { oxytocin: 6, dopamine: 4, serotonin: 3.5, gaba: 2.5, cortisol: -3, sexHormones: 2 },
-  miss: { oxytocin: 4, dopamine: 3.5, serotonin: 2 },
-  tease: { dopamine: 3.5, endorphins: 3.5, gaba: 2, cortisol: -2.5 },
-  worry: { oxytocin: 4, serotonin: 3.5, gaba: 2, cortisol: -3 },
-  comfort: { serotonin: 5, oxytocin: 4.5, gaba: 4.5, endorphins: 2.5, cortisol: -5, norepinephrine: -3 },
-  proud: { dopamine: 5, serotonin: 3.5, thyroid: 2.5, sexHormones: 1.5 },
-  eat: { serotonin: 3, endorphins: 2.5, gaba: 2.5, cortisol: -2, thyroid: 2 },
-  rest: { gaba: 5, endorphins: 2, cortisol: -4, norepinephrine: -4, thyroid: 2.5 },
-  goodnight: { gaba: 4, serotonin: 2.5, oxytocin: 2, norepinephrine: -3.5, thyroid: -2 },
-  late_night: { cortisol: 3.5, thyroid: -4.5, gaba: -2.5, serotonin: -2 },
   ignore: { cortisol: 4.5, serotonin: -4.5, oxytocin: -2.5, dopamine: -2, gaba: -2.5 },
-  cold: { cortisol: 6, norepinephrine: 4.5, serotonin: -5.5, oxytocin: -4.5, gaba: -4, dopamine: -3 },
   thunder: { norepinephrine: 8, cortisol: 6.5, gaba: -5, serotonin: -3.5 },
   horror: { norepinephrine: 8, cortisol: 6.5, gaba: -5, serotonin: -3.5 },
   night_walk: { norepinephrine: 8, cortisol: 6.5, gaba: -5, serotonin: -3.5 },
@@ -845,7 +755,7 @@ const EVENT_HORMONE_DELTAS: Record<PocketEmotionEventKind, Partial<PocketHormone
 };
 
 const NEGATIVE_OR_STRESS_KINDS = new Set<PocketEmotionEventKind>([
-  "transferReturned", "ignore", "cold", "late_night",
+  "transferReturned", "ignore",
 ]);
 
 export function applyEmotionEventToHormones(
@@ -874,19 +784,6 @@ export function applyEmotionEventToHormones(
     next[key] = round1(clamp(next[key] + raw * scale, 0, 100));
   });
   return next;
-}
-
-export function applyEmotionEventsToHormones(
-  hormones: PocketHormones,
-  events: ReadonlyArray<{ kind: PocketEmotionEventKind; intensity?: number }>,
-  profile?: PocketEmotionProfile,
-  personalityText?: string,
-): PocketHormones {
-  let current = { ...hormones };
-  for (const event of events) {
-    current = applyEmotionEventToHormones(current, event.kind, event.intensity ?? 1.0, profile, personalityText);
-  }
-  return current;
 }
 
 function applyBoundedDelta(cur: number, rawDelta: number, maxStep: number): number {
@@ -1226,12 +1123,11 @@ export function finalizePocketEmotionTurn(
     nowIso?: string;
     profile?: PocketEmotionProfile;
     personalityText?: string;
-    incomingTexts?: string[];
     previousHormones?: PocketHormones;
-    explicitEvents?: Array<{ kind: PocketEmotionEventKind; intensity?: number; why?: string }>;
     relationDelta?: Partial<PocketEmotionRelation>;
     bodyDelta?: Partial<PocketEmotionBody>;
-    multiEventFromTexts?: boolean;
+    fear?: { value: number; why: string } | null;
+    trigger?: string;
   } = {},
 ): PocketEmotionState {
   const nowIso = options.nowIso && Number.isFinite(Date.parse(options.nowIso)) ? options.nowIso : new Date().toISOString();
@@ -1241,56 +1137,34 @@ export function finalizePocketEmotionTurn(
   const gapHours = Number.isFinite(prevMs) && Number.isFinite(nowMs) ? (nowMs - prevMs) / 3600000 : 0;
 
   let next = previousState ? decayEmotionState(previousState, nowIso, sleepTime) : createDefaultEmotionState(nowIso, sleepTime);
-  const beforeRelation = { ...next.relation };
-  const matchedKinds = new Set<PocketEmotionEventKind>();
 
   // Long silence > 18h naturally nudges sensitive characters slightly before new messages apply
   if (gapHours >= 18 && personality.sensitivity >= 0.5) {
-    matchedKinds.add("ignore");
     next = applyPocketEmotionEvent(next, "ignore", round2(clamp(gapHours / 36, 0.35, 0.85)), "久未联系", nowIso, options.profile, options.personalityText);
   }
 
-  for (const text of options.incomingTexts || []) {
-    const hits = options.multiEventFromTexts
-      ? classifyPocketEmotionEvents(text, 3)
-      : (() => {
-        const hit = classifyPocketEmotionEvent(text);
-        return hit ? [hit] : [];
-      })();
-    for (const hit of hits) {
-      matchedKinds.add(hit.kind);
-      next = applyPocketEmotionEvent(next, hit.kind, hit.intensity, hit.why, nowIso, options.profile, options.personalityText);
-    }
-  }
-
-  for (const event of options.explicitEvents || []) {
-    if (matchedKinds.has(event.kind)) continue;
-    matchedKinds.add(event.kind);
-    next = applyPocketEmotionEvent(next, event.kind, event.intensity ?? 1.0, event.why || "", nowIso, options.profile, options.personalityText);
-  }
-
+  const beforeRelation = { ...next.relation };
   next = applyHormonesToEmotionState(next, hormones, options.previousHormones);
 
-  if (options.relationDelta) {
-    const relation = { ...next.relation };
-    for (const key of ["affection", "trust", "dependence", "security", "rapport"] as const) {
-      const raw = options.relationDelta[key];
-      if (typeof raw === "number" && Number.isFinite(raw)) {
-        relation[key] = round1(clamp(relation[key] + clamp(raw, -6, 6), 0, 100));
-      }
+  // Reconcile AI semantic relationDelta with hormone-driven relation changes.
+  // Opposing directions follow the AI's semantic judgment so e.g. unwanted affection
+  // from a disliked person lowers relation even if arousal hormones moved, or high
+  // cortisol from external danger does not penalize trust when AI says trust rises.
+  const reconciledRelation: PocketEmotionRelation = { ...next.relation };
+  for (const key of ["affection", "trust", "dependence", "security", "rapport"] as const) {
+    const hormoneDelta = next.relation[key] - beforeRelation[key];
+    const rawExplicit = options.relationDelta?.[key];
+    if (typeof rawExplicit === "number" && Number.isFinite(rawExplicit) && rawExplicit !== 0) {
+      const explicit = clamp(rawExplicit, -8, 8);
+      const finalDelta = hormoneDelta === 0 || Math.sign(explicit) !== Math.sign(hormoneDelta)
+        ? explicit
+        : clamp(hormoneDelta * 0.5 + explicit, -10, 10);
+      reconciledRelation[key] = applyBoundedDelta(beforeRelation[key], finalDelta, 10);
+    } else {
+      reconciledRelation[key] = round1(clamp(beforeRelation[key] + clamp(hormoneDelta, -10, 10), 0, 100));
     }
-    next = { ...next, relation };
   }
-
-  // Cap combined per-turn relation change (events + hormone coupling + explicit delta) to ±10.
-  const cappedRelation: PocketEmotionRelation = {
-    affection: round1(clamp(beforeRelation.affection + clamp(next.relation.affection - beforeRelation.affection, -10, 10), 0, 100)),
-    trust: round1(clamp(beforeRelation.trust + clamp(next.relation.trust - beforeRelation.trust, -10, 10), 0, 100)),
-    dependence: round1(clamp(beforeRelation.dependence + clamp(next.relation.dependence - beforeRelation.dependence, -10, 10), 0, 100)),
-    security: round1(clamp(beforeRelation.security + clamp(next.relation.security - beforeRelation.security, -10, 10), 0, 100)),
-    rapport: round1(clamp(beforeRelation.rapport + clamp(next.relation.rapport - beforeRelation.rapport, -10, 10), 0, 100)),
-  };
-  next = { ...next, relation: cappedRelation };
+  next = { ...next, relation: reconciledRelation };
 
   if (options.bodyDelta) {
     const body = { ...next.body };
@@ -1304,6 +1178,19 @@ export function finalizePocketEmotionTurn(
       body.health = round1(clamp(body.health + clamp(options.bodyDelta.health, -8, 8), 0, 100));
     }
     next = { ...next, body };
+  }
+
+  if (options.fear === null) {
+    next = { ...next, fear: undefined };
+  } else if (options.fear && typeof options.fear.value === "number" && Number.isFinite(options.fear.value)) {
+    const value = round1(clamp(options.fear.value, 0, 100));
+    const why = options.fear.why.trim().slice(0, 40);
+    if (value < FEAR_SHOW || !why) next = { ...next, fear: undefined };
+    else next = { ...next, fear: { value, why, at: nowIso } };
+  }
+
+  if (options.trigger && options.trigger.trim()) {
+    next = applyPocketEmotionEvent(next, "semantic", 1.0, options.trigger.trim(), nowIso, options.profile, options.personalityText);
   }
 
   const snapshot = computePocketEmotionSnapshot(hormones, next, options.profile, nowIso, options.personalityText, nowIso);
@@ -1347,7 +1234,7 @@ export function formatPocketEmotionPromptContext(snapshot: PocketEmotionSnapshot
   else if (snapshot.arousal > 75) styleHints.push("唤醒较高，语气更急促真切");
   if (snapshot.cycle.stage) styleHints.push(`生理周期第 ${snapshot.cycle.day} 天（${snapshot.cycle.stage}）`);
   if (snapshot.fear) styleHints.push(`临时惊惧：${snapshot.fear.why}(${Math.round(snapshot.fear.value)})`);
-  const recentEvents = snapshot.events.slice(-3).map(e => `${POCKET_EMOTION_EVENT_LABELS[e.kind]}${e.why ? `(${e.why})` : ""}`).join("、");
+  const recentEvents = snapshot.events.slice(-3).map(e => (e.kind === "semantic" && e.why) ? e.why : `${POCKET_EMOTION_EVENT_LABELS[e.kind]}${e.why ? `(${e.why})` : ""}`).join("、");
   const decayLine = snapshot.elapsedMinutes >= 10
     ? `生理代谢参考（距上次记录已过 ${snapshot.elapsedMinutes} 分钟，激素按半衰期自然回落参考值）：${JSON.stringify(snapshot.effectiveHormones)}`
     : "";

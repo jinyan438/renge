@@ -121,3 +121,32 @@ test("clear and shared monologue edits preserve regular messages and remove only
   assert.equal(clearGroup.groups[0].innerHistory, undefined);
   assert.ok(clearGroup.deletedContextMessages.some(marker => marker.messageId.startsWith("inner:")));
 });
+
+test("WeChat turn parses optional semantic emotionUpdate fields safely and stays backwards-compatible when omitted", () => {
+  const plain = parsePocketWechatTurn(output("平常回复", 50));
+  assert.equal(plain.emotionUpdate, undefined);
+
+  const semantic = parsePocketWechatTurn(JSON.stringify({
+    texts: ["别碰我。"],
+    innerMonologue: "听他说喜欢只觉得一阵反胃",
+    hormones: { ...hormones(35), cortisol: 78, norepinephrine: 66 },
+    relationDelta: { affection: -15, trust: -6, invalid: 3 },
+    bodyDelta: { stamina: -40, health: -20 },
+    fear: { value: 120, why: "感到恶心压迫" },
+    trigger: "被讨厌的人示爱",
+  }));
+  assert.deepEqual(semantic.emotionUpdate, {
+    relationDelta: { affection: -8, trust: -6 },
+    bodyDelta: { stamina: -25, health: -8 },
+    fear: { value: 100, why: "感到恶心压迫" },
+    trigger: "被讨厌的人示爱",
+  });
+
+  const cleared = parsePocketWechatTurn(JSON.stringify({
+    texts: ["好吧"],
+    innerMonologue: "松了一口气",
+    hormones: hormones(52),
+    fear: null,
+  }));
+  assert.deepEqual(cleared.emotionUpdate, { fear: null });
+});
