@@ -126,6 +126,11 @@ try {
   // Export the real ZIP before deletion, then restore it after validating deletion.
   await page.locator(".settings-nav").getByRole("button", { name: "数据", exact: true }).click();
   const downloadEvent = page.waitForEvent("download");
+  page.once("dialog", async dialog => {
+    assert.equal(dialog.type(), "confirm");
+    assert.match(dialog.message(), /确认导出/);
+    await dialog.accept();
+  });
   await page.getByRole("button", { name: "导出完整备份", exact: true }).click();
   const download = await downloadEvent;
   const chunks = [];

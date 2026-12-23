@@ -49,18 +49,19 @@ try {
     await page.locator(".preset-editor").waitFor();
   }
   async function choosePreset(name) {
-    await page.locator(".preset-list-panel .provider-item").filter({ hasText: name }).click();
+    await page.getByRole("button", { name: "切换预设", exact: true }).click();
+    await page.locator(".preset-list-panel .settings-choice").filter({ hasText: name }).click();
   }
   await page.goto(server.url);
   await openPresets();
   await choosePreset("来源预设");
   const presetEditor = page.locator(".preset-editor");
   assert.equal(await presetEditor.getByText("主要参数", { exact: true }).count(), 0);
-  assert.equal(await presetEditor.locator(".preset-meta-grid + .preset-editor-section h3").innerText(), "提示词注入");
+  assert.match(await presetEditor.locator(".preset-modules h3").innerText(), /^提示词模块/);
   const favoriteButton = editor.getByRole("button", { name: "收藏模块", exact: true });
-  const deleteButton = editor.getByRole("button", { name: "删除模块", exact: true });
-  const favoriteBox = await favoriteButton.boundingBox(), deleteBox = await deleteButton.boundingBox();
-  assert.ok(favoriteBox.x + favoriteBox.width <= deleteBox.x, "favorite button precedes delete on the left");
+  const moduleMenu = editor.getByRole("button", { name: "模块操作", exact: true });
+  const favoriteBox = await favoriteButton.boundingBox(), menuBox = await moduleMenu.boundingBox();
+  assert.ok(favoriteBox.x + favoriteBox.width <= menuBox.x, "favorite button precedes the module actions");
   await favoriteButton.click();
   assert.equal(await editor.getByRole("button", { name: "取消收藏", exact: true }).getAttribute("aria-pressed"), "true");
   assert.equal(await favorites.getByRole("button", { name: "人物外貌描写 已添加", exact: true }).isDisabled(), true);
@@ -83,9 +84,14 @@ try {
   await waitSaved(data => data.chatPresets.find(preset => preset.id === "target").prompts[1].content === "只修改目标副本");
   await choosePreset("来源预设");
   assert.equal(await editor.getByRole("textbox", { name: /^提示词内容/ }).inputValue(), prompt.content);
-  await deleteButton.click();
+  await moduleMenu.click();
+  await page.getByRole("dialog").getByRole("button", { name: "删除模块" }).click();
+  assert.equal((await saved()).chatPresets[0].prompts.length, 1, "wait for confirmation before deleting");
+  await page.getByRole("dialog").getByRole("button", { name: "删除模块" }).click();
   assert.equal(await favorites.getByRole("button", { name: prompt.name, exact: true }).isEnabled(), true);
-  await page.locator(".preset-editor-heading").getByRole("button", { name: "删除", exact: true }).click();
+  await page.getByRole("button", { name: "预设操作", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "删除预设" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "删除预设" }).click();
   await waitSaved(data => data.chatPresets.length === 1 && data.favoriteChatPresetPrompts.length === 1);
 
   // A fresh browser restores the global collection from disk without localStorage.
@@ -103,9 +109,14 @@ try {
   await waitSaved(data => data.chatPresets.some(preset => preset.id !== "target" && preset.prompts.length === 1));
   await editor.screenshot({ path: ".runtime/preset-favorites-desktop.png", animations: "disabled" });
   await page.setViewportSize({ width: 390, height: 844 });
+  await editor.waitFor();
   assert.equal(await editor.evaluate(node => node.scrollWidth <= node.clientWidth), true);
-  assert.equal(await favorites.evaluate(node => node.scrollWidth <= node.clientWidth), true);
   await editor.screenshot({ path: ".runtime/preset-favorites-mobile.png", animations: "disabled" });
+  await editor.getByRole("button", { name: "模块列表" }).click();
+  await page.getByRole("button", { name: "收藏模块", exact: true }).click();
+  const mobileFavorites = page.getByRole("dialog").locator(".preset-favorite-prompts");
+  assert.equal(await mobileFavorites.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+  await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).click();
   await page.setViewportSize({ width: 1440, height: 1100 });
 
   await page.locator(".settings-nav").getByRole("button", { name: "数据", exact: true }).click();

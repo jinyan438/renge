@@ -4,7 +4,8 @@ import { RoleplayMemorySettings } from "./RoleplayMemorySettings";
 import { runMemoryAgent, reconcileMemoryHistory, recordMemoryRevision, memoryScope, normalizeRoleplayFileMemory, recentRoleplayBody, type RoleplayFileMemory } from "./roleplayFileMemory";
 import { ContextTokenMeter } from "./ContextTokenMeter";
 import { ContextLimitInput } from "./ContextLimitInput";
-import { PresetPromptList } from "./PresetPromptList";
+import { PresetSettings } from "./PresetSettings";
+import { SettingsActions, SettingsAppearance, SettingsBody, SettingsDelete, SettingsDirectory, SettingsPicker } from "./SettingsControls";
 import { createPiContextUsageStore, createNativeContextTokenMeter, hasUsablePiContextUsage, type ContextTokenMeterSnapshot } from "./contextTokenMeterUtils";
 import { createChatSessionRuntime, type ChatInputMode, type SessionRunStatus } from "./chatSessionRuntime";
 import type { ReviewSource, ReviewSnapshot, ReviewDetail, ReviewRequest, ReviewAiResult } from "./codeReviewUtils";
@@ -207,7 +208,6 @@ import {
 } from "./multiAgentUtils";
 import {
   applyChatPresetToMessages,
-  canAddFavoriteChatPresetPrompt,
   chatPresetPromptsMatch,
   copyFavoriteChatPresetPrompt,
   createDefaultChatPreset,
@@ -17684,9 +17684,6 @@ export function App() {
       ) ?? activeChatPreset?.prompts[0],
     [activeChatPreset, selectedChatPresetPromptId],
   );
-  const selectedChatPresetPromptFavorite = selectedChatPresetPrompt
-    ? favoriteChatPresetPrompts.find((favorite) => chatPresetPromptsMatch(favorite.prompt, selectedChatPresetPrompt))
-    : undefined;
 
   useEffect(() => {
     if (!activeChatPreset) {
@@ -36627,16 +36624,7 @@ export function App() {
             </div>
           </header>
 
-          <div className="settings-window-body">
-            <button
-              type="button"
-              className="mobile-sidebar-toggle"
-              title="打开菜单"
-              aria-label="打开菜单"
-              onClick={openMobileSidebar}
-            >
-              <Menu size={19} />
-            </button>
+          <SettingsBody>
             <aside className="settings-nav">
           <div className="settings-title">
             <span className="settings-title-icon">
@@ -36645,6 +36633,9 @@ export function App() {
             <span className="settings-title-copy">
               <strong>系统设置</strong>
             </span>
+            <button type="button" className="settings-icon settings-close-nav" aria-label="收起菜单" onClick={closeMobileSidebar}>
+              <X size={18} />
+            </button>
           </div>
           <div className="settings-nav-label">AI 与内容</div>
           <button
@@ -36803,24 +36794,19 @@ export function App() {
               onClick={closeMobileSidebar}
             />
 
-            <section className="settings-content">
+            <section key={settingsTab} className="settings-content" data-tab={settingsTab}>
           <header className="topbar">
             <div className="settings-heading-copy">
+              <button type="button" className="settings-icon settings-open-nav" aria-label="打开菜单" onClick={openMobileSidebar}>
+                <Menu size={20} />
+              </button>
               <h1>{SETTINGS_TAB_META[settingsTab].title}</h1>
             </div>
             {settingsTab === "providers" && (
               <div className="topbar-actions">
-                <button
-                  type="button"
-                  className="ghost-action"
-                  onClick={addVolcengineCodingPlanProvider}
-                >
-                  <Server size={16} />
-                  添加火山 Coding Plan
-                </button>
-                <button type="button" className="small-action" onClick={addProvider}>
+                <button type="button" className="small-action" aria-label="新建供应商" onClick={addProvider}>
                   <Plus size={16} />
-                  添加供应商
+                  <span>新建<span className="settings-long-label">供应商</span></span>
                 </button>
               </div>
             )}
@@ -36834,11 +36820,11 @@ export function App() {
               <div className="topbar-actions">
                 <button
                   type="button"
-                  className="ghost-action"
+                  className="ghost-action" title="导入酒馆预设" aria-label="导入酒馆预设"
                   onClick={() => presetImportInputRef.current?.click()}
                 >
                   <Upload size={16} />
-                  导入酒馆预设
+                  <span>导入酒馆预设</span>
                 </button>
                 <input
                   ref={presetImportInputRef}
@@ -36857,11 +36843,11 @@ export function App() {
               <div className="topbar-actions">
                 <button
                   type="button"
-                  className="ghost-action"
+                  className="ghost-action" title="导入酒馆世界书" aria-label="导入酒馆世界书"
                   onClick={() => worldBookImportInputRef.current?.click()}
                 >
                   <Upload size={16} />
-                  导入酒馆世界书
+                  <span>导入酒馆世界书</span>
                 </button>
                 <input
                   ref={worldBookImportInputRef}
@@ -36880,11 +36866,11 @@ export function App() {
               <div className="topbar-actions">
                 <button
                   type="button"
-                  className="ghost-action"
+                  className="ghost-action" title="导入酒馆正则" aria-label="导入酒馆正则"
                   onClick={() => regexImportInputRef.current?.click()}
                 >
                   <Upload size={16} />
-                  导入酒馆正则
+                  <span>导入酒馆正则</span>
                 </button>
                 <input
                   ref={regexImportInputRef}
@@ -36904,7 +36890,7 @@ export function App() {
                 {tavernScripts.length > 0 && (
                   <button
                     type="button"
-                    className="ghost-action"
+                    className="ghost-action" title="导出全局脚本" aria-label="导出全局脚本"
                     onClick={() =>
                       downloadJsonFile(
                         exportTavernScriptCollectionJson(tavernScripts),
@@ -36914,16 +36900,16 @@ export function App() {
                     }
                   >
                     <Download size={16} />
-                    导出全局脚本
+                    <span>导出全局脚本</span>
                   </button>
                 )}
                 <button
                   type="button"
-                  className="ghost-action"
+                  className="ghost-action" title="导入酒馆脚本" aria-label="导入酒馆脚本"
                   onClick={() => tavernScriptImportInputRef.current?.click()}
                 >
                   <Upload size={16} />
-                  导入酒馆脚本
+                  <span>导入酒馆脚本</span>
                 </button>
                 <input
                   ref={tavernScriptImportInputRef}
@@ -36945,11 +36931,11 @@ export function App() {
               <div className="topbar-actions">
                 <button
                   type="button"
-                  className="ghost-action"
+                  className="ghost-action" title="导入 JSON" aria-label="导入 JSON"
                   onClick={() => mcpImportInputRef.current?.click()}
                 >
                   <Upload size={16} />
-                  导入 JSON
+                  <span>导入 JSON</span>
                 </button>
                 <input
                   ref={mcpImportInputRef}
@@ -36960,16 +36946,16 @@ export function App() {
                 />
                 <button
                   type="button"
-                  className="ghost-action"
+                  className="ghost-action" title="发现工具" aria-label="发现工具"
                   disabled={mcpStatus.status === "loading"}
                   onClick={() => void refreshMcpTools()}
                 >
                   <RefreshCw size={16} />
-                  发现工具
+                  <span>发现工具</span>
                 </button>
-                <button type="button" className="small-action" onClick={addMcpServer}>
+                <button type="button" className="small-action" aria-label="添加服务器" onClick={addMcpServer}>
                   <Plus size={16} />
-                  添加服务器
+                  <span>添加<span className="settings-long-label">服务器</span></span>
                 </button>
               </div>
             )}
@@ -36977,19 +36963,19 @@ export function App() {
               <div className="topbar-actions">
                 <button
                   type="button"
-                  className="ghost-action"
+                  className="ghost-action" title="导入文件夹" aria-label="导入文件夹"
                   onClick={() => void selectAndImportSkillFolder()}
                 >
                   <FolderOpen size={16} />
-                  导入文件夹
+                  <span>导入文件夹</span>
                 </button>
                 <button
                   type="button"
-                  className="ghost-action"
+                  className="ghost-action" title="导入 ZIP" aria-label="导入 ZIP"
                   onClick={() => skillZipInputRef.current?.click()}
                 >
                   <Upload size={16} />
-                  导入 ZIP
+                  <span>导入 ZIP</span>
                 </button>
                 <input
                   ref={skillZipInputRef}
@@ -37262,321 +37248,271 @@ export function App() {
           )}
 
           {settingsTab === "providers" && activeProvider && (
-            <div className="settings-grid">
-              <aside className="provider-list">
-                {providers.map((provider) => (
-                  <button
-                    type="button"
-                    className={`provider-item ${
-                      provider.id === activeProvider.id ? "active" : ""
-                    }`}
-                    key={provider.id}
-                    onClick={() => {
-                      setActiveProviderId(provider.id);
-                      setProviderPullState({ status: "idle", message: "" });
-                    }}
-                  >
-                    <strong>{provider.name || "未命名供应商"}</strong>
-                    <span>
-                      {[
-                        getEffectiveProviderModelId(provider) || "未设置模型",
-                        provider.apiType === "responses" ? "Responses" : "Chat Completions",
-                        provider.reasoningEnabled
-                          ? `思考${getProviderReasoningEffortLabel(provider.reasoningEffort, provider)}`
-                          : "",
-                        providerModelSupportsImages(
-                          provider.modelInputModes,
-                          getEffectiveProviderModelId(provider),
-                        )
-                          ? "支持图片理解"
-                          : "仅文本输入",
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                  </button>
-                ))}
-              </aside>
+            <section className="provider-editor-page">
+              <header className="settings-identity">
+                <SettingsPicker label="供应商"
+                  active={{
+                    id: activeProvider.id, name: activeProvider.name || "未命名供应商",
+                    icon: <span className="provider-symbol"><Boxes size={24} /></span>,
+                    info: activeProviderModelId || "未设置模型",
+                  }}
+                  options={providers.map(provider => ({
+                    id: provider.id,
+                    name: provider.name || "未命名供应商",
+                    icon: <span className="provider-symbol"><Boxes size={21} /></span>,
+                    info: [
+                      getEffectiveProviderModelId(provider) || "未设置模型",
+                      provider.apiType === "responses" ? "Responses" : "Chat Completions",
+                      provider.reasoningEnabled ? `思考${getProviderReasoningEffortLabel(provider.reasoningEffort, provider)}` : "",
+                      providerModelSupportsImages(provider.modelInputModes, getEffectiveProviderModelId(provider))
+                        ? "支持图片理解" : "仅文本输入",
+                    ].filter(Boolean).join(" · "),
+                  }))}
+                  onSelect={id => {
+                    setActiveProviderId(id);
+                    setProviderPullState({ status: "idle", message: "" });
+                  }}
+                />
+                {providerPullState.status === "success" && <span className="provider-ok"><Check size={15} />已拉取</span>}
+                <SettingsActions label="渠道操作" actions={[
+                  { label: "添加火山 Coding Plan", icon: Server, run: addVolcengineCodingPlanProvider },
+                  { label: "删除供应商", icon: Trash2, disabled: providers.length <= 1, run: deleteProvider,
+                    confirm: `将删除「${activeProvider.name}」及其接口配置。` },
+                ]} />
+              </header>
+              <div className="provider-form provider-section-list">
+                <article className="provider-config-section">
+                  <div className="provider-config-grid">
+                    <label className="field provider-field">
+                      <span>
+                        供应商名称 <i>*</i>
+                      </span>
+                      <input
+                        value={activeProvider.name}
+                        placeholder="例如：OpenAI Compatible"
+                        onChange={(event) =>
+                          updateProvider(activeProvider.id, { name: event.target.value })
+                        }
+                      />
+                    </label>
 
-              <section className="provider-editor provider-editor-page">
-                <header className="provider-editor-hero">
-                  <span className="provider-editor-hero-icon" aria-hidden="true">
-                    <Boxes size={24} />
-                  </span>
-                  <button
-                    type="button"
-                    className="provider-delete-action"
-                    title="删除供应商"
-                    disabled={providers.length <= 1}
-                    onClick={deleteProvider}
-                  >
-                    <Trash2 size={16} />
-                    删除供应商
-                  </button>
-                </header>
-
-                <div className="provider-form provider-section-list">
-                  <article className="provider-config-section">
-                    <header className="provider-config-heading">
-                      <Tags size={20} aria-hidden="true" />
-                      <div>
-                        <h3>基本信息</h3>
-                      </div>
-                    </header>
-                    <div className="provider-config-grid">
-                      <label className="field provider-field">
-                        <span>
-                          供应商名称 <i>*</i>
-                        </span>
-                        <input
-                          value={activeProvider.name}
-                          placeholder="例如：OpenAI Compatible"
-                          onChange={(event) =>
-                            updateProvider(activeProvider.id, { name: event.target.value })
+                    <label className="field provider-field">
+                      <span>
+                        API 地址 <i>*</i>
+                      </span>
+                      <input
+                        value={activeProvider.apiBaseUrl}
+                        placeholder="例如：https://api.openai.com/v1"
+                        onChange={(event) =>
+                          updateProvider(activeProvider.id, { apiBaseUrl: event.target.value })
+                        }
+                      />
+                    </label>
+                    <div className="field provider-field provider-api-type-field">
+                      <span>API 类型</span>
+                      <div
+                        className="provider-api-type-segmented"
+                        role="group"
+                        aria-label="API 类型"
+                      >
+                        <button
+                          type="button"
+                          className={
+                            activeProvider.apiType === "chat-completions" ? "active" : ""
                           }
-                        />
-                      </label>
-
-                      <label className="field provider-field">
-                        <span>
-                          API 地址 <i>*</i>
-                        </span>
-                        <input
-                          value={activeProvider.apiBaseUrl}
-                          placeholder="例如：https://api.openai.com/v1"
-                          onChange={(event) =>
-                            updateProvider(activeProvider.id, { apiBaseUrl: event.target.value })
+                          aria-pressed={activeProvider.apiType === "chat-completions"}
+                          onClick={() =>
+                            updateProvider(activeProvider.id, { apiType: "chat-completions" })
                           }
-                        />
-                      </label>
-                    </div>
-                  </article>
-
-                  <article className="provider-config-section">
-                    <header className="provider-config-heading">
-                      <Settings2 size={20} aria-hidden="true" />
-                      <div>
-                        <h3>接口配置</h3>
-                      </div>
-                    </header>
-                    <div className="provider-config-grid">
-                      <div className="field provider-field provider-api-type-field">
-                        <span>API 类型</span>
-                        <div
-                          className="provider-api-type-segmented"
-                          role="group"
-                          aria-label="API 类型"
                         >
-                          <button
-                            type="button"
-                            className={
-                              activeProvider.apiType === "chat-completions" ? "active" : ""
-                            }
-                            aria-pressed={activeProvider.apiType === "chat-completions"}
-                            onClick={() =>
-                              updateProvider(activeProvider.id, { apiType: "chat-completions" })
-                            }
-                          >
-                            Chat Completions
-                          </button>
-                          <button
-                            type="button"
-                            className={activeProvider.apiType === "responses" ? "active" : ""}
-                            aria-pressed={activeProvider.apiType === "responses"}
-                            onClick={() =>
-                              updateProvider(activeProvider.id, { apiType: "responses" })
-                            }
-                          >
-                            Responses
-                          </button>
-                        </div>
+                          Chat Completions
+                        </button>
+                        <button
+                          type="button"
+                          className={activeProvider.apiType === "responses" ? "active" : ""}
+                          aria-pressed={activeProvider.apiType === "responses"}
+                          onClick={() =>
+                            updateProvider(activeProvider.id, { apiType: "responses" })
+                          }
+                        >
+                          Responses
+                        </button>
                       </div>
-
-                      <label className="field provider-field">
-                        <span>
-                          密钥 <i>*</i>
-                        </span>
-                        <div className="secret-input">
-                          <KeyRound size={16} />
-                          <input
-                            type={providerApiKeyVisible ? "text" : "password"}
-                            value={activeProvider.apiKey}
-                            placeholder="sk-..."
-                            onChange={(event) =>
-                              updateProvider(activeProvider.id, { apiKey: event.target.value })
-                            }
-                          />
-                          <button
-                            type="button"
-                            className="secret-toggle"
-                            title={providerApiKeyVisible ? "隐藏密钥" : "显示密钥"}
-                            aria-label={providerApiKeyVisible ? "隐藏密钥" : "显示密钥"}
-                            aria-pressed={providerApiKeyVisible}
-                            onClick={() => setProviderApiKeyVisible((visible) => !visible)}
-                          >
-                            {providerApiKeyVisible ? <EyeOff size={16} /> : <Eye size={16} />}
-                          </button>
-                        </div>
-                      </label>
                     </div>
-                  </article>
 
-                  <article className="provider-config-section">
-                    <header className="provider-config-heading">
-                      <Database size={20} aria-hidden="true" />
-                      <div>
-                        <h3>模型设置</h3>
+                    <label className="field provider-field">
+                      <span>
+                        密钥 <i>*</i>
+                      </span>
+                      <div className="secret-input">
+                        <KeyRound size={16} />
+                        <input
+                          type={providerApiKeyVisible ? "text" : "password"}
+                          value={activeProvider.apiKey}
+                          placeholder="sk-..."
+                          onChange={(event) =>
+                            updateProvider(activeProvider.id, { apiKey: event.target.value })
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="secret-toggle"
+                          title={providerApiKeyVisible ? "隐藏密钥" : "显示密钥"}
+                          aria-label={providerApiKeyVisible ? "隐藏密钥" : "显示密钥"}
+                          aria-pressed={providerApiKeyVisible}
+                          onClick={() => setProviderApiKeyVisible((visible) => !visible)}
+                        >
+                          {providerApiKeyVisible ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
                       </div>
-                    </header>
-                    <div className="provider-config-grid">
-                      <div className="field provider-field">
-                        <span>
-                          模型 ID <i>*</i>
-                        </span>
-                        <div className="provider-model-id-row">
-                          <input
-                            value={activeProvider.modelId}
-                            placeholder={
-                              activeProvider.models.length > 0
-                                ? "留空使用已拉取模型"
-                                : "手动填写模型 ID"
-                            }
-                            onChange={(event) =>
-                              updateProvider(activeProvider.id, { modelId: event.target.value })
-                            }
-                          />
-                          {activeProvider.modelId && (
-                            <button
-                              type="button"
-                              className="ghost-action"
-                              title="清除模型 ID，恢复使用拉取列表"
-                              onClick={() => updateProvider(activeProvider.id, { modelId: "" })}
-                            >
-                              <X size={16} />
-                              清除
-                            </button>
-                          )}
-                        </div>
-                      </div>
+                    </label>
+                  </div>
+                </article>
 
-                      <div className="field provider-field">
-                        <span>默认模型</span>
-                        <div className="provider-model-select-row">
-                          <select
-                            value={
-                              activeProvider.models.includes(activeProvider.modelId)
-                                ? activeProvider.modelId
-                                : activeProvider.modelId
-                                  ? ""
-                                  : activeProvider.models[0] ?? ""
-                            }
-                            title="选择已拉取模型"
-                            disabled={activeProvider.models.length === 0}
-                            onChange={(event) =>
-                              updateProvider(activeProvider.id, { modelId: event.target.value })
-                            }
-                          >
-                            <option value="" disabled>
-                              {activeProvider.models.length > 0
-                                ? "选择已拉取模型"
-                                : "请先拉取模型"}
-                            </option>
-                            {activeProvider.models.map((modelId) => (
-                              <option key={modelId} value={modelId}>
-                                {modelId}
-                              </option>
-                            ))}
-                          </select>
+                <article className="provider-config-section">
+                  <header className="provider-config-heading">
+                    <h3>模型设置</h3>
+                    <button type="button" className="settings-link" disabled={providerPullState.status === "loading"}
+                      onClick={pullProviderModels}>
+                      <RefreshCw size={15} />
+                      {providerPullState.status === "loading" ? "正在拉取…" : "拉取模型"}
+                    </button>
+                  </header>
+                  {providerPullState.message && (
+                    <p role="status" className={`provider-status ${providerPullState.status}`}>
+                      {providerPullState.message}
+                    </p>
+                  )}
+                  <div className="provider-config-grid">
+                    <div className="field provider-field">
+                      <span>
+                        模型 ID <i>*</i>
+                      </span>
+                      <div className="provider-model-id-row">
+                        <input
+                          value={activeProvider.modelId}
+                          placeholder={
+                            activeProvider.models.length > 0
+                              ? "留空使用已拉取模型"
+                              : "手动填写模型 ID"
+                          }
+                          onChange={(event) =>
+                            updateProvider(activeProvider.id, { modelId: event.target.value })
+                          }
+                        />
+                        {activeProvider.modelId && (
                           <button
                             type="button"
                             className="ghost-action"
-                            disabled={providerPullState.status === "loading"}
-                            onClick={pullProviderModels}
+                            title="清除模型 ID，恢复使用拉取列表"
+                            onClick={() => updateProvider(activeProvider.id, { modelId: "" })}
                           >
-                            <RefreshCw size={16} />
-                            拉取模型
+                            <X size={16} />
+                            清除
                           </button>
-                        </div>
-                      </div>
-                    </div>
-                  </article>
-
-                  <article className="provider-config-section provider-advanced-section">
-                    <div className="provider-advanced-layout">
-                      <header className="provider-config-heading">
-                        <Wrench size={20} aria-hidden="true" />
-                        <div>
-                          <h3>高级选项</h3>
-                        </div>
-                      </header>
-
-                      <div className="provider-advanced-grid">
-                        <label className="field provider-field provider-token-field">
-                          <span>模型最大输出 Tokens</span>
-                          <PositiveIntegerInput
-                            key={`${activeProvider.id}:${activeProviderModelId}`}
-                            value={activeProviderModelMaxOutputTokens}
-                            disabled={!activeProviderModelId}
-                            onCommit={(value) =>
-                              updateProvider(activeProvider.id, {
-                                modelMaxOutputTokens: setProviderModelMaxOutputTokens(
-                                  activeProvider.modelMaxOutputTokens,
-                                  activeProviderModelId,
-                                  value,
-                                ),
-                              })
-                            }
-                          />
-                        </label>
-
-                        <div className="field provider-field provider-image-capability">
-                          <span>输入能力</span>
-                          <label
-                            className={`provider-thinking-toggle ${
-                              activeProviderModelSupportsImages ? "active" : ""
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={activeProviderModelSupportsImages}
-                              disabled={!activeProviderModelId}
-                              onChange={(event) =>
-                                updateProvider(activeProvider.id, {
-                                  modelInputModes: setProviderModelImageSupport(
-                                    activeProvider.modelInputModes,
-                                    activeProviderModelId,
-                                    event.target.checked,
-                                  ),
-                                })
-                              }
-                            />
-                            <span>模型支持图片理解</span>
-                          </label>
-                        </div>
-
-                        <label className="field provider-field provider-thinking-level">
-                          <span>思考强度</span>
-                          <select
-                            value={activeProvider.reasoningEffort}
-                            disabled={!activeProvider.reasoningEnabled}
-                            onChange={(event) =>
-                              updateProvider(activeProvider.id, {
-                                reasoningEffort: normalizeProviderReasoningEffort(
-                                  event.target.value,
-                                ),
-                              })
-                            }
-                          >
-                            {getProviderReasoningEffortOptions(activeProvider).map((option) => (
-                              <option key={option.value} value={option.value}>
-                                {option.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
+                        )}
                       </div>
                     </div>
 
+                    <div className="field provider-field">
+                      <span>默认模型</span>
+                      <div className="provider-model-select-row">
+                        <select
+                          value={
+                            activeProvider.models.includes(activeProvider.modelId)
+                              ? activeProvider.modelId
+                              : activeProvider.modelId
+                                ? ""
+                                : activeProvider.models[0] ?? ""
+                          }
+                          title="选择已拉取模型"
+                          disabled={activeProvider.models.length === 0}
+                          onChange={(event) =>
+                            updateProvider(activeProvider.id, { modelId: event.target.value })
+                          }
+                        >
+                          <option value="" disabled>
+                            {activeProvider.models.length > 0
+                              ? "选择已拉取模型"
+                              : "请先拉取模型"}
+                          </option>
+                          {activeProvider.models.map((modelId) => (
+                            <option key={modelId} value={modelId}>
+                              {modelId}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+
+                <article className="provider-config-section provider-advanced-section">
+                  <h3>高级选项</h3>
+                  <div className="provider-advanced-grid">
+                    <label className="field provider-field provider-token-field">
+                      <span>模型最大输出 Tokens</span>
+                      <PositiveIntegerInput
+                        key={`${activeProvider.id}:${activeProviderModelId}`}
+                        value={activeProviderModelMaxOutputTokens}
+                        disabled={!activeProviderModelId}
+                        onCommit={(value) =>
+                          updateProvider(activeProvider.id, {
+                            modelMaxOutputTokens: setProviderModelMaxOutputTokens(
+                              activeProvider.modelMaxOutputTokens,
+                              activeProviderModelId,
+                              value,
+                            ),
+                          })
+                        }
+                      />
+                    </label>
+
+                    <div className="field provider-field provider-image-capability">
+                      <span>输入能力</span>
+                      <label
+                        className={`provider-thinking-toggle ${
+                          activeProviderModelSupportsImages ? "active" : ""
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={activeProviderModelSupportsImages}
+                          disabled={!activeProviderModelId}
+                          onChange={(event) =>
+                            updateProvider(activeProvider.id, {
+                              modelInputModes: setProviderModelImageSupport(
+                                activeProvider.modelInputModes,
+                                activeProviderModelId,
+                                event.target.checked,
+                              ),
+                            })
+                          }
+                        />
+                        <span>模型支持图片理解</span>
+                      </label>
+                    </div>
+
+                    <label className="field provider-field provider-thinking-level">
+                      <span>思考强度</span>
+                      <select
+                        value={activeProvider.reasoningEffort}
+                        disabled={!activeProvider.reasoningEnabled}
+                        onChange={(event) =>
+                          updateProvider(activeProvider.id, {
+                            reasoningEffort: normalizeProviderReasoningEffort(
+                              event.target.value,
+                            ),
+                          })
+                        }
+                      >
+                        {getProviderReasoningEffortOptions(activeProvider).map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                     <label
                       className={`provider-reasoning-banner ${
                         activeProvider.reasoningEnabled ? "active" : ""
@@ -37593,74 +37529,65 @@ export function App() {
                       />
                       <strong>请求思考</strong>
                     </label>
-                  </article>
-
-                  {providerPullState.message && (
-                    <p className={`provider-status ${providerPullState.status}`}>
-                      {providerPullState.message}
-                    </p>
-                  )}
-                </div>
-              </section>
-            </div>
+                  </div>
+                </article>
+              </div>
+            </section>
           )}
 
           {settingsTab === "prompts" && activeSystemPrompt && (
             <div className="settings-grid prompt-settings-grid">
-              <aside className="provider-list prompt-list">
-                {systemPrompts.map((promptProfile) => (
-                  <div
-                    className={`provider-item ${
-                      promptProfile.id === activeSystemPrompt.id ? "active" : ""
-                    }`}
-                    key={promptProfile.id}
-                  >
-                    <label className="prompt-select-check" title="加入组合">
-                      <input
-                        type="checkbox"
-                        checked={activeSystemPromptIds.includes(promptProfile.id)}
-                        onChange={() => toggleSystemPromptSelection(promptProfile.id)}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      className="prompt-item-main"
-                      onClick={() => setActiveSystemPromptId(promptProfile.id)}
-                    >
-                      <strong>{promptProfile.name || "未命名提示词"}</strong>
-                      <span>
-                        {promptProfile.builtIn ? "内置 · " : ""}
-                        {promptProfile.content.trim() ? "已设置内容" : "空提示词"}
-                      </span>
-                    </button>
-                  </div>
-                ))}
-              </aside>
+              <SettingsDirectory label="提示词列表" name={activeSystemPrompt.name}>
+                {onPick => (
+                  <aside className="provider-list prompt-list">
+                    {systemPrompts.map((promptProfile) => (
+                      <div
+                        className={`provider-item ${
+                          promptProfile.id === activeSystemPrompt.id ? "active" : ""
+                        }`}
+                        key={promptProfile.id}
+                      >
+                        <label className="prompt-select-check" title="加入组合">
+                          <input
+                            type="checkbox"
+                            checked={activeSystemPromptIds.includes(promptProfile.id)}
+                            onChange={() => toggleSystemPromptSelection(promptProfile.id)}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="prompt-item-main"
+                          onClick={() => { onPick(); setActiveSystemPromptId(promptProfile.id); }}
+                        >
+                          <strong>{promptProfile.name || "未命名提示词"}</strong>
+                          <span>
+                            {promptProfile.builtIn ? "内置 · " : ""}
+                            {promptProfile.content.trim() ? "已设置内容" : "空提示词"}
+                          </span>
+                        </button>
+                      </div>
+                    ))}
+                  </aside>
+                )}
+              </SettingsDirectory>
 
               <section className="section-block provider-editor prompt-editor">
-                <div className="section-heading compact">
-                  <button
-                    type="button"
-                    className="icon-button danger"
-                    title={activeSystemPrompt.builtIn ? "内置提示词不能删除" : "删除提示词"}
-                    disabled={activeSystemPrompt.builtIn || systemPrompts.length <= 1}
-                    onClick={deleteSystemPrompt}
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                </div>
-
                 <div className="provider-form prompt-form">
-                  <label className="field">
-                    <span>名称</span>
-                    <input
-                      value={activeSystemPrompt.name}
-                      placeholder="例如：代码审查助手"
-                      onChange={(event) =>
-                        updateSystemPrompt(activeSystemPrompt.id, { name: event.target.value })
-                      }
-                    />
-                  </label>
+                  <div className="settings-name-row">
+                    <label className="field">
+                      <span>名称</span>
+                      <input
+                        value={activeSystemPrompt.name}
+                        placeholder="例如：代码审查助手"
+                        onChange={(event) =>
+                          updateSystemPrompt(activeSystemPrompt.id, { name: event.target.value })
+                        }
+                      />
+                    </label>
+                    {!activeSystemPrompt.builtIn && systemPrompts.length > 1 && (
+                      <SettingsDelete label="删除提示词" name={activeSystemPrompt.name} remove={deleteSystemPrompt} />
+                    )}
+                  </div>
 
                   <label className="field">
                     <span>内容</span>
@@ -37681,379 +37608,140 @@ export function App() {
           )}
 
           {settingsTab === "presets" && (
-            <div className="settings-grid preset-settings-grid">
-              <aside className="provider-list preset-list-panel">
-                <label className={`provider-thinking-toggle ${chatPresetEnabled ? "active" : ""}`}>
-                  <input
-                    type="checkbox"
-                    checked={chatPresetEnabled}
-                    onChange={(event) => setChatPresetEnabled(event.target.checked)}
-                  />
-                  应用当前预设到会话
-                </label>
-
-                {chatPresets.map((preset) => (
-                  <button
-                    type="button"
-                    className={`provider-item ${preset.id === activeChatPreset?.id ? "active" : ""}`}
-                    key={preset.id}
-                    onClick={() => {
-                      setActiveChatPresetId(preset.id);
-                      setSelectedChatPresetPromptId(preset.prompts[0]?.identifier ?? "");
-                    }}
-                  >
-                    <strong>{preset.name}</strong>
-                    <span>
-                      {preset.sourceFormat === "sillytavern" ? "酒馆原生" : "Renge"} · {preset.prompts.length} 个模块
-                    </span>
-                  </button>
-                ))}
-
-                {presetImportState.status === "error" && presetImportState.message && (
-                  <p className="provider-status error">
-                    {presetImportState.message}
-                  </p>
-                )}
-              </aside>
-
-              {activeChatPreset ? (
-                <section className="section-block preset-editor">
-                  <div className="section-heading compact preset-editor-heading">
-                    <div>
-                      <h2>全局预设编辑器</h2>
-                      <p>
-                        当前会话：{activeChatPreset.name}
-                      </p>
-                    </div>
-                    <div className="topbar-actions">
-                      <button
-                        type="button"
-                        className="ghost-action"
-                        onClick={() =>
-                          downloadJsonFile(
-                            exportSillyTavernPresetJson(activeChatPreset),
-                            activeChatPreset.name,
-                            "chat-preset",
-                          )
-                        }
-                      >
-                        <Download size={15} />
-                        导出预设
-                      </button>
-                      <button type="button" className="ghost-action" onClick={duplicateChatPreset}>
-                        <Copy size={15} />
-                        另存副本
-                      </button>
-                      <button type="button" className="danger-action" onClick={deleteChatPreset}>
-                        <Trash2 size={15} />
-                        删除
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="preset-meta-grid">
-                    <label className="field">
-                      <span>预设名称</span>
-                      <input
-                        value={activeChatPreset.name}
-                        onChange={(event) => updateActiveChatPreset({ name: event.target.value })}
-                      />
-                    </label>
-                    <div className="preset-source-card">
-                      <span>来源</span>
-                      <strong>
-                        {activeChatPreset.sourceFormat === "sillytavern"
-                          ? `SillyTavern · ${activeChatPreset.sourceFileName || "JSON"}`
-                          : "Renge 内建预设"}
-                      </strong>
-                    </div>
-                    <div className="preset-source-card">
-                      <span>提示词模块</span>
-                      <strong>
-                        启用 {activeChatPreset.prompts.filter((prompt) => prompt.enabled).length} / {activeChatPreset.prompts.length} · 正则 {activeChatPreset.regexScripts.length}
-                      </strong>
-                    </div>
-                  </div>
-
-                  <div className="preset-editor-section">
-                    <div className="section-heading compact">
-                      <div>
-                        <h3>提示词注入</h3>
-                      </div>
-                      <button type="button" className="small-action" onClick={addChatPresetPrompt}>
-                        <Plus size={15} />
-                        添加模块
-                      </button>
-                    </div>
-
-                    <div className="preset-prompt-workspace">
-                      <PresetPromptList
-                        key={activeChatPreset.id}
-                        prompts={activeChatPreset.prompts}
-                        selectedIdentifier={selectedChatPresetPrompt?.identifier}
-                        onSelect={setSelectedChatPresetPromptId}
-                        onToggle={(identifier, enabled) => updateChatPresetPrompt(identifier, { enabled })}
-                        onMove={moveChatPresetPrompt}
-                      />
-
-                      {selectedChatPresetPrompt ? (
-                        <div className="preset-prompt-editor">
-                          <div className="preset-prompt-editor-title">
-                            <strong>编辑模块</strong>
-                            <div className="preset-prompt-editor-actions">
-                              <button
-                                type="button"
-                                className="ghost-action preset-favorite-action"
-                                aria-pressed={Boolean(selectedChatPresetPromptFavorite)}
-                                title={selectedChatPresetPromptFavorite ? "取消全局收藏" : "收藏当前模块，供所有预设添加"}
-                                onClick={toggleChatPresetPromptFavorite}
-                              >
-                                <Bookmark size={14} fill={selectedChatPresetPromptFavorite ? "currentColor" : "none"} />
-                                {selectedChatPresetPromptFavorite ? "取消收藏" : "收藏模块"}
-                              </button>
-                              <button
-                                type="button"
-                                className="danger-action"
-                                onClick={() => deleteChatPresetPrompt(selectedChatPresetPrompt.identifier)}
-                              >
-                                <Trash2 size={14} />
-                                删除模块
-                              </button>
-                            </div>
-                          </div>
-                          <label className="field">
-                            <span>模块名称</span>
-                            <input
-                              value={selectedChatPresetPrompt.name}
-                              onChange={(event) =>
-                                updateChatPresetPrompt(selectedChatPresetPrompt.identifier, { name: event.target.value })
-                              }
-                            />
-                          </label>
-                          <div className="preset-prompt-fields-row">
-                            <label className="field">
-                              <span>角色</span>
-                              <select
-                                value={selectedChatPresetPrompt.role}
-                                onChange={(event) =>
-                                  updateChatPresetPrompt(selectedChatPresetPrompt.identifier, {
-                                    role: event.target.value as ChatPresetPrompt["role"],
-                                  })
-                                }
-                              >
-                                <option value="system">System</option>
-                                <option value="user">User</option>
-                                <option value="assistant">Assistant</option>
-                              </select>
-                            </label>
-                            <label className="field">
-                              <span>位置</span>
-                              <select
-                                value={selectedChatPresetPrompt.injectionPosition}
-                                onChange={(event) =>
-                                  updateChatPresetPrompt(selectedChatPresetPrompt.identifier, {
-                                    injectionPosition: Number(event.target.value) as 0 | 1 | 2,
-                                  })
-                                }
-                              >
-                                <option value={0}>相对注入</option>
-                                <option value={1}>相对注入（兼容）</option>
-                                <option value={2}>聊天中注入</option>
-                              </select>
-                            </label>
-                            <label className="field">
-                              <span>深度</span>
-                              <input
-                                type="number"
-                                min="0"
-                                value={selectedChatPresetPrompt.injectionDepth}
-                                onChange={(event) =>
-                                  updateChatPresetPrompt(selectedChatPresetPrompt.identifier, {
-                                    injectionDepth: Math.max(0, Number(event.target.value)),
-                                  })
-                                }
-                              />
-                            </label>
-                          </div>
-                          <label className="field">
-                            <span>提示词内容</span>
-                            <textarea
-                              className="preset-prompt-content"
-                              value={selectedChatPresetPrompt.content}
-                              placeholder={selectedChatPresetPrompt.marker ? "这是酒馆占位模块，通常不需要内容。" : "输入要注入会话的提示词"}
-                              onChange={(event) =>
-                                updateChatPresetPrompt(selectedChatPresetPrompt.identifier, { content: event.target.value })
-                              }
-                            />
-                          </label>
-                        </div>
-                      ) : (
-                        <div className="preset-empty-state">选择一个模块后可编辑内容与注入位置。</div>
-                      )}
-                    </div>
-
-                    <div className="preset-backup-prompts preset-favorite-prompts">
-                      <strong>收藏模块（全局共用）</strong>
-                      {favoriteChatPresetPrompts.length > 0 ? (
-                        <div>
-                          {favoriteChatPresetPrompts.map((favorite) => {
-                            const added = activeChatPreset.prompts.some((prompt) => chatPresetPromptsMatch(prompt, favorite.prompt));
-                            const canAdd = canAddFavoriteChatPresetPrompt(activeChatPreset, favorite.prompt);
-                            return (
-                              <div className="preset-favorite-item" key={favorite.id}>
-                                <button
-                                  type="button"
-                                  className="ghost-action"
-                                  disabled={!canAdd}
-                                  title={added ? "当前预设已添加此模块" : !canAdd ? "当前预设已有相同标识的占位或主提示模块" : `添加 ${favorite.prompt.name} 到当前预设`}
-                                  onClick={() => addFavoriteChatPresetPrompt(favorite)}
-                                >
-                                  {added ? <Check size={13} /> : <Plus size={13} />}
-                                  <span>{favorite.prompt.name}</span>
-                                  {!canAdd && <small>{added ? "已添加" : "标识冲突"}</small>}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="icon-button"
-                                  aria-label={`取消收藏 ${favorite.prompt.name}`}
-                                  title="取消收藏，不影响已添加的模块"
-                                  onClick={() => setFavoriteChatPresetPrompts((current) => current.filter((entry) => entry.id !== favorite.id))}
-                                >
-                                  <X size={13} />
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <p>暂无收藏模块</p>
-                      )}
-                    </div>
-
-                    {activeChatPreset.backupPrompts.length > 0 && (
-                      <div className="preset-backup-prompts">
-                        <strong>备用模块</strong>
-                        <div>
-                          {activeChatPreset.backupPrompts.map((prompt) => (
-                            <button
-                              type="button"
-                              className="ghost-action"
-                              key={prompt.identifier}
-                              onClick={() => activateBackupPresetPrompt(prompt.identifier)}
-                            >
-                              <Plus size={13} />
-                              {prompt.name}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </section>
-              ) : (
-                <section className="section-block preset-empty-state">
-                  没有可编辑的预设，请新建或导入酒馆 JSON 预设。
-                </section>
+            <>
+              {presetImportState.message && (
+                <p className={`provider-status ${presetImportState.status}`}>{presetImportState.message}</p>
               )}
-            </div>
+              {activeChatPreset ? (
+                <PresetSettings key={activeChatPreset.id}
+                  preset={activeChatPreset} presets={chatPresets} applied={chatPresetEnabled}
+                  selected={selectedChatPresetPrompt} favorites={favoriteChatPresetPrompts}
+                  onApply={setChatPresetEnabled}
+                  onSwitch={id => {
+                    setActiveChatPresetId(id);
+                    setSelectedChatPresetPromptId(chatPresets.find(p => p.id === id)?.prompts[0]?.identifier ?? "");
+                  }}
+                  onUpdate={updateActiveChatPreset}
+                  onExport={() => downloadJsonFile(exportSillyTavernPresetJson(activeChatPreset), activeChatPreset.name, "chat-preset")}
+                  onDuplicate={duplicateChatPreset}
+                  onDelete={deleteChatPreset}
+                  onAdd={addChatPresetPrompt}
+                  onSelect={setSelectedChatPresetPromptId}
+                  onChange={updateChatPresetPrompt}
+                  onMove={moveChatPresetPrompt}
+                  onRemove={deleteChatPresetPrompt}
+                  onFavorite={toggleChatPresetPromptFavorite}
+                  onUnfavorite={id => setFavoriteChatPresetPrompts(current => current.filter(entry => entry.id !== id))}
+                  onInsert={addFavoriteChatPresetPrompt}
+                  onRestore={activateBackupPresetPrompt}
+                />
+              ) : (
+                <section className="preset-empty-state">没有可编辑的预设，请新建或导入酒馆 JSON 预设。</section>
+              )}
+            </>
           )}
 
           {settingsTab === "worldbooks" && (
             <div className="settings-grid worldbook-settings-grid">
-              <aside className="worldbook-list-panel section-block">
-                <div className="worldbook-active-summary">
-                  <strong>{activeWorldBookIds.length}</strong>
-                  <span>本已启用 · {enabledWorldBookEntryCount} 个可用条目</span>
-                </div>
-                {worldBookImportState.status === "error" && (
-                  <div className="provider-status error">{worldBookImportState.message}</div>
-                )}
-                <details className="resource-source-group global-source-group" open>
-                  <summary className="resource-source-heading">
-                    <div>
-                      <strong>全局世界书</strong>
-                      <span></span>
+              <SettingsDirectory label="世界书列表" name={selectedWorldBook?.name}>
+                {onPick => (
+                  <aside className="worldbook-list-panel section-block">
+                    <div className="worldbook-active-summary">
+                      <strong>{activeWorldBookIds.length}</strong>
+                      <span>本已启用 · {enabledWorldBookEntryCount} 个可用条目</span>
                     </div>
-                    <em>{worldBooks.length}</em>
-                  </summary>
-                  <div className="worldbook-list">
-                  {worldBooks.length === 0 ? (
-                    <div className="preset-empty-state">
-                      尚未添加世界书。可导入酒馆原生 JSON，或新建一本世界书。
-                    </div>
-                  ) : (
-                    worldBooks.map((worldBook) => {
-                      const active = activeWorldBookIds.includes(worldBook.id);
-                      return (
-                        <div
-                          className={`worldbook-list-item ${
-                            worldBook.id === selectedWorldBook?.id ? "selected" : ""
-                          } ${active ? "enabled" : ""}`}
-                          key={worldBook.id}
-                        >
-                          <input
-                            type="checkbox"
-                            aria-label={`在会话中启用 ${worldBook.name}`}
-                            checked={active}
-                            onChange={() => toggleWorldBook(worldBook.id)}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedWorldBookId(worldBook.id);
-                              setSelectedWorldBookEntryId(worldBook.entries[0]?.id ?? "");
-                            }}
-                          >
-                            <strong>{worldBook.name}</strong>
-                            <span>
-                              {worldBook.entries.filter((entry) => entry.enabled).length}/
-                              {worldBook.entries.length} 个条目启用
-                            </span>
-                          </button>
+                    {worldBookImportState.status === "error" && (
+                      <div className="provider-status error">{worldBookImportState.message}</div>
+                    )}
+                    <details className="resource-source-group global-source-group" open>
+                      <summary className="resource-source-heading">
+                        <div>
+                          <strong>全局世界书</strong>
+                          <span></span>
                         </div>
-                      );
-                    })
-                  )}
-                  </div>
-                </details>
-                <details className="resource-source-group character-source-group" open>
-                  <summary className="resource-source-heading">
-                    <div>
-                      <strong>角色卡内置世界书</strong>
-                      <span>只在对应角色扮演会话加载</span>
-                    </div>
-                    <em>{characterWorldBookSources.length}</em>
-                  </summary>
-                  {characterWorldBookSources.length === 0 ? (
-                    <div className="resource-source-empty">角色卡尚未绑定世界书。</div>
-                  ) : (
-                    <div className="worldbook-list character-worldbook-list">
-                      {characterWorldBookSources.map(({ card, worldBook }) => {
-                        const isActive = scopedRoleplayCard?.id === card.id;
-                        const isEmbedded = card.characterBook?.id === worldBook.id;
-                        return (
-                          <div
-                            className={`worldbook-list-item resource-source-item character-source-item ${
-                              isActive ? "current-source" : ""
-                            }`}
-                            key={`${card.id}:${worldBook.id}`}
-                          >
-                            <span className="resource-source-dot" aria-hidden="true" />
-                            <div>
-                              <strong>{card.name}</strong>
-                              <span>
-                                {worldBook.name} · {worldBook.entries.length} 个条目
-                                {isEmbedded ? " · 内置" : " · 绑定全局"}
-                                {isActive ? " · 当前生效" : " · 未加载"}
-                              </span>
+                        <em>{worldBooks.length}</em>
+                      </summary>
+                      <div className="worldbook-list">
+                      {worldBooks.length === 0 ? (
+                        <div className="preset-empty-state">
+                          尚未添加世界书。可导入酒馆原生 JSON，或新建一本世界书。
+                        </div>
+                      ) : (
+                        worldBooks.map((worldBook) => {
+                          const active = activeWorldBookIds.includes(worldBook.id);
+                          return (
+                            <div
+                              className={`worldbook-list-item ${
+                                worldBook.id === selectedWorldBook?.id ? "selected" : ""
+                              } ${active ? "enabled" : ""}`}
+                              key={worldBook.id}
+                            >
+                              <input
+                                type="checkbox"
+                                aria-label={`在会话中启用 ${worldBook.name}`}
+                                checked={active}
+                                onChange={() => toggleWorldBook(worldBook.id)}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onPick();
+                                  setSelectedWorldBookId(worldBook.id);
+                                  setSelectedWorldBookEntryId(worldBook.entries[0]?.id ?? "");
+                                }}
+                              >
+                                <strong>{worldBook.name}</strong>
+                                <span>
+                                  {worldBook.entries.filter((entry) => entry.enabled).length}/
+                                  {worldBook.entries.length} 个条目启用
+                                </span>
+                              </button>
                             </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </details>
-              </aside>
+                          );
+                        })
+                      )}
+                      </div>
+                    </details>
+                    <details className="resource-source-group character-source-group" open>
+                      <summary className="resource-source-heading">
+                        <div>
+                          <strong>角色卡内置世界书</strong>
+                          <span>只在对应角色扮演会话加载</span>
+                        </div>
+                        <em>{characterWorldBookSources.length}</em>
+                      </summary>
+                      {characterWorldBookSources.length === 0 ? (
+                        <div className="resource-source-empty">角色卡尚未绑定世界书。</div>
+                      ) : (
+                        <div className="worldbook-list character-worldbook-list">
+                          {characterWorldBookSources.map(({ card, worldBook }) => {
+                            const isActive = scopedRoleplayCard?.id === card.id;
+                            const isEmbedded = card.characterBook?.id === worldBook.id;
+                            return (
+                              <div
+                                className={`worldbook-list-item resource-source-item character-source-item ${
+                                  isActive ? "current-source" : ""
+                                }`}
+                                key={`${card.id}:${worldBook.id}`}
+                              >
+                                <span className="resource-source-dot" aria-hidden="true" />
+                                <div>
+                                  <strong>{card.name}</strong>
+                                  <span>
+                                    {worldBook.name} · {worldBook.entries.length} 个条目
+                                    {isEmbedded ? " · 内置" : " · 绑定全局"}
+                                    {isActive ? " · 当前生效" : " · 未加载"}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </details>
+                  </aside>
+                )}
+              </SettingsDirectory>
 
               {selectedWorldBook ? (
                 <section className="worldbook-editor section-block">
@@ -38066,14 +37754,8 @@ export function App() {
                           : "Renge 世界书"}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      className="danger-action"
-                      onClick={deleteSelectedWorldBook}
-                    >
-                      <Trash2 size={15} />
-                      删除世界书
-                    </button>
+                    <SettingsDelete label="删除世界书" name={selectedWorldBook.name}
+                      remove={deleteSelectedWorldBook} />
                   </div>
 
                   <div className="worldbook-book-fields">
@@ -38107,74 +37789,72 @@ export function App() {
                   </div>
 
                   <div className="worldbook-entry-workspace">
-                    <div className="worldbook-entry-list">
-                      {selectedWorldBook.entries.length === 0 ? (
-                        <div className="preset-empty-state">当前世界书没有条目。</div>
-                      ) : (
-                        selectedWorldBook.entries.map((entry, index) => (
-                          <div
-                            className={`worldbook-entry-item ${
-                              entry.id === selectedWorldBookEntry?.id ? "active" : ""
-                            } ${entry.enabled ? "" : "disabled"}`}
-                            key={entry.id}
-                          >
-                            <input
-                              type="checkbox"
-                              aria-label={`启用 ${entry.comment || `条目 ${index + 1}`}`}
-                              checked={entry.enabled}
-                              onChange={(event) =>
-                                updateWorldBookEntry(entry.id, { enabled: event.target.checked })
-                              }
-                            />
-                            <button
-                              type="button"
-                              className="worldbook-entry-select"
-                              onClick={() => setSelectedWorldBookEntryId(entry.id)}
-                            >
-                              <strong>{entry.comment || `条目 ${index + 1}`}</strong>
-                              <span>
-                                {entry.constant
-                                  ? "常驻"
-                                  : entry.keys.length > 0
-                                    ? entry.keys.join("、")
-                                    : "无触发词"}
-                              </span>
-                            </button>
-                            <div className="worldbook-entry-order-actions">
-                              <button
-                                type="button"
-                                title="上移"
-                                disabled={index === 0}
-                                onClick={() => moveWorldBookEntry(entry.id, -1)}
+                    <SettingsDirectory label="条目列表" name={selectedWorldBookEntry?.comment}>
+                      {onPick => (
+                        <div className="worldbook-entry-list">
+                          {selectedWorldBook.entries.length === 0 ? (
+                            <div className="preset-empty-state">当前世界书没有条目。</div>
+                          ) : (
+                            selectedWorldBook.entries.map((entry, index) => (
+                              <div
+                                className={`worldbook-entry-item ${
+                                  entry.id === selectedWorldBookEntry?.id ? "active" : ""
+                                } ${entry.enabled ? "" : "disabled"}`}
+                                key={entry.id}
                               >
-                                ↑
-                              </button>
-                              <button
-                                type="button"
-                                title="下移"
-                                disabled={index === selectedWorldBook.entries.length - 1}
-                                onClick={() => moveWorldBookEntry(entry.id, 1)}
-                              >
-                                ↓
-                              </button>
-                            </div>
-                          </div>
-                        ))
+                                <input
+                                  type="checkbox"
+                                  aria-label={`启用 ${entry.comment || `条目 ${index + 1}`}`}
+                                  checked={entry.enabled}
+                                  onChange={(event) =>
+                                    updateWorldBookEntry(entry.id, { enabled: event.target.checked })
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  className="worldbook-entry-select"
+                                  onClick={() => { onPick(); setSelectedWorldBookEntryId(entry.id); }}
+                                >
+                                  <strong>{entry.comment || `条目 ${index + 1}`}</strong>
+                                  <span>
+                                    {entry.constant
+                                      ? "常驻"
+                                      : entry.keys.length > 0
+                                        ? entry.keys.join("、")
+                                        : "无触发词"}
+                                  </span>
+                                </button>
+                                <div className="worldbook-entry-order-actions">
+                                  <button
+                                    type="button"
+                                    title="上移"
+                                    disabled={index === 0}
+                                    onClick={() => moveWorldBookEntry(entry.id, -1)}
+                                  >
+                                    ↑
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="下移"
+                                    disabled={index === selectedWorldBook.entries.length - 1}
+                                    onClick={() => moveWorldBookEntry(entry.id, 1)}
+                                  >
+                                    ↓
+                                  </button>
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
                       )}
-                    </div>
+                    </SettingsDirectory>
 
                     {selectedWorldBookEntry ? (
                       <div className="worldbook-entry-editor">
                         <div className="worldbook-entry-editor-title">
                           <strong>编辑条目</strong>
-                          <button
-                            type="button"
-                            className="danger-action"
-                            onClick={() => deleteWorldBookEntry(selectedWorldBookEntry.id)}
-                          >
-                            <Trash2 size={14} />
-                            删除条目
-                          </button>
+                          <SettingsDelete label="删除条目" name={selectedWorldBookEntry.comment}
+                            remove={() => deleteWorldBookEntry(selectedWorldBookEntry.id)} />
                         </div>
                         <label className="field">
                           <span>条目名称</span>
@@ -38421,115 +38101,119 @@ export function App() {
 
           {settingsTab === "regexes" && (
             <div className="settings-grid regex-settings-grid">
-              <aside className="regex-list-panel section-block">
-                <div className="regex-active-summary">
-                  <strong>
-                    {effectiveRegexScripts.filter(
-                      (script) =>
-                        !script.disabled &&
-                        script.placement.includes(2) &&
-                        (script.markdownOnly || !script.promptOnly),
-                    ).length}
-                  </strong>
-                  <span>
-                    个当前生效 · 全局 {regexScripts.length} · 当前预设 {chatPresetEnabled ? activeChatPreset?.regexScripts.length ?? 0 : 0} · 当前角色私有 {scopedRoleplayCard?.regexScripts.length ?? 0}
-                  </span>
-                </div>
-                {regexImportState.status === "error" && (
-                  <div className="provider-status error">{regexImportState.message}</div>
-                )}
-                <div className="regex-script-list resource-source-list">
-                  {regexScriptTargets.length === 0 && (
-                    <div className="preset-empty-state">
-                      尚未添加正则。可导入酒馆原生 JSON，或新建一条规则。
+              <SettingsDirectory label="正则列表" name={selectedRegexTarget?.script.scriptName}>
+                {onPick => (
+                  <aside className="regex-list-panel section-block">
+                    <div className="regex-active-summary">
+                      <strong>
+                        {effectiveRegexScripts.filter(
+                          (script) =>
+                            !script.disabled &&
+                            script.placement.includes(2) &&
+                            (script.markdownOnly || !script.promptOnly),
+                        ).length}
+                      </strong>
+                      <span>
+                        个当前生效 · 全局 {regexScripts.length} · 当前预设 {chatPresetEnabled ? activeChatPreset?.regexScripts.length ?? 0 : 0} · 当前角色私有 {scopedRoleplayCard?.regexScripts.length ?? 0}
+                      </span>
                     </div>
-                  )}
-                  {regexScriptGroups.map((group) => (
-                        <details
-                          className={`resource-source-group ${group.scope}-source-group`}
-                          key={group.scope}
-                          open
-                        >
-                          <summary className="resource-source-heading">
-                            <div>
-                              <strong>{group.title}</strong>
-                              <span>{group.description}</span>
-                            </div>
-                            <em>{group.targets.length}</em>
-                          </summary>
-                          <div className="resource-source-items">
-                            {group.targets.length === 0 ? (
-                              <div className="resource-source-empty">
-                                {group.scope === "preset"
-                                  ? "未启用预设，暂不加载内置正则。"
-                                  : "未进入角色扮演会话，暂不加载角色卡正则。"}
-                              </div>
-                            ) : group.targets.map((target) => {
-                              const presetIsActive =
-                                target.scope === "preset" &&
-                                chatPresetEnabled &&
-                                target.presetId === activeChatPreset?.id;
-                              const characterIsActive =
-                                target.scope === "character" &&
-                                target.characterId === scopedRoleplayCard?.id;
-                              const sourceLabel =
-                                target.scope === "global"
-                                  ? "全局"
-                                  : target.scope === "preset"
-                                    ? `预设 · ${target.presetName}${presetIsActive ? " · 当前生效" : " · 未加载"}`
-                                    : `角色卡 · ${target.characterName}${characterIsActive ? " · 当前生效" : " · 未加载"}`;
-                              return (
-                                <div
-                                  className={`regex-script-item ${group.scope}-source-item ${
-                                    target.key === selectedRegexTarget?.key ? "selected" : ""
-                                  } ${target.script.disabled ? "disabled" : ""}`}
-                                  key={target.key}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    aria-label={`启用正则 ${target.script.scriptName}`}
-                                    checked={!target.script.disabled}
-                                    onChange={(event) =>
-                                      updateRegexScriptTarget(target, {
-                                        disabled: !event.target.checked,
-                                      })
-                                    }
-                                  />
-                                  <button
-                                    type="button"
-                                    className="regex-script-select"
-                                    onClick={() => setSelectedRegexTargetKey(target.key)}
-                                  >
-                                    <span className="resource-source-label">{sourceLabel}</span>
-                                    <strong>{target.script.scriptName}</strong>
-                                  </button>
-                                  <div className="regex-script-order-actions">
-                                    <button
-                                      type="button"
-                                      title="上移"
-                                      disabled={target.index === 0}
-                                      onClick={() => moveRegexScriptTarget(target, -1)}
-                                    >
-                                      ↑
-                                    </button>
-                                    <button
-                                      type="button"
-                                      title="下移"
-                                      disabled={target.index === target.total - 1}
-                                      onClick={() => moveRegexScriptTarget(target, 1)}
-                                    >
-                                      ↓
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </details>
-                      ),
+                    {regexImportState.status === "error" && (
+                      <div className="provider-status error">{regexImportState.message}</div>
                     )}
-                </div>
-              </aside>
+                    <div className="regex-script-list resource-source-list">
+                      {regexScriptTargets.length === 0 && (
+                        <div className="preset-empty-state">
+                          尚未添加正则。可导入酒馆原生 JSON，或新建一条规则。
+                        </div>
+                      )}
+                      {regexScriptGroups.map((group) => (
+                            <details
+                              className={`resource-source-group ${group.scope}-source-group`}
+                              key={group.scope}
+                              open
+                            >
+                              <summary className="resource-source-heading">
+                                <div>
+                                  <strong>{group.title}</strong>
+                                  <span>{group.description}</span>
+                                </div>
+                                <em>{group.targets.length}</em>
+                              </summary>
+                              <div className="resource-source-items">
+                                {group.targets.length === 0 ? (
+                                  <div className="resource-source-empty">
+                                    {group.scope === "preset"
+                                      ? "未启用预设，暂不加载内置正则。"
+                                      : "未进入角色扮演会话，暂不加载角色卡正则。"}
+                                  </div>
+                                ) : group.targets.map((target) => {
+                                  const presetIsActive =
+                                    target.scope === "preset" &&
+                                    chatPresetEnabled &&
+                                    target.presetId === activeChatPreset?.id;
+                                  const characterIsActive =
+                                    target.scope === "character" &&
+                                    target.characterId === scopedRoleplayCard?.id;
+                                  const sourceLabel =
+                                    target.scope === "global"
+                                      ? "全局"
+                                      : target.scope === "preset"
+                                        ? `预设 · ${target.presetName}${presetIsActive ? " · 当前生效" : " · 未加载"}`
+                                        : `角色卡 · ${target.characterName}${characterIsActive ? " · 当前生效" : " · 未加载"}`;
+                                  return (
+                                    <div
+                                      className={`regex-script-item ${group.scope}-source-item ${
+                                        target.key === selectedRegexTarget?.key ? "selected" : ""
+                                      } ${target.script.disabled ? "disabled" : ""}`}
+                                      key={target.key}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        aria-label={`启用正则 ${target.script.scriptName}`}
+                                        checked={!target.script.disabled}
+                                        onChange={(event) =>
+                                          updateRegexScriptTarget(target, {
+                                            disabled: !event.target.checked,
+                                          })
+                                        }
+                                      />
+                                      <button
+                                        type="button"
+                                        className="regex-script-select"
+                                        onClick={() => { onPick(); setSelectedRegexTargetKey(target.key); }}
+                                      >
+                                        <span className="resource-source-label">{sourceLabel}</span>
+                                        <strong>{target.script.scriptName}</strong>
+                                      </button>
+                                      <div className="regex-script-order-actions">
+                                        <button
+                                          type="button"
+                                          title="上移"
+                                          disabled={target.index === 0}
+                                          onClick={() => moveRegexScriptTarget(target, -1)}
+                                        >
+                                          ↑
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="下移"
+                                          disabled={target.index === target.total - 1}
+                                          onClick={() => moveRegexScriptTarget(target, 1)}
+                                        >
+                                          ↓
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </details>
+                          ),
+                        )}
+                    </div>
+                  </aside>
+                )}
+              </SettingsDirectory>
 
               {selectedRegexTarget ? (
                 <section className="regex-editor section-block">
@@ -38544,14 +38228,8 @@ export function App() {
                             : `角色卡内置规则 · ${selectedRegexTarget.characterName}`}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      className="danger-action"
-                      onClick={() => deleteRegexScriptTarget(selectedRegexTarget)}
-                    >
-                      <Trash2 size={15} />
-                      删除正则
-                    </button>
+                    <SettingsDelete label="删除正则" name={selectedRegexTarget.script.scriptName}
+                      remove={() => deleteRegexScriptTarget(selectedRegexTarget)} />
                   </div>
 
                   <label className="field">
@@ -38756,118 +38434,122 @@ export function App() {
 
           {settingsTab === "scripts" && (
             <div className="settings-grid tavern-script-settings-grid">
-              <aside className="section-block tavern-script-list-panel">
-                <div className={`tavern-runtime-summary ${tavernRuntimeStatus.state}`}>
-                  <span>
-                    全局 {tavernScripts.length} · 当前预设 {chatPresetEnabled ? activeChatPreset?.tavernScripts.length ?? 0 : 0} · 当前角色 {scopedRoleplayCard?.tavernScripts.length ?? 0}
-                  </span>
-                  <strong>
-                    {tavernRuntimeStatus.state === "ready"
-                      ? "运行中"
-                      : tavernRuntimeStatus.state === "loading"
-                        ? "正在加载"
-                        : tavernRuntimeStatus.state === "error"
-                          ? "运行异常"
-                          : "未启动"}
-                  </strong>
-                </div>
-                {tavernRuntimeStatus.state === "error" && tavernRuntimeStatus.message && (
-                  <div className="provider-status error">{tavernRuntimeStatus.message}</div>
-                )}
-                {tavernScriptImportState.status === "error" && (
-                  <div className="provider-status error">{tavernScriptImportState.message}</div>
-                )}
-                <div className="tavern-script-list resource-source-list">
-                  {tavernScriptTargets.length === 0 && (
-                    <div className="preset-empty-state">
-                      导入酒馆助手脚本 JSON，或新建一个全局脚本。
+              <SettingsDirectory label="脚本列表" name={selectedTavernScriptTarget?.script.name}>
+                {onPick => (
+                  <aside className="section-block tavern-script-list-panel">
+                    <div className={`tavern-runtime-summary ${tavernRuntimeStatus.state}`}>
+                      <span>
+                        全局 {tavernScripts.length} · 当前预设 {chatPresetEnabled ? activeChatPreset?.tavernScripts.length ?? 0 : 0} · 当前角色 {scopedRoleplayCard?.tavernScripts.length ?? 0}
+                      </span>
+                      <strong>
+                        {tavernRuntimeStatus.state === "ready"
+                          ? "运行中"
+                          : tavernRuntimeStatus.state === "loading"
+                            ? "正在加载"
+                            : tavernRuntimeStatus.state === "error"
+                              ? "运行异常"
+                              : "未启动"}
+                      </strong>
                     </div>
-                  )}
-                  {tavernScriptGroups.map((group) => (
-                        <details
-                          className={`resource-source-group ${group.scope}-source-group`}
-                          key={group.scope}
-                          open
-                        >
-                          <summary className="resource-source-heading">
-                            <div>
-                              <strong>{group.title}</strong>
-                              <span>{group.description}</span>
-                            </div>
-                            <em>{group.targets.length}</em>
-                          </summary>
-                          <div className="resource-source-items">
-                            {group.targets.length === 0 ? (
-                              <div className="resource-source-empty">
-                                {group.scope === "preset"
-                                  ? "未启用预设，暂不加载内置脚本。"
-                                  : "未进入角色扮演会话，暂不加载角色卡脚本。"}
-                              </div>
-                            ) : group.targets.map((target) => {
-                              const presetIsActive =
-                                target.scope === "preset" &&
-                                chatPresetEnabled &&
-                                target.presetId === activeChatPreset?.id;
-                              const characterIsActive =
-                                target.scope === "character" &&
-                                target.characterId === scopedRoleplayCard?.id;
-                              const sourceLabel =
-                                target.scope === "global"
-                                  ? "全局脚本"
-                                  : target.scope === "preset"
-                                    ? `预设内置 · ${target.presetName}${presetIsActive ? " · 当前生效" : " · 未加载"}`
-                                    : `角色卡内置 · ${target.characterName}${characterIsActive ? " · 当前生效" : " · 未加载"}`;
-                              return (
-                                <div
-                                  className={`tavern-script-item ${group.scope}-source-item ${
-                                    selectedTavernScriptTarget?.key === target.key ? "active" : ""
-                                  }`}
-                                  key={target.key}
-                                >
-                                  <button
-                                    type="button"
-                                    className="tavern-script-select"
-                                    onClick={() => setSelectedTavernScriptKey(target.key)}
-                                  >
-                                    <span className="resource-source-label">{sourceLabel}</span>
-                                    <strong>{target.script.name || "未命名脚本"}</strong>
-                                    <small>
-                                      {target.script.enabled ? "已启用" : "已停用"} · {
-                                        target.script.runOn === "startup"
-                                          ? "会话启动"
-                                          : target.script.runOn === "message"
-                                            ? "收到消息"
-                                            : "手动运行"
-                                      }
-                                    </small>
-                                  </button>
-                                  <div className="tavern-script-order-actions">
-                                    <button
-                                      type="button"
-                                      title="上移"
-                                      disabled={target.index === 0}
-                                      onClick={() => moveTavernScriptTarget(target, -1)}
-                                    >
-                                      ↑
-                                    </button>
-                                    <button
-                                      type="button"
-                                      title="下移"
-                                      disabled={target.index === target.total - 1}
-                                      onClick={() => moveTavernScriptTarget(target, 1)}
-                                    >
-                                      ↓
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </details>
-                      ),
+                    {tavernRuntimeStatus.state === "error" && tavernRuntimeStatus.message && (
+                      <div className="provider-status error">{tavernRuntimeStatus.message}</div>
                     )}
-                </div>
-              </aside>
+                    {tavernScriptImportState.status === "error" && (
+                      <div className="provider-status error">{tavernScriptImportState.message}</div>
+                    )}
+                    <div className="tavern-script-list resource-source-list">
+                      {tavernScriptTargets.length === 0 && (
+                        <div className="preset-empty-state">
+                          导入酒馆助手脚本 JSON，或新建一个全局脚本。
+                        </div>
+                      )}
+                      {tavernScriptGroups.map((group) => (
+                            <details
+                              className={`resource-source-group ${group.scope}-source-group`}
+                              key={group.scope}
+                              open
+                            >
+                              <summary className="resource-source-heading">
+                                <div>
+                                  <strong>{group.title}</strong>
+                                  <span>{group.description}</span>
+                                </div>
+                                <em>{group.targets.length}</em>
+                              </summary>
+                              <div className="resource-source-items">
+                                {group.targets.length === 0 ? (
+                                  <div className="resource-source-empty">
+                                    {group.scope === "preset"
+                                      ? "未启用预设，暂不加载内置脚本。"
+                                      : "未进入角色扮演会话，暂不加载角色卡脚本。"}
+                                  </div>
+                                ) : group.targets.map((target) => {
+                                  const presetIsActive =
+                                    target.scope === "preset" &&
+                                    chatPresetEnabled &&
+                                    target.presetId === activeChatPreset?.id;
+                                  const characterIsActive =
+                                    target.scope === "character" &&
+                                    target.characterId === scopedRoleplayCard?.id;
+                                  const sourceLabel =
+                                    target.scope === "global"
+                                      ? "全局脚本"
+                                      : target.scope === "preset"
+                                        ? `预设内置 · ${target.presetName}${presetIsActive ? " · 当前生效" : " · 未加载"}`
+                                        : `角色卡内置 · ${target.characterName}${characterIsActive ? " · 当前生效" : " · 未加载"}`;
+                                  return (
+                                    <div
+                                      className={`tavern-script-item ${group.scope}-source-item ${
+                                        selectedTavernScriptTarget?.key === target.key ? "active" : ""
+                                      }`}
+                                      key={target.key}
+                                    >
+                                      <button
+                                        type="button"
+                                        className="tavern-script-select"
+                                        onClick={() => { onPick(); setSelectedTavernScriptKey(target.key); }}
+                                      >
+                                        <span className="resource-source-label">{sourceLabel}</span>
+                                        <strong>{target.script.name || "未命名脚本"}</strong>
+                                        <small>
+                                          {target.script.enabled ? "已启用" : "已停用"} · {
+                                            target.script.runOn === "startup"
+                                              ? "会话启动"
+                                              : target.script.runOn === "message"
+                                                ? "收到消息"
+                                                : "手动运行"
+                                          }
+                                        </small>
+                                      </button>
+                                      <div className="tavern-script-order-actions">
+                                        <button
+                                          type="button"
+                                          title="上移"
+                                          disabled={target.index === 0}
+                                          onClick={() => moveTavernScriptTarget(target, -1)}
+                                        >
+                                          ↑
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="下移"
+                                          disabled={target.index === target.total - 1}
+                                          onClick={() => moveTavernScriptTarget(target, 1)}
+                                        >
+                                          ↓
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </details>
+                          ),
+                        )}
+                    </div>
+                  </aside>
+                )}
+              </SettingsDirectory>
 
               {selectedTavernScriptTarget ? (
                 <section className="section-block tavern-script-editor">
@@ -38906,14 +38588,8 @@ export function App() {
                         <Download size={15} />
                         导出
                       </button>
-                      <button
-                        type="button"
-                        className="icon-button danger"
-                        title="删除脚本"
-                        onClick={() => deleteTavernScriptTarget(selectedTavernScriptTarget)}
-                      >
-                        <Trash2 size={15} />
-                      </button>
+                      <SettingsDelete label="删除脚本" name={selectedTavernScriptTarget.script.name}
+                        remove={() => deleteTavernScriptTarget(selectedTavernScriptTarget)} />
                     </div>
                   </div>
 
@@ -39264,6 +38940,7 @@ export function App() {
                 } as CSSProperties
               }
             >
+              <SettingsAppearance />
               <div className="section-heading compact">
                 <div>
                   <h2>聊天文字样式</h2>
@@ -39598,41 +39275,45 @@ export function App() {
 
           {settingsTab === "mcp" && (
             <div className="settings-grid mcp-settings-grid">
-              <aside className="provider-list">
-                {mcpServers.length === 0 ? (
-                  <div className="provider-item muted-provider-item">
-                    <strong>未配置服务器</strong>
-                    <span>导入 JSON 或手动添加</span>
-                  </div>
-                ) : (
-                  mcpServers.map((server) => (
-                    <div
-                      className={`provider-item mcp-server-item ${
-                        server.id === activeMcpServer?.id ? "active" : ""
-                      }`}
-                      key={server.id}
-                    >
-                      <label className="prompt-select-check" title={server.enabled ? "禁用" : "启用"}>
-                        <input
-                          type="checkbox"
-                          checked={server.enabled}
-                          onChange={(event) =>
-                            updateMcpServer(server.id, { enabled: event.target.checked })
-                          }
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        className="prompt-item-main"
-                        onClick={() => setActiveMcpServerId(server.id)}
-                      >
-                        <strong>{server.name || "未命名 MCP"}</strong>
-                        <span>{getMcpServerSummary(server)}</span>
-                      </button>
-                    </div>
-                  ))
+              <SettingsDirectory label="服务器列表" name={activeMcpServer?.name}>
+                {onPick => (
+                  <aside className="provider-list">
+                    {mcpServers.length === 0 ? (
+                      <div className="provider-item muted-provider-item">
+                        <strong>未配置服务器</strong>
+                        <span>导入 JSON 或手动添加</span>
+                      </div>
+                    ) : (
+                      mcpServers.map((server) => (
+                        <div
+                          className={`provider-item mcp-server-item ${
+                            server.id === activeMcpServer?.id ? "active" : ""
+                          }`}
+                          key={server.id}
+                        >
+                          <label className="prompt-select-check" title={server.enabled ? "禁用" : "启用"}>
+                            <input
+                              type="checkbox"
+                              checked={server.enabled}
+                              onChange={(event) =>
+                                updateMcpServer(server.id, { enabled: event.target.checked })
+                              }
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="prompt-item-main"
+                            onClick={() => { onPick(); setActiveMcpServerId(server.id); }}
+                          >
+                            <strong>{server.name || "未命名 MCP"}</strong>
+                            <span>{getMcpServerSummary(server)}</span>
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </aside>
                 )}
-              </aside>
+              </SettingsDirectory>
 
               <section className="section-block provider-editor mcp-editor">
                 <div className="section-heading compact">
@@ -39649,15 +39330,9 @@ export function App() {
                       <FileJson size={16} />
                       {mcpJsonViewEnabled ? "表单视图" : "JSON 视图"}
                     </button>
-                    <button
-                      type="button"
-                      className="icon-button danger"
-                      title="删除 MCP 服务器"
-                      disabled={!activeMcpServer}
-                      onClick={deleteMcpServer}
-                    >
-                      <Trash2 size={16} />
-                    </button>
+                    {activeMcpServer && (
+                      <SettingsDelete label="删除 MCP 服务器" name={activeMcpServer.name} remove={deleteMcpServer} />
+                    )}
                   </div>
                 </div>
 
@@ -39930,46 +39605,50 @@ export function App() {
 
           {settingsTab === "skills" && (
             <div className="settings-grid skill-settings-grid">
-              <aside className="provider-list prompt-list">
-                {skills.length === 0 ? (
-                  <div className="provider-item muted-provider-item">
-                    <strong>未导入技能</strong>
-                    <span>从文件夹或 ZIP 导入</span>
-                  </div>
-                ) : (
-                  skills.map((skill) => (
-                    <div
-                      className={`provider-item mcp-server-item ${
-                        skill.id === activeSkill?.id ? "active" : ""
-                      }`}
-                      key={skill.id}
-                    >
-                      <label
-                        className="prompt-select-check"
-                        title={!skill.piNativeValid ? "请先保存并转换为 Pi 原生格式" : skill.enabled ? "禁用" : "启用"}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={skill.enabled}
-                          disabled={!skill.piNativeValid}
-                          onChange={(event) => updateSkill(skill.id, { enabled: event.target.checked })}
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        className="prompt-item-main"
-                        onClick={() => setActiveSkillId(skill.id)}
-                      >
-                        <strong>
-                          {skill.builtIn ? "内置 · " : ""}
-                          {skill.name || "未命名技能"}
-                        </strong>
-                        <span>{getSkillSummary(skill)}</span>
-                      </button>
-                    </div>
-                  ))
+              <SettingsDirectory label="技能列表" name={activeSkill?.name}>
+                {onPick => (
+                  <aside className="provider-list prompt-list">
+                    {skills.length === 0 ? (
+                      <div className="provider-item muted-provider-item">
+                        <strong>未导入技能</strong>
+                        <span>从文件夹或 ZIP 导入</span>
+                      </div>
+                    ) : (
+                      skills.map((skill) => (
+                        <div
+                          className={`provider-item mcp-server-item ${
+                            skill.id === activeSkill?.id ? "active" : ""
+                          }`}
+                          key={skill.id}
+                        >
+                          <label
+                            className="prompt-select-check"
+                            title={!skill.piNativeValid ? "请先保存并转换为 Pi 原生格式" : skill.enabled ? "禁用" : "启用"}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={skill.enabled}
+                              disabled={!skill.piNativeValid}
+                              onChange={(event) => updateSkill(skill.id, { enabled: event.target.checked })}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="prompt-item-main"
+                            onClick={() => { onPick(); setActiveSkillId(skill.id); }}
+                          >
+                            <strong>
+                              {skill.builtIn ? "内置 · " : ""}
+                              {skill.name || "未命名技能"}
+                            </strong>
+                            <span>{getSkillSummary(skill)}</span>
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </aside>
                 )}
-              </aside>
+              </SettingsDirectory>
 
               <section className="section-block provider-editor skill-editor">
                 <div className="section-heading compact">
@@ -39984,15 +39663,9 @@ export function App() {
                       <Save size={16} />
                       保存
                     </button>
-                    <button
-                      type="button"
-                      className="icon-button danger"
-                      title={activeSkill?.builtIn ? "内置技能不能移除，可取消勾选禁用" : "移除技能"}
-                      disabled={!activeSkill || activeSkill.builtIn}
-                      onClick={deleteSkill}
-                    >
-                      <Trash2 size={16} />
-                    </button>
+                    {activeSkill && !activeSkill.builtIn && (
+                      <SettingsDelete label="移除技能" name={activeSkill.name} remove={deleteSkill} />
+                    )}
                   </div>
                 </div>
 
@@ -40098,7 +39771,7 @@ export function App() {
                 </div>
               </div>
 
-              <div className="user-profile-form">
+              <div className="settings-device-form">
                 <button
                   type="button"
                   className="small-action"
@@ -40243,7 +39916,7 @@ export function App() {
             </div>
           )}
             </section>
-          </div>
+          </SettingsBody>
         </section>
       </main>
   ) : null;

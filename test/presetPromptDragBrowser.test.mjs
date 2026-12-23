@@ -96,7 +96,8 @@ try {
   assert.deepEqual(await order(), expected);
 
   // Hold the pointer at the bottom edge; scrolling must continue without moves.
-  await page.locator(".preset-list-panel .provider-item").filter({ hasText: "长列表" }).click();
+  await page.getByRole("button", { name: "切换预设", exact: true }).click();
+  await page.locator(".preset-list-panel .settings-choice").filter({ hasText: "长列表" }).click();
   await list.scrollIntoViewIfNeeded();
   await handle("long-0").scrollIntoViewIfNeeded();
   const first = await handle("long-0").boundingBox(), longBounds = await list.boundingBox();
@@ -115,7 +116,8 @@ try {
 
   // A real touch pointer exercises capture and prevents touch scrolling on the handle.
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator(".preset-list-panel .provider-item").filter({ hasText: "排序测试" }).click();
+  await page.getByRole("button", { name: "切换预设", exact: true }).click();
+  await page.locator(".preset-list-panel .settings-choice").filter({ hasText: "排序测试" }).click();
   await list.scrollIntoViewIfNeeded();
   await handle("b").scrollIntoViewIfNeeded();
   const touchSource = await handle("b").boundingBox(), touchTarget = await gap(3).boundingBox();

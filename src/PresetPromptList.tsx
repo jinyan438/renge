@@ -1,9 +1,10 @@
-import { GripVertical } from "lucide-react";
+import { ChevronRight, GripVertical } from "lucide-react";
 import { Fragment, useEffect, useRef, useState, type PointerEvent } from "react";
 import type { ChatPresetPrompt } from "./presetUtils";
 
 type Props = {
   prompts: ChatPresetPrompt[];
+  filtered?: boolean;
   selectedIdentifier?: string;
   onSelect: (identifier: string) => void;
   onToggle: (identifier: string, enabled: boolean) => void;
@@ -43,7 +44,7 @@ function visibleListBounds(list: HTMLElement) {
   return bounds;
 }
 
-export function PresetPromptList({ prompts, selectedIdentifier, onSelect, onToggle, onMove }: Props) {
+export function PresetPromptList({ prompts, filtered, selectedIdentifier, onSelect, onToggle, onMove }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
   const sessionRef = useRef<DragSession | null>(null);
   const frameRef = useRef<{ view: Window; id: number } | null>(null);
@@ -166,7 +167,7 @@ export function PresetPromptList({ prompts, selectedIdentifier, onSelect, onTogg
       role="list" aria-label="提示词模块" onKeyDown={(event) => {
         if (event.key === "Escape") stopDrag();
       }}>
-      {prompts.length === 0 ? <div className="preset-empty-state">当前预设没有提示词模块。</div> : (
+      {prompts.length === 0 ? <div className="preset-empty-state">{filtered ? "没有匹配的模块" : "暂无模块"}</div> : (
         <>
           {prompts.map((prompt, index) => (
             <Fragment key={prompt.identifier}>
@@ -174,14 +175,17 @@ export function PresetPromptList({ prompts, selectedIdentifier, onSelect, onTogg
                 data-insertion-index={index} aria-hidden="true" />
               <div className={`preset-prompt-item ${prompt.identifier === selectedIdentifier ? "active" : ""} ${prompt.enabled ? "" : "disabled"} ${drag?.identifier === prompt.identifier ? "dragging" : ""}`}
                 role="listitem" data-prompt-identifier={prompt.identifier}>
-                <input type="checkbox" aria-label={`启用 ${prompt.name}`} checked={prompt.enabled}
-                  onChange={(event) => onToggle(prompt.identifier, event.target.checked)} />
-                <button type="button" className="preset-prompt-select" onClick={() => onSelect(prompt.identifier)}>
+                <label className="preset-enable">
+                  <input type="checkbox" aria-label={`启用 ${prompt.name}`} checked={prompt.enabled}
+                    onChange={(event) => onToggle(prompt.identifier, event.target.checked)} />
+                </label>
+                <button type="button" className="preset-prompt-select" onClick={() => onSelect(prompt.identifier)}
+                  title={`${prompt.name} · ${prompt.role} · ${prompt.marker ? "占位符" : prompt.injectionPosition === 2 ? `聊天深度 ${prompt.injectionDepth}` : "相对注入"}`}>
                   <strong>{prompt.name}</strong>
-                  <span>{prompt.role} · {prompt.marker ? "占位符" : prompt.injectionPosition === 2 ? `聊天深度 ${prompt.injectionDepth}` : "相对注入"}</span>
+                  <ChevronRight size={15} />
                 </button>
                 <button type="button" className="preset-prompt-drag-handle" aria-label={`拖动排序 ${prompt.name}`}
-                  title="拖到模块之间的缝隙插入；也可用方向键上下移动" disabled={prompts.length < 2}
+                  title={filtered ? "清除筛选后可排序" : "拖到模块之间插入，也可用方向键上下移动"} disabled={filtered || prompts.length < 2}
                   onPointerDown={(event) => startDrag(event, prompt.identifier)} onPointerMove={moveDrag}
                   onPointerUp={finishDrag} onPointerCancel={stopDrag} onLostPointerCapture={stopDrag}
                   onKeyDown={(event) => {
