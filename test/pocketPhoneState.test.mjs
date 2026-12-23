@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildPocketConversation, DEFAULT_POCKET_AVATAR, DEFAULT_POCKET_MALE_AVATAR, emptyPocketState, getPocketGenerationMode, inferPocketGender, makePocketContact, normalizePocketState, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, pocketStorageKey, resetPocketContactChat, resolvePocketGender, safePocketAvatar } from "../src/pocketPhoneState.ts";
+import { buildPocketConversation, DEFAULT_POCKET_AVATAR, DEFAULT_POCKET_MALE_AVATAR, DEFAULT_POCKET_USER_AVATAR, emptyPocketState, getPocketGenerationMode, inferPocketGender, makePocketContact, normalizePocketState, normalizePocketUserAvatar, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, pocketStorageKey, resetPocketContactChat, resolvePocketGender, resolvePocketUserAvatar, safePocketAvatar } from "../src/pocketPhoneState.ts";
 
 const draft = { name: " 奶糖 ", avatar: "🐰", personality: "{{char}} 是 {{user}} 温柔的朋友，喜欢草莓。", greeting: "今天过得好吗？", sourceLabel: "自定义角色" };
 
@@ -172,4 +172,26 @@ test("role requests expand character macros and only include that contact's rece
   assert.equal(messages.at(-1).content, "message 64 for 小月");
   assert.equal(messages.some(message => message.content.includes("{{user}}")), false);
   assert.equal(messages.some(message => message.content.includes("message 0 ")), false);
+});
+
+test("protagonist avatar follows app avatar by default, allows safe library override, and rejects unsafe URLs", () => {
+  assert.equal(normalizePocketUserAvatar(""), undefined);
+  assert.equal(normalizePocketUserAvatar("https://example.com/tracker.gif"), undefined);
+  assert.equal(normalizePocketUserAvatar("data:image/svg+xml;base64,PHN2Zz4="), undefined);
+  assert.equal(normalizePocketUserAvatar("/touxiang/3.png"), "/touxiang/3.png");
+  assert.equal(normalizePocketUserAvatar("/touxiang/male-1.jpg"), "/touxiang/male-1.jpg");
+  assert.equal(normalizePocketUserAvatar("/api/app-data/assets/user.png"), "/api/app-data/assets/user.png");
+  assert.equal(normalizePocketUserAvatar("data:image/png;base64,aGVsbG8="), "data:image/png;base64,aGVsbG8=");
+
+  assert.equal(resolvePocketUserAvatar(undefined, "/touxiang/3.png"), "/touxiang/3.png");
+  assert.equal(resolvePocketUserAvatar(undefined, ""), DEFAULT_POCKET_USER_AVATAR);
+  assert.equal(resolvePocketUserAvatar("/touxiang/male-2.jpg", "/touxiang/3.png"), "/touxiang/male-2.jpg");
+  assert.equal(resolvePocketUserAvatar("https://evil.example/x.png", "/touxiang/3.png"), "/touxiang/3.png");
+
+  const state = emptyPocketState();
+  state.settings.avatar = "/touxiang/male-1.jpg";
+  assert.equal(normalizePocketState(JSON.parse(JSON.stringify(state))).settings.avatar, "/touxiang/male-1.jpg");
+  const bad = emptyPocketState();
+  bad.settings.avatar = "https://evil.example/x.png";
+  assert.equal(normalizePocketState(bad).settings.avatar, undefined);
 });

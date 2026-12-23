@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { startRengeServer } from "../server.mjs";
-import { emptyPocketState, makePocketContact } from "../src/pocketPhoneState.ts";
+import { emptyPocketState, makePocketContact, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS } from "../src/pocketPhoneState.ts";
 import { fixtureWechatTurn } from "./pocketPhoneInnerFixture.mjs";
 
 // Built client, isolated storage, local fixture model; no real account changes.
@@ -18,7 +18,7 @@ try {
   server = await startRengeServer({ host: "127.0.0.1", port: 0, dataDir: join(root, "data") });
   const now = new Date().toISOString();
   const provider = { id: "fixture", name: "本地测试", apiBaseUrl: "http://127.0.0.1:1/v1", apiKey: "fixture-key", apiType: "chat-completions", modelId: "fixture", models: ["fixture"], updatedAt: now };
-  const seed = { version: 1, chatMode: "ai", activeProviderId: provider.id, providers: [provider], userProfile: { nickname: "小月", bio: "", avatarImage: "" }, chatSessions: [{ id: "wechat-fixture", title: "微信测试", mode: "ai", workspaceKey: "default", workspaceName: "默认工作区", messages: [], createdAt: now, updatedAt: now }] };
+  const seed = { version: 1, chatMode: "ai", activeProviderId: provider.id, providers: [provider], userProfile: { nickname: "小月", bio: "", avatarImage: "/touxiang/3.png" }, chatSessions: [{ id: "wechat-fixture", title: "微信测试", mode: "ai", workspaceKey: "default", workspaceName: "默认工作区", messages: [], createdAt: now, updatedAt: now }] };
   assert.equal((await fetch(`${server.url}/api/app-data`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data: seed }) })).ok, true);
   const state = { ...emptyPocketState(), contacts: [makePocketContact({ name: "奶糖", avatar: "/touxiang/9.png", personality: "小月的朋友，喜欢草莓", greeting: "", sourceLabel: "自定义角色" })] };
   browser = await chromium.launch({ headless: true });
@@ -61,7 +61,17 @@ try {
     await phone.getByRole("button", { name: "发送消息", exact: true }).waitFor();
   }
   await page.goto(server.url); await openPhone();
-  await openMe(); await phone.screenshot({ path: ".runtime/wechat-me.png", animations: "disabled" });
+  await openMe();
+  assert.equal(await phone.locator(".pocket-wx-profile img").getAttribute("src"), "/touxiang/3.png");
+  await phone.getByRole("button", { name: "更换头像", exact: true }).click();
+  const avatarDialog = phone.getByRole("dialog", { name: "选择头像", exact: true });
+  assert.equal(await avatarDialog.locator(".pocket-wx-avatar-grid button").count(), POCKET_FEMALE_AVATARS.length);
+  await avatarDialog.getByRole("group", { name: "头像分类", exact: true }).getByRole("button", { name: "男", exact: true }).click();
+  assert.equal(await avatarDialog.locator(".pocket-wx-avatar-grid button").count(), POCKET_MALE_AVATARS.length);
+  await avatarDialog.getByRole("button", { name: "选择男头像4", exact: true }).click();
+  assert.equal(await phone.locator(".pocket-wx-profile img").getAttribute("src"), "/touxiang/male-1.jpg");
+  assert.equal((await read()).settings.avatar, "/touxiang/male-1.jpg");
+  await phone.screenshot({ path: ".runtime/wechat-me.png", animations: "disabled" });
   await phone.getByRole("button", { name: "服务", exact: true }).click();
   assert.match(await phone.locator(".pocket-wx-pay-card").innerText(), /¥0\.00/);
   await phone.screenshot({ path: ".runtime/wechat-service.png", animations: "disabled" });
@@ -160,13 +170,22 @@ try {
   assert.equal(await phone.locator(".pocket-wx-account").evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
   await phone.screenshot({ path: ".runtime/wechat-wallet-narrow.png", animations: "disabled" });
   await openChat();
+  assert.equal(await phone.locator(".pocket-message.user .pocket-avatar img").first().getAttribute("src"), "/touxiang/male-1.jpg");
   assert.equal(await phone.locator(".pocket-wx-location").count(), 2);
   assert.equal(await phone.locator(".pocket-wx-location").evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth + 1)), true);
   await phone.getByRole("button", { name: "更多聊天功能", exact: true }).click();
   assert.equal(await phone.locator(".pocket-wx-attach-panel").evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
   await phone.screenshot({ path: ".runtime/wechat-location-narrow.png", animations: "disabled" });
+  await openMe();
+  assert.equal(await phone.locator(".pocket-wx-profile img").getAttribute("src"), "/touxiang/male-1.jpg");
+  await phone.getByRole("button", { name: "更换头像", exact: true }).click();
+  const narrowAvatarDialog = phone.getByRole("dialog", { name: "选择头像", exact: true });
+  assert.equal(await narrowAvatarDialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+  await narrowAvatarDialog.getByRole("button", { name: "跟随应用头像", exact: true }).click();
+  assert.equal(await phone.locator(".pocket-wx-profile img").getAttribute("src"), "/touxiang/3.png");
+  assert.equal((await read()).settings.avatar, undefined);
   assert.deepEqual(errors, []);
-  console.log("PASS: wallet editing/reload, insufficient funds, NPC and user receipts, refusal, photo upload/preview, voice expansion, user and character locations, shared model context, narrow sidebar, no runtime errors");
+  console.log("PASS: wallet editing/reload, insufficient funds, NPC and user receipts, refusal, photo upload/preview, voice expansion, user and character locations, shared model context, protagonist avatar override/reset, narrow sidebar, no runtime errors");
 } catch (error) {
   if (page && !page.isClosed()) await page.screenshot({ path: ".runtime/wechat-test-failure.png" });
   throw error;

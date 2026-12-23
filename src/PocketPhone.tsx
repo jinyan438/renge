@@ -6,7 +6,7 @@ import { PocketFriendPicker, type PocketFriendMode } from "./PocketFriendPicker"
 import { availablePocketFriends, pocketFriendName, type PocketFriendContextBuilder, type PocketFriendProfile } from "./pocketFriendGeneration";
 import { changedPocketLibraryContacts, changePocketFriendLibrary, loadPocketFriendLibrary, mergePocketLibraryContacts, subscribePocketFriendLibrary } from "./pocketFriendLibrary";
 import type { AgentPersona } from "./types";
-import { DEFAULT_POCKET_AVATAR, DEFAULT_POCKET_FEMALE_AVATAR, DEFAULT_POCKET_USER_AVATAR, getPocketConversations, getPocketGenerationMode, pocketAvatarsForGender, pocketTotalUnread, pocketUnreadCount, resolvePocketGender, type PocketGender, type PocketQuote, getPocketConversationBubbles, isPocketGroup, makePocketContact, pocketDisplayName, pocketId, pocketSpeakerName, pocketStorageKey, POCKET_THEMES, resetPocketContactChat, safePocketAvatar, type PocketContact, type PocketConversation, type PocketGroup, type PocketGroupMember, type PocketMessage, type PocketSettings, type PocketState } from "./pocketPhoneState";
+import { DEFAULT_POCKET_AVATAR, DEFAULT_POCKET_FEMALE_AVATAR, DEFAULT_POCKET_USER_AVATAR, getPocketConversations, getPocketGenerationMode, pocketAvatarsForGender, pocketTotalUnread, pocketUnreadCount, resolvePocketGender, resolvePocketUserAvatar, type PocketGender, type PocketQuote, getPocketConversationBubbles, isPocketGroup, makePocketContact, pocketDisplayName, pocketId, pocketSpeakerName, pocketStorageKey, POCKET_THEMES, resetPocketContactChat, safePocketAvatar, type PocketContact, type PocketConversation, type PocketGroup, type PocketGroupMember, type PocketMessage, type PocketSettings, type PocketState } from "./pocketPhoneState";
 import { makePocketGroup, pocketGroupMember, resetPocketGroupChat, resolvePocketGroup } from "./pocketPhoneGroup";
 import type { PocketContextSync, PocketConversationBuilder } from "./pocketPhoneContext";
 import type { PocketRequestMessage } from "./pocketPhoneState";
@@ -89,7 +89,8 @@ export function PocketPhone(props: PocketPhoneProps) {
   const rootRef = useRef(rootState);
   const [ownerId, setOwnerId] = useState("");
   const owner = rootState.contacts.find(contact => contact.id === ownerId);
-  const userProfile = owner ? { nickname: pocketDisplayName(owner), bio: owner.personality, avatarImage: owner.avatar } : props.userProfile;
+  const protagonistAvatar = resolvePocketUserAvatar(rootState.settings.avatar, props.userProfile.avatarImage);
+  const userProfile = owner ? { nickname: pocketDisplayName(owner), bio: owner.personality, avatarImage: owner.avatar } : { ...props.userProfile, avatarImage: protagonistAvatar };
   const state = owner ? characterPhoneView(rootState, owner.id, props.userProfile) : { ...rootState, characterPhones: undefined };
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -761,7 +762,12 @@ export function PocketPhone(props: PocketPhoneProps) {
                   )}
                 </form>
               </> : <>
-                {tab === "discover" ? <div className="pocket-list-body pocket-scroll"><button className="pocket-moments-discover" type="button" onClick={() => setApp("moments")}><span aria-hidden="true" /><strong>朋友圈</strong><ChevronRight size={16} /></button></div> : tab === "me" ? <PocketWechatWallet wallet={state.wallet} favorites={state.favorites || []} onUnfavorite={id => updateState(view => ({ ...view, favorites: view.favorites?.filter(item => item.id !== id) }))} nickname={nickname} avatar={userProfile.avatarImage} page={mePage} onPage={setMePage} onBalance={amount => updateState(previous => editPocketBalance(previous, amount))} onSettings={() => setApp("settings")} onMoments={() => setApp("moments")} /> : <div className="pocket-list-body pocket-scroll">
+                {tab === "discover" ? <div className="pocket-list-body pocket-scroll"><button className="pocket-moments-discover" type="button" onClick={() => setApp("moments")}><span aria-hidden="true" /><strong>朋友圈</strong><ChevronRight size={16} /></button></div> : tab === "me" ? <PocketWechatWallet wallet={state.wallet} favorites={state.favorites || []} onUnfavorite={id => updateState(view => ({ ...view, favorites: view.favorites?.filter(item => item.id !== id) }))} nickname={nickname} avatar={userProfile.avatarImage} customAvatar={!owner ? rootState.settings.avatar : undefined} onAvatarChange={!owner ? nextAvatar => updateState(previous => {
+                  const settings = { ...previous.settings };
+                  if (nextAvatar) settings.avatar = nextAvatar;
+                  else delete settings.avatar;
+                  return { ...previous, settings };
+                }) : undefined} page={mePage} onPage={setMePage} onBalance={amount => updateState(previous => editPocketBalance(previous, amount))} onSettings={() => setApp("settings")} onMoments={() => setApp("moments")} /> : <div className="pocket-list-body pocket-scroll">
                   <label className="pocket-search"><Search size={15} /><input aria-label="搜索联系人" placeholder="搜索" value={query} onChange={event => setQuery(event.target.value)} /></label>
                   {tab === "contacts" && <button className="pocket-new-friend" type="button" onClick={addContact}><span><Plus size={21} /></span><strong>新的朋友</strong><small>添加</small><ChevronRight size={15} /></button>}
                   {!!listedContacts.length && <div className="pocket-list-label">{tab === "contacts" ? `我的朋友 · ${listedContacts.length}` : "最近的聊天"}</div>}

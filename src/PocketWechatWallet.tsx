@@ -1,33 +1,43 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Banknote, ChevronRight, CircleDollarSign, CreditCard, Gift, Heart, MoreHorizontal, QrCode, Settings, ShieldCheck, Smile, Star, Ticket, UserRound, Wallet, X } from "lucide-react";
-import { DEFAULT_POCKET_USER_AVATAR, safePocketAvatar, type PocketFavorite } from "./pocketPhoneState";
+import { DEFAULT_POCKET_USER_AVATAR, POCKET_MALE_AVATARS, pocketAvatarsForGender, safePocketAvatar, type PocketFavorite, type PocketGender } from "./pocketPhoneState";
 import { formatPocketMoney, parsePocketMoney, type PocketWallet } from "./pocketWechatMedia";
 
 export type PocketWalletPage = "me" | "service" | "wallet" | "balance" | "bills" | "favorites";
-export function PocketWechatWallet({ wallet, favorites, onUnfavorite, nickname, avatar, page, onPage, onBalance, onSettings, onMoments }: {
-  wallet: PocketWallet; favorites: PocketFavorite[]; onUnfavorite: (id: string) => void; nickname: string; avatar: string; page: PocketWalletPage;
+export function PocketWechatWallet({ wallet, favorites, onUnfavorite, nickname, avatar, customAvatar, onAvatarChange, page, onPage, onBalance, onSettings, onMoments }: {
+  wallet: PocketWallet; favorites: PocketFavorite[]; onUnfavorite: (id: string) => void; nickname: string; avatar: string;
+  customAvatar?: string; onAvatarChange?: (avatar: string | undefined) => void; page: PocketWalletPage;
   onPage: (page: PocketWalletPage) => void; onBalance: (amount: number) => void; onSettings: () => void; onMoments: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [amount, setAmount] = useState("");
   const [error, setError] = useState("");
   const [detail, setDetail] = useState("");
+  const [pickingAvatar, setPickingAvatar] = useState(false);
+  const [avatarGender, setAvatarGender] = useState<PocketGender>("female");
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const modalOpen = editing || !!detail || (pickingAvatar && !!onAvatarChange);
+  const currentAvatar = safePocketAvatar(avatar || DEFAULT_POCKET_USER_AVATAR);
   useEffect(() => {
-    if (!editing && !detail) return;
+    if (!modalOpen) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
     const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>('button, input, [tabindex="0"]') || []);
     (editing ? inputRef.current : focusable()[0])?.focus();
     const trap = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); setEditing(false); setDetail(""); }
+      if (event.key === "Escape") { event.preventDefault(); setEditing(false); setDetail(""); setPickingAvatar(false); }
       const elements = focusable();
       if (event.key === "Tab" && (event.shiftKey ? document.activeElement === elements[0] : document.activeElement === elements.at(-1))) { event.preventDefault(); (event.shiftKey ? elements.at(-1) : elements[0])?.focus(); }
     };
     dialog?.addEventListener("keydown", trap);
     return () => { dialog?.removeEventListener("keydown", trap); if (previous?.isConnected) previous.focus(); };
-  }, [editing, detail]);
+  }, [modalOpen, editing]);
+  const openAvatarPicker = () => {
+    setAvatarGender(POCKET_MALE_AVATARS.includes(currentAvatar) ? "male" : "female");
+    setPickingAvatar(true);
+  };
+  const closeModal = () => { setEditing(false); setDetail(""); setPickingAvatar(false); };
   const edit = () => { setAmount(formatPocketMoney(wallet.balance)); setError(""); setEditing(true); };
   const back = () => onPage(page === "service" || page === "favorites" ? "me" : page === "wallet" ? "service" : "wallet");
   const rows = [
@@ -37,9 +47,9 @@ export function PocketWechatWallet({ wallet, favorites, onUnfavorite, nickname, 
     { icon: Smile, name: "表情", color: "#f7b437", note: "暂无收藏的表情" },
   ];
   return <div className={`pocket-wx-account wx-page-${page}`}>
-    <div className="pocket-wx-account-content pocket-scroll" inert={editing || detail ? true : undefined}>
+    <div className="pocket-wx-account-content pocket-scroll" inert={modalOpen ? true : undefined}>
       {page === "me" ? <>
-        <div className="pocket-wx-profile"><img src={safePocketAvatar(avatar || DEFAULT_POCKET_USER_AVATAR)} alt={nickname} /><span><strong>{nickname}</strong><small>微信号：{nickname}</small><span className="pocket-wx-status"><Smile size={11} /> 状态</span></span><QrCode size={18} /><ChevronRight size={16} /></div>
+        <div className="pocket-wx-profile">{onAvatarChange ? <button type="button" className="pocket-wx-avatar-button" aria-label="更换头像" onClick={openAvatarPicker}><img src={currentAvatar} alt={nickname} /></button> : <img src={currentAvatar} alt={nickname} />}<span><strong>{nickname}</strong><small>微信号：{nickname}</small><span className="pocket-wx-status"><Smile size={11} /> 状态</span></span><QrCode size={18} /><ChevronRight size={16} /></div>
         <button className="pocket-wx-row pocket-wx-service-entry" type="button" onClick={() => onPage("service")}><Wallet size={22} color="#07c160" /><span>服务</span><ChevronRight size={17} /></button>
         <div className="pocket-wx-row-group">{rows.map(row => <button className="pocket-wx-row" type="button" key={row.name} onClick={() => row.name === "朋友圈" ? onMoments() : row.name === "收藏" ? onPage("favorites") : setDetail(row.note)}><row.icon size={22} color={row.color} /><span>{row.name}</span><ChevronRight size={17} /></button>)}</div>
         <button className="pocket-wx-row" type="button" onClick={onSettings}><Settings size={22} /><span>设置</span><ChevronRight size={17} /></button>
@@ -73,6 +83,6 @@ export function PocketWechatWallet({ wallet, favorites, onUnfavorite, nickname, 
         </div>}
       </>}
     </div>
-    {(editing || detail) && <div className="pocket-wx-modal-backdrop"><div className="pocket-wx-modal" ref={dialogRef} role="dialog" aria-modal="true" aria-label={editing ? "修改零钱余额" : "详情"}><header><strong>{editing ? "修改零钱余额" : "详情"}</strong><button type="button" aria-label="关闭钱包弹窗" onClick={() => { setEditing(false); setDetail(""); }}><X size={18} /></button></header>{editing ? <form onSubmit={event => { event.preventDefault(); try { onBalance(parsePocketMoney(amount, true)); setEditing(false); } catch (cause) { setError(cause instanceof Error ? cause.message : "余额保存失败。"); } }}><label>零钱金额（元）<input ref={inputRef} inputMode="decimal" aria-label="零钱金额" value={amount} onChange={event => setAmount(event.target.value)} /></label>{error && <p role="alert">{error}</p>}<button className="pocket-wx-green-button" type="submit">保存余额</button></form> : <><p>{detail}</p><button className="pocket-wx-green-button" type="button" onClick={() => setDetail("")}>知道了</button></>}</div></div>}
+    {modalOpen && <div className="pocket-wx-modal-backdrop" onClick={event => { if (event.target === event.currentTarget) closeModal(); }}>{pickingAvatar && onAvatarChange ? <div className="pocket-wx-modal pocket-wx-avatar-modal" ref={dialogRef} role="dialog" aria-modal="true" aria-label="选择头像"><header><strong>选择头像</strong><button type="button" aria-label="关闭头像选择" onClick={closeModal}><X size={18} /></button></header><div className="pocket-wx-avatar-tabs" role="group" aria-label="头像分类">{([["female", "女"], ["male", "男"]] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={avatarGender === value} className={avatarGender === value ? "is-selected" : ""} onClick={() => setAvatarGender(value)}>{label}</button>)}</div><div className="pocket-wx-avatar-grid pocket-scroll">{pocketAvatarsForGender(avatarGender).map((item, index) => <button key={item} type="button" aria-label={`选择${avatarGender === "male" ? "男" : "女"}头像${index + 1}`} aria-pressed={currentAvatar === item} className={currentAvatar === item ? "is-selected" : ""} onClick={() => { onAvatarChange(item); setPickingAvatar(false); }}><img src={item} alt="" loading="lazy" decoding="async" /></button>)}</div>{customAvatar && <button type="button" className="pocket-wx-avatar-reset" onClick={() => { onAvatarChange(undefined); setPickingAvatar(false); }}>跟随应用头像</button>}</div> : <div className="pocket-wx-modal" ref={dialogRef} role="dialog" aria-modal="true" aria-label={editing ? "修改零钱余额" : "详情"}><header><strong>{editing ? "修改零钱余额" : "详情"}</strong><button type="button" aria-label="关闭钱包弹窗" onClick={closeModal}><X size={18} /></button></header>{editing ? <form onSubmit={event => { event.preventDefault(); try { onBalance(parsePocketMoney(amount, true)); setEditing(false); } catch (cause) { setError(cause instanceof Error ? cause.message : "余额保存失败。"); } }}><label>零钱金额（元）<input ref={inputRef} inputMode="decimal" aria-label="零钱金额" value={amount} onChange={event => setAmount(event.target.value)} /></label>{error && <p role="alert">{error}</p>}<button className="pocket-wx-green-button" type="submit">保存余额</button></form> : <><p>{detail}</p><button className="pocket-wx-green-button" type="button" onClick={closeModal}>知道了</button></>}</div>}</div>}
   </div>;
 }

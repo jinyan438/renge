@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { addPocketMomentComment, applyPocketMomentsGeneration, applyPocketMomentsInteraction, canSeePocketMoment, makePocketMoment, normalizePocketMoments, pocketMomentActors, pocketMomentContextAllowed, pocketMomentViewerIds, pocketMomentsConversation, pocketMomentsTask, POCKET_MOMENTS_ID, POCKET_MOMENTS_USER_ID, togglePocketMomentLike, visiblePocketMoments } from "../src/pocketMomentsState.ts";
-import { emptyPocketState, getPocketConversations, makePocketContact, normalizePocketState } from "../src/pocketPhoneState.ts";
+import { DEFAULT_POCKET_USER_AVATAR, emptyPocketState, getPocketConversations, makePocketContact, normalizePocketState } from "../src/pocketPhoneState.ts";
 import { characterPhoneView, commitCharacterPhoneView } from "../src/pocketCharacterPhone.ts";
 import { applyPocketContextChanges, getPocketContextChanges, reconcilePocketMomentsContext, recordPocketContextDeletions, syncPocketPhoneFromContext } from "../src/pocketPhoneSync.ts";
 import { buildPocketHistoryMessage, buildSharedPocketConversation, formatPocketContextMessage, getPocketMessageIdentity, pocketContextRevision, syncPocketContext } from "../src/pocketPhoneContext.ts";
@@ -141,4 +141,12 @@ test("closed-phone edits and cascade deletion persist and timeline edits cannot 
     assert.equal(JSON.parse(values.get("renge_pocket_phone_v1:moments-test")).moments.length, 0);
   } finally { globalThis.localStorage = oldStorage; globalThis.window = oldWindow; }
   const clock = { initialTime: time, initialRealTime: Date.now() }; assert.equal(updatePocketStoryClock(clock, history), clock);
+});
+
+test("moments real user actor follows protagonist avatar override, app avatar, or default", () => {
+  const root = seed();
+  assert.equal(pocketMomentActors(root, "", user).viewer.avatar, user.avatarImage);
+  assert.equal(pocketMomentActors(root, "", { ...user, avatarImage: "" }).viewer.avatar, DEFAULT_POCKET_USER_AVATAR);
+  const custom = { ...root, settings: { ...root.settings, avatar: "/touxiang/male-2.jpg" } };
+  assert.equal(pocketMomentActors(custom, "", user).viewer.avatar, "/touxiang/male-2.jpg");
 });

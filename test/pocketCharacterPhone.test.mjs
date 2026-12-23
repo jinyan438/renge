@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emptyPocketState, makePocketContact, normalizePocketState, getPocketConversations, getPocketGenerationMode, getPocketConversationBubbles, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS } from "../src/pocketPhoneState.ts";
+import { DEFAULT_POCKET_USER_AVATAR, emptyPocketState, makePocketContact, normalizePocketState, getPocketConversations, getPocketGenerationMode, getPocketConversationBubbles, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS } from "../src/pocketPhoneState.ts";
 import { characterPhoneView, commitCharacterPhoneView, applyCharacterPhoneGeneration, characterPhoneGenerationPrompt, syncCharacterPhoneWallets } from "../src/pocketCharacterPhone.ts";
 import { buildPocketHistoryMessage, buildSharedPocketConversation, formatPocketContextMessage, syncPocketContext } from "../src/pocketPhoneContext.ts";
 import { applyPocketContextChanges, recordPocketContextDeletions } from "../src/pocketPhoneSync.ts";
@@ -238,4 +238,12 @@ test("accepting a user's transfer from either phone credits the owner once", () 
   const settledView = settlePocketTransfer(view, owner.id, id, "received", "user");
   const committed = syncCharacterPhoneWallets(root, commitCharacterPhoneView(root, owner.id, settledView));
   assert.equal(committed.characterPhones[owner.id].wallet.balance, 20);
+});
+
+test("character phone mirrored user contact follows protagonist avatar override, app avatar, or default", () => {
+  const root = seed(); const owner = root.contacts[0];
+  assert.equal(characterPhoneView(root, owner.id, user).contacts[0].avatar, user.avatarImage);
+  assert.equal(characterPhoneView(root, owner.id, { ...user, avatarImage: "" }).contacts[0].avatar, DEFAULT_POCKET_USER_AVATAR);
+  const custom = { ...root, settings: { ...root.settings, avatar: "/touxiang/male-1.jpg" } };
+  assert.equal(characterPhoneView(custom, owner.id, user).contacts[0].avatar, "/touxiang/male-1.jpg");
 });

@@ -1,6 +1,6 @@
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import { createInitialPocketEmotionProfile } from "./pocketEmotionEngine.ts";
-import { emptyPocketState, makePocketContact, pickPocketAvatarForGender, pocketDisplayName, pocketGenderLabel, pocketId, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, resolvePocketGender, type PocketContact, type PocketGroupMember, type PocketMessage, type PocketState } from "./pocketPhoneState.ts";
+import { emptyPocketState, makePocketContact, pickPocketAvatarForGender, pocketDisplayName, pocketGenderLabel, pocketId, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, resolvePocketGender, resolvePocketUserAvatar, type PocketContact, type PocketGroupMember, type PocketMessage, type PocketState } from "./pocketPhoneState.ts";
 import { makePocketGroup, pocketGroupMember } from "./pocketPhoneGroup.ts";
 import { pocketAttachmentContent, type PocketWalletEntry } from "./pocketWechatMedia.ts";
 
@@ -19,7 +19,7 @@ export function characterPhoneView(root: PocketState, ownerId: string, user: Poc
   const phoneOwner = { ...owner, userName: root.settings.nickname.trim() || user.nickname.trim() || "小小的我" };
   const userContact: PocketContact = {
     id: owner.id, syncedOwnerId: owner.id, phoneOwner,
-    name: root.settings.nickname.trim() || user.nickname.trim() || "小小的我", avatar: user.avatarImage,
+    name: root.settings.nickname.trim() || user.nickname.trim() || "小小的我", avatar: resolvePocketUserAvatar(root.settings.avatar, user.avatarImage),
     personality: user.bio.trim() || "按用户已明确提供的信息和真实聊天记录保持其身份，不编造新的经历、喜好或决定。",
     greeting: "", sourceLabel: "与你的聊天 · 双向同步", sourceCharacterCardId: owner.sourceCharacterCardId,
     messages: owner.messages.map(reversePocketMessage), createdAt: owner.createdAt,

@@ -86,6 +86,7 @@ export type PocketTheme = "rose" | "mint" | "lavender";
 export type PocketSettings = {
   theme: PocketTheme;
   nickname: string;
+  avatar?: string;
   providerId: string;
   modelId: string;
   largeText: boolean;
@@ -218,6 +219,18 @@ function normalizeMessages(value: unknown, group = false): PocketMessage[] {
   });
 }
 
+export function normalizePocketUserAvatar(value: unknown): string | undefined {
+  const avatar = text(value).trim();
+  if (!avatar) return undefined;
+  if (/^(?:data:image\/(?:png|jpeg|webp|gif);base64,|\/api\/app-data\/assets\/)/i.test(avatar)) return avatar;
+  if (POCKET_AVATARS.includes(avatar)) return avatar;
+  return undefined;
+}
+
+export function resolvePocketUserAvatar(pocketAvatar?: string, appAvatar?: string): string {
+  return normalizePocketUserAvatar(pocketAvatar) || normalizePocketUserAvatar(appAvatar) || DEFAULT_POCKET_USER_AVATAR;
+}
+
 export function safePocketAvatar(value: unknown, gender?: PocketGender) {
   const avatar = text(value);
   if (/^(data:image\/(?:png|jpeg|webp|gif);base64,|\/api\/app-data\/assets\/)/i.test(avatar)) return avatar;
@@ -263,9 +276,11 @@ export function normalizePocketState(value: unknown): PocketState {
     const interval = typeof settings.proactiveIntervalMin === "number" && Number.isFinite(settings.proactiveIntervalMin) && settings.proactiveIntervalMin >= 1 && settings.proactiveIntervalMin <= 240 ? Math.round(settings.proactiveIntervalMin) : undefined;
     const quietStart = validClock(settings.proactiveQuietStart);
     const quietEnd = validClock(settings.proactiveQuietEnd);
+    const avatar = normalizePocketUserAvatar(settings.avatar);
     state.settings = {
       theme: POCKET_THEMES.some(theme => theme.id === settings.theme) ? settings.theme as PocketTheme : "rose",
       nickname: text(settings.nickname).slice(0, 24),
+      ...(avatar ? { avatar } : {}),
       providerId: text(settings.providerId), modelId: text(settings.modelId), largeText: settings.largeText === true,
       ...(settings.proactiveAuto === true ? { proactiveAuto: true } : {}),
       ...(interval !== undefined ? { proactiveIntervalMin: interval } : {}),

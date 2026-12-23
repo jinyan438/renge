@@ -1,6 +1,6 @@
 import { applyPocketInteraction } from "./pocketPhoneInner.ts";
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
-import { DEFAULT_POCKET_AVATAR, DEFAULT_POCKET_USER_AVATAR, pocketGenderLabel, resolvePocketGender, type PocketContact, type PocketGender, type PocketGroupMember, type PocketState } from "./pocketPhoneState.ts";
+import { DEFAULT_POCKET_AVATAR, pocketGenderLabel, resolvePocketGender, resolvePocketUserAvatar, type PocketContact, type PocketGender, type PocketGroupMember, type PocketState } from "./pocketPhoneState.ts";
 import { safePocketImageUrl } from "./pocketWechatMedia.ts";
 import { computePocketEmotionSnapshot, effectiveEmotionProfileForGender } from "./pocketEmotionEngine.ts";
 import { pocketWechatNow } from "./pocketWechatClock.ts";
@@ -68,7 +68,7 @@ export function visiblePocketMoments(posts: PocketMoment[], viewer: MomentActor,
   return posts.filter(post => circle.has(post.author.id) && (!authorId || post.author.id === authorId) && canSeePocketMoment(post, viewer.id)).slice().reverse();
 }
 export function pocketMomentActors(root: PocketState, ownerId: string, user: { nickname: string; bio: string; avatarImage: string }) {
-  const realUser: MomentActor = { id: POCKET_MOMENTS_USER_ID, name: root.settings.nickname.trim() || user.nickname.trim() || "小小的我", personality: user.bio, avatar: user.avatarImage || DEFAULT_POCKET_USER_AVATAR };
+  const realUser: MomentActor = { id: POCKET_MOMENTS_USER_ID, name: root.settings.nickname.trim() || user.nickname.trim() || "小小的我", personality: user.bio, avatar: resolvePocketUserAvatar(root.settings.avatar, user.avatarImage) };
   const clockIso = root.wechatClock ? pocketWechatNow(root.wechatClock) : undefined;
   const actor = (contact: PocketContact): MomentActor => {
     const gender = resolvePocketGender(contact.gender, contact.personality, contact.avatar);
