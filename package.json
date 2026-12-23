@@ -60,7 +60,7 @@
     "electron:install-local": "node scripts/install-electron-local.mjs",
     "electron": "electron electron/main.mjs",
     "desktop": "npm run electron",
-    "test:pocket-phone": "tsx --test test/pocketPhoneChat.test.mjs test/pocketPhoneContext.test.mjs test/pocketPhoneGroup.test.mjs test/pocketPhoneSync.test.mjs test/pocketPhoneInner.test.mjs test/pocketEmotionEngine.test.mjs test/pocketPhoneArchitecture.test.mjs test/pocketWechatDelivery.test.mjs test/pocketEcosystemLinkage.test.mjs && node test/pocketPhoneBrowser.test.mjs && node --experimental-strip-types test/pocketWechatDeliveryBrowser.test.mjs",
+    "test:pocket-phone": "tsx --test test/pocketPhoneChat.test.mjs test/pocketPhoneContext.test.mjs test/pocketPhoneGroup.test.mjs test/pocketPhoneSync.test.mjs test/pocketPhoneInner.test.mjs test/pocketEmotionEngine.test.mjs test/pocketMainEmotionSync.test.mjs test/pocketPhoneArchitecture.test.mjs test/pocketWechatDelivery.test.mjs test/pocketEcosystemLinkage.test.mjs && node test/pocketPhoneBrowser.test.mjs && node --experimental-strip-types test/pocketWechatDeliveryBrowser.test.mjs",
     "test:pocket-background": "node --experimental-strip-types --test test/androidPiServerContract.test.mjs test/pocketBackgroundBrowser.test.mjs",
     "test:pocket-friends": "tsx --test test/pocketFriends.test.mjs && node --experimental-strip-types test/pocketFriendsBrowser.test.mjs",
     "test:pocket-settings": "tsx --test test/pocketPhonePrompts.test.mjs && node --experimental-strip-types test/pocketPhoneSettingsBrowser.test.mjs",

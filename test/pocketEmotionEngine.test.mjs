@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  applyEmotionEventToHormones,
+  applyHormonesToEmotionState,
   applyPocketEmotionEvent,
   classifyPocketEmotionEvent,
+  classifyPocketEmotionEvents,
   computeCycleInfo,
   computeDecayedHormoneHint,
   computePocketEmotionSnapshot,
@@ -22,6 +25,7 @@ import {
   rollPocketZodiacTraits,
   zodiacFromMonthDay,
 } from "../src/pocketEmotionEngine.ts";
+import { applyPocketInteraction } from "../src/pocketPhoneInner.ts";
 import { emptyPocketState, makePocketContact, normalizePocketState } from "../src/pocketPhoneState.ts";
 import { buildSharedPocketConversation } from "../src/pocketPhoneContext.ts";
 import { pocketNotesConversation } from "../src/pocketNotesState.ts";
@@ -295,4 +299,109 @@ test("rollPocketZodiacTraits jitters all 7 traits within ±10, clamps cleanly, a
   assert.equal(overridden.personality.warmth, 0.3);
   assert.equal(overridden.courage, 20);
   assert.equal(overridden.personality.optimism, 0.92);
+});
+
+test("bidirectional emotion engine <-> hormone coupling updates relation, body, hormones, snapshot, and curve coherently", () => {
+  const t0 = "2026-10-08T14:00:00Z";
+  const baseState = createDefaultEmotionState(t0);
+
+  // Positive hormone surge increases relation & stamina and reduces sleepiness
+  const positiveHormones = {
+    ...POCKET_HORMONE_REST,
+    oxytocin: 75,
+    dopamine: 72,
+    serotonin: 74,
+    endorphins: 60,
+    thyroid: 66,
+    norepinephrine: 55,
+    cortisol: 10,
+  };
+  const afterPositive = finalizePocketEmotionTurn(baseState, positiveHormones, {
+    nowIso: t0,
+    previousHormones: POCKET_HORMONE_REST,
+  });
+  assert.ok(afterPositive.relation.affection > baseState.relation.affection);
+  assert.ok(afterPositive.relation.trust > baseState.relation.trust);
+  assert.ok(afterPositive.relation.security > baseState.relation.security);
+  assert.ok(afterPositive.relation.dependence > baseState.relation.dependence);
+  assert.ok(afterPositive.relation.rapport > baseState.relation.rapport);
+  assert.ok(afterPositive.body.stamina > baseState.body.stamina);
+  assert.ok(afterPositive.body.sleepiness < baseState.body.sleepiness);
+
+  // Negative stress spike lowers security, trust, and affection
+  const stressedHormones = {
+    ...POCKET_HORMONE_REST,
+    cortisol: 65,
+    serotonin: 28,
+    oxytocin: 30,
+    gaba: 30,
+  };
+  const afterStress = finalizePocketEmotionTurn(baseState, stressedHormones, {
+    nowIso: t0,
+    previousHormones: POCKET_HORMONE_REST,
+  });
+  assert.ok(afterStress.relation.security < baseState.relation.security);
+  assert.ok(afterStress.relation.trust < baseState.relation.trust);
+  assert.ok(afterStress.relation.affection < baseState.relation.affection);
+
+  // Zero hormone delta causes zero hormone-driven drift
+  const unchanged = applyHormonesToEmotionState(baseState, POCKET_HORMONE_REST, POCKET_HORMONE_REST);
+  assert.equal(unchanged, baseState);
+
+  // Multi-event classifier extracts multiple distinct triggers in one turn
+  const multi = classifyPocketEmotionEvents("哈哈你今天真好看，好想抱抱你");
+  assert.ok(multi.length >= 3);
+  assert.ok(multi.some(e => e.kind === "hug"));
+  assert.ok(multi.some(e => e.kind === "praise"));
+  assert.ok(multi.some(e => e.kind === "tease"));
+
+  // tease event builds rapport and affection
+  const afterTease = applyPocketEmotionEvent(baseState, "tease", 1.0, "哈哈", t0);
+  assert.ok(afterTease.relation.rapport > baseState.relation.rapport);
+  assert.ok(afterTease.relation.affection > baseState.relation.affection);
+
+  // Emotion event -> hormones deterministic coupling scales with courage/sensitivity
+  const timidScared = applyEmotionEventToHormones(POCKET_HORMONE_REST, "horror", 1.0, { courage: 15 });
+  const braveScared = applyEmotionEventToHormones(POCKET_HORMONE_REST, "horror", 1.0, { courage: 85 });
+  assert.ok(timidScared.norepinephrine > braveScared.norepinephrine);
+  assert.ok(timidScared.cortisol > braveScared.cortisol);
+
+  // applyPocketInteraction updates both hormones and curve when monologue baseline already exists
+  const contact = makePocketContact({ name: "奶糖", avatar: "/touxiang/1.png", personality: "热情", greeting: "", sourceLabel: "自定义" });
+  const initializedState = {
+    ...emptyPocketState(),
+    contacts: [{ ...contact, innerState: { monologue: "刚才还在想她", hormones: { ...POCKET_HORMONE_REST }, emotion: baseState, updatedAt: t0 } }],
+  };
+  const afterComment = applyPocketInteraction(initializedState, contact.id, "momentComment", "2026-10-08T14:05:00Z");
+  const updatedInner = afterComment.contacts[0].innerState;
+  assert.ok(updatedInner.hormones.dopamine > POCKET_HORMONE_REST.dopamine);
+  assert.ok(updatedInner.hormones.oxytocin > POCKET_HORMONE_REST.oxytocin);
+  assert.equal(updatedInner.previousHormones.dopamine, POCKET_HORMONE_REST.dopamine);
+  assert.equal(updatedInner.emotion.curve.length, 1);
+
+  // Relation feeds back into computePocketEmotionSnapshot valence & control
+  const highRel = { ...baseState, relation: { affection: 90, trust: 90, security: 90, dependence: 75, rapport: 90 } };
+  const lowRel = { ...baseState, relation: { affection: 25, trust: 25, security: 25, dependence: 20, rapport: 25 } };
+  const snapHigh = computePocketEmotionSnapshot(POCKET_HORMONE_REST, highRel, undefined, t0);
+  const snapLow = computePocketEmotionSnapshot(POCKET_HORMONE_REST, lowRel, undefined, t0);
+  assert.ok(snapHigh.valence > snapLow.valence);
+  assert.ok(snapHigh.control > snapLow.control);
+
+  // Sleepiness > 80 no longer masks strong emotions, while calm sleepy state stays "困到走神"
+  const sleepyState = { ...baseState, body: { ...baseState.body, sleepiness: 88 } };
+  const sleepyHurt = computePocketEmotionSnapshot(
+    { ...POCKET_HORMONE_REST, dopamine: 22, oxytocin: 30, serotonin: 25, cortisol: 68, norepinephrine: 30, gaba: 48 },
+    sleepyState,
+    { personality: { stubbornness: 0.2 } },
+    t0,
+  );
+  assert.equal(sleepyHurt.inner, "委屈");
+  const sleepyCalm = computePocketEmotionSnapshot(
+    { ...POCKET_HORMONE_REST, dopamine: 48, serotonin: 55, oxytocin: 50, cortisol: 20, norepinephrine: 20, gaba: 60 },
+    sleepyState,
+    undefined,
+    t0,
+  );
+  assert.equal(sleepyCalm.inner, "困到走神");
+  assert.match(formatPocketEmotionPromptContext(sleepyCalm), /情绪与激素联动参考/);
 });

@@ -1,11 +1,13 @@
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import type { PocketConversation, PocketGroupMember, PocketMessage, PocketState } from "./pocketPhoneState";
 import {
+  applyEmotionEventToHormones,
   applyPocketEmotionEvent,
   classifyPocketEmotionEvent,
   computePocketEmotionSnapshot,
   createDefaultEmotionState,
   decayEmotionState,
+  effectiveEmotionProfileForGender,
   effectivePocketPersonality,
   formatPocketEmotionPromptContext,
   normalizePocketEmotionState,
@@ -93,6 +95,14 @@ function modelHormones(value: unknown): PocketHormones | undefined {
   return normalizePocketHormones(values);
 }
 
+export function extractPocketJsonCandidates(raw: string): unknown[] {
+  return wechatPayloads(raw);
+}
+
+export function parsePocketHormoneFields(value: unknown): PocketHormones | undefined {
+  return modelHormones(value);
+}
+
 function parseWechatPayload(value: unknown, previous: PocketInnerState | undefined, group: boolean): PocketInnerTurn {
   if (object(value)) {
     const inner = object(value.innerState) ? value.innerState : {};
@@ -173,7 +183,43 @@ export function applyPocketInteraction(state: PocketState, personId: string, kin
   const base = previous ? decayEmotionState(previous, nowIso, sleepTime) : createDefaultEmotionState(nowIso, sleepTime);
   const intensity = kind === "momentLike" ? 0.5 : kind === "transferReturned" ? 0.6 : 1;
   const emotion = applyPocketEmotionEvent(base, kind, intensity, "", nowIso, person.emotionProfile, person.personality);
-  const innerState = { ...(person.innerState || { monologue: "", hormones: POCKET_HORMONE_REST, updatedAt: nowIso }), emotion };
+  let innerState: PocketInnerState;
+  if (person.innerState?.monologue) {
+    const nextHormones = applyEmotionEventToHormones(
+      person.innerState.hormones,
+      kind,
+      intensity,
+      person.emotionProfile,
+      person.personality,
+    );
+    const snapshot = computePocketEmotionSnapshot(
+      nextHormones,
+      emotion,
+      effectiveEmotionProfileForGender(person.emotionProfile, person.gender),
+      nowIso,
+      person.personality,
+      nowIso,
+    );
+    const point = {
+      at: nowIso,
+      valence: snapshot.valence,
+      arousal: snapshot.arousal,
+      inner: snapshot.inner,
+      outer: snapshot.outer,
+    };
+    const curve = [...emotion.curve];
+    if (curve.length && curve[curve.length - 1].at === nowIso) curve[curve.length - 1] = point;
+    else curve.push(point);
+    innerState = {
+      ...person.innerState,
+      previousHormones: person.innerState.hormones,
+      hormones: nextHormones,
+      emotion: { ...emotion, curve: curve.slice(-48), lastInner: snapshot.inner, lastValence: snapshot.valence, lastAt: nowIso, updatedAt: nowIso },
+      updatedAt: nowIso,
+    };
+  } else {
+    innerState = { ...(person.innerState || { monologue: "", hormones: POCKET_HORMONE_REST, updatedAt: nowIso }), emotion };
+  }
   const update = <T extends PocketGroupMember>(actor: T) => actor.id === personId ? { ...actor, innerState } : actor;
   return { ...state, contacts: state.contacts.map(update), groups: state.groups.map(group => ({ ...group, members: group.members.map(update) })) };
 }

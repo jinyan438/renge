@@ -236,6 +236,7 @@ import { reversePocketMessage } from "./pocketCharacterPhone";
 import { syncPocketPhoneFromContext } from "./pocketPhoneSync";
 import { syncPocketWechatClock } from "./pocketWechatClockSync";
 import { schedulePocketIdleProactive, schedulePocketProactive } from "./pocketWechatDelivery";
+import { cancelMainChatEmotionSync, syncPocketEmotionFromMainChat } from "./pocketMainEmotionSync";
 import { syncPocketCalendarContext } from "./pocketCalendarState";
 import {
   buildWorldBookPrompt,
@@ -16401,6 +16402,123 @@ export function App() {
       }
       await emitTavernEvent(TAVERN_EVENTS.GENERATION_ENDED, messageIndex);
     }
+    if (
+      !controller.signal.aborted &&
+      runtime.status.status !== "error" &&
+      options.emitTavernLifecycleEvents !== false
+    ) {
+      const session = chatSessionsRef.current.find((candidate) => candidate.id === sessionId);
+      const messages = chatMessagesRef.current;
+      let assistantIndex = messageId
+        ? messages.findIndex((message) => message.id === messageId)
+        : -1;
+      if (assistantIndex < 0) {
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const candidate = messages[i];
+          if (candidate.role === "assistant" && !getPocketMessageIdentity(candidate)) {
+            assistantIndex = i;
+            break;
+          }
+        }
+      }
+      const assistantMessage = assistantIndex >= 0 ? messages[assistantIndex] : undefined;
+      if (
+        session &&
+        assistantMessage &&
+        assistantMessage.role === "assistant" &&
+        !getPocketMessageIdentity(assistantMessage) &&
+        assistantMessage.outputStatus !== "error" &&
+        assistantMessage.outputStatus !== "incomplete" &&
+        assistantMessage.content.trim().length > 0
+      ) {
+        const advanced = syncPocketWechatClock(sessionId, messages);
+        if (advanced && pocketClockSession.current === sessionId) {
+          schedulePocketProactive({ sessionId, ...pocketIdleHostRef.current }, advanced);
+        }
+        let latestUserIndex = -1;
+        for (let i = assistantIndex - 1; i >= 0; i -= 1) {
+          const candidate = messages[i];
+          if (candidate.role === "user" && !getPocketMessageIdentity(candidate)) {
+            latestUserIndex = i;
+            break;
+          }
+        }
+        const latestUserMessage = latestUserIndex >= 0 ? messages[latestUserIndex] : undefined;
+        const historyEnd = latestUserIndex >= 0 ? latestUserIndex : assistantIndex;
+        const recentHistory = messages
+          .slice(0, historyEnd)
+          .filter(
+            (message) =>
+              (message.role === "user" || message.role === "assistant") &&
+              !isTavernHiddenMessage(message) &&
+              !getPocketMessageIdentity(message) &&
+              message.content.trim().length > 0,
+          )
+          .slice(-4)
+          .map((message) => ({
+            role: message.role as "user" | "assistant",
+            speaker:
+              message.role === "assistant"
+                ? getChatSenderPersona(message.sender, personasRef.current)?.name || getTavernMessageName(message) || undefined
+                : undefined,
+            content: message.content,
+          }));
+        const roleplayCard = session.mode === "roleplay" && session.roleplayCharacterCardId
+          ? characterCardsRef.current.find((card) => card.id === session.roleplayCharacterCardId)
+          : undefined;
+        const assistantSpeakerNames = new Set<string>();
+        const addSpeaker = (name?: string) => {
+          const trimmed = name?.trim();
+          if (trimmed) assistantSpeakerNames.add(trimmed);
+        };
+        addSpeaker(getChatSenderPersona(assistantMessage.sender, personasRef.current)?.name);
+        addSpeaker(getTavernMessageName(assistantMessage));
+        if (session.mode === "persona") {
+          addSpeaker(personasRef.current.find((persona) => persona.id === activePersonaIdRef.current)?.name);
+        }
+        let finalAssistantText = assistantMessage.content;
+        if (session.mode === "multi" && latestUserIndex >= 0) {
+          const trailingAssistants = messages
+            .slice(latestUserIndex + 1, assistantIndex + 1)
+            .filter(
+              (message) =>
+                message.role === "assistant" &&
+                !getPocketMessageIdentity(message) &&
+                message.outputStatus !== "error" &&
+                message.outputStatus !== "incomplete" &&
+                message.content.trim().length > 0,
+            );
+          for (const trailing of trailingAssistants) {
+            addSpeaker(getChatSenderPersona(trailing.sender, personasRef.current)?.name);
+            addSpeaker(getTavernMessageName(trailing));
+          }
+          if (trailingAssistants.length > 1) {
+            finalAssistantText = trailingAssistants
+              .map((trailing) => {
+                const name = getChatSenderPersona(trailing.sender, personasRef.current)?.name || getTavernMessageName(trailing) || "角色";
+                return `${name}：${trailing.content}`;
+              })
+              .join("\n\n");
+          }
+        }
+        void syncPocketEmotionFromMainChat({
+          sessionId,
+          providers: pocketIdleHostRef.current.providers,
+          activeProviderId: pocketIdleHostRef.current.activeProviderId,
+          mode: session.mode,
+          roleplayCharacterCardId: roleplayCard?.id,
+          roleplayCharacterNames: roleplayCard ? [roleplayCard.name, roleplayCard.nickname || ""].filter(Boolean) : undefined,
+          assistantSpeakerNames: [...assistantSpeakerNames],
+          assistantMessageId: assistantMessage.id,
+          latestUser: latestUserMessage?.content || "",
+          finalAssistant: finalAssistantText,
+          recentHistory,
+          userNickname: userProfileNicknameRef.current,
+        }).catch((error) => {
+          console.warn("主聊天情绪同步失败", error);
+        });
+      }
+    }
     if (runtime.status.status === "error") runtime.queuePaused = true;
     window.setTimeout(() => void runNextQueuedInput(sessionId), 0);
   };
@@ -24353,6 +24471,7 @@ export function App() {
         Object.entries(usage).filter(([key]) => !key.startsWith(`${sessionId}\u0000`)),
       ),
     );
+    cancelMainChatEmotionSync(sessionId);
     clearPocketPhoneRuntimeSession(sessionId);
     clearPocketSessionStorage(sessionId);
     for (const previewKey of Array.from(htmlPreviewMeasuredHeights.keys())) {
@@ -40033,6 +40152,7 @@ export function App() {
     setPiCompactionPending(false);
     setTavernRuntimeLogs([]);
     setTavernRuntimeResetRevision((revision) => revision + 1);
+    cancelMainChatEmotionSync(sessionId);
     clearPocketPhoneRuntimeSession(sessionId);
     clearPocketSessionStorage(sessionId);
     const localErrors: string[] = [];

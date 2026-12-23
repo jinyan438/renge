@@ -281,6 +281,7 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
           ...turn.innerState,
           emotion: finalizePocketEmotionTurn(actor.innerState?.emotion, turn.innerState.hormones, {
             nowIso: pocketWechatNow(latest.wechatClock!), profile: effectiveEmotionProfileForGender(actor.emotionProfile, actorGender), personalityText: actor.personality,
+            previousHormones: actor.innerState?.monologue ? actor.innerState.hormones : undefined,
             // A regenerated answer must not score the same user messages twice.
             incomingTexts: round ? [] : pending.map(message => message.content),
           }),
