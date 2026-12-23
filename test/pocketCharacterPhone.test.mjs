@@ -277,3 +277,41 @@ test("character phone generation assigns unique UIDs and parses public profile f
   assert.equal(member.signature, "排班找我");
   assert.equal(new Set([owner.uid, view.contacts[0].uid, npc.uid, member.uid]).size, 4);
 });
+
+test("character phone generation prompt enforces pure names and strips attached identity labels across contacts, groups and speakers", () => {
+  const root = seed();
+  const owner = root.contacts[0];
+  const view = characterPhoneView(root, owner.id, user);
+  const prompt = characterPhoneGenerationPrompt(owner, view, user);
+  assert.match(prompt, /命名规则：.*严禁把“高一女生”/);
+  assert.match(prompt, /生成一个自然的纯姓名（name）和微信昵称（nickname）/);
+  assert.match(prompt, /"members":\[\{"id":"已有人物可填原id，新人物不填","name":"纯姓名（不含身份名）","nickname":"微信昵称（必填，无则按人设生成）"/);
+
+  const payload = {
+    contacts: [{ name: "苏晚（高一女生）", nickname: "晚晚（高一女生）", gender: "女", personality: "有点胆小。", avatarIndex: 1, messages: [] }],
+    groups: [{
+      name: "白空间小队",
+      members: [
+        { name: "苏晚（高一女生）" },
+        { name: "周明（班主任）", nickname: "老周（班主任）", gender: "男", personality: "冷静可靠。", avatarIndex: 2 },
+      ],
+      messages: [
+        { from: "ta", text: "大家还在吗" },
+        { from: "them", name: "苏晚（高一女生）", text: "我在" },
+        { from: "them", name: "周明（班主任）", text: "别慌" },
+      ],
+    }],
+  };
+  const next = applyCharacterPhoneGeneration(view, JSON.stringify(payload), [user.nickname], owner);
+  const contact = next.contacts.find(item => item.name === "苏晚");
+  assert.ok(contact);
+  assert.equal(contact.nickname, "晚晚");
+  assert.match(contact.personality, /高一女生/);
+  const group = next.groups[0];
+  assert.equal(group.members[0].id, contact.id);
+  assert.equal(group.members[1].name, "周明");
+  assert.equal(group.members[1].nickname, "老周");
+  assert.match(group.members[1].personality, /班主任/);
+  assert.equal(group.messages[1].speaker.id, contact.id);
+  assert.equal(group.messages[2].speaker.id, group.members[1].id);
+});

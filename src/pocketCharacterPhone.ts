@@ -2,6 +2,7 @@ import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePro
 import { createInitialPocketEmotionProfile } from "./pocketEmotionEngine.ts";
 import { emptyPocketState, generatePocketUid, makePocketContact, normalizePocketAge, normalizePocketBirthday, normalizePocketSignature, normalizePocketZodiac, pickPocketAvatarForGender, pocketDisplayName, pocketGenderLabel, pocketId, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, resolvePocketGender, resolvePocketUid, resolvePocketUserAvatar, type PocketContact, type PocketGroupMember, type PocketMessage, type PocketState } from "./pocketPhoneState.ts";
 import { makePocketGroup, pocketGroupMember } from "./pocketPhoneGroup.ts";
+import { stripIdentityFromName } from "./pocketFriendGeneration.ts";
 import { pocketAttachmentContent, type PocketWalletEntry } from "./pocketWechatMedia.ts";
 
 export type PocketPhoneUser = { nickname: string; bio: string; avatarImage: string; sendToAi?: boolean };
@@ -147,8 +148,14 @@ export function applyCharacterPhoneGeneration(view: PocketState, raw: string, us
     if (!value || typeof value !== "object") throw new Error("联系人资料不完整，请重试。");
     const entry = value as Record<string, unknown>;
     if (typeof entry.name !== "string" || !entry.name.trim() || entry.name.trim().length > 30 || typeof entry.personality !== "string" || !entry.personality.trim() || !Array.isArray(entry.messages)) throw new Error("联系人资料不完整，请重试。");
-    const name = entry.name.trim();
-    const nickname = typeof entry.nickname === "string" ? entry.nickname.trim().slice(0, 30) : "";
+    const strippedContactName = stripIdentityFromName(entry.name);
+    const name = strippedContactName.name.slice(0, 30);
+    const strippedContactNickname = typeof entry.nickname === "string" ? stripIdentityFromName(entry.nickname) : undefined;
+    const nickname = strippedContactNickname ? strippedContactNickname.name.slice(0, 30) : "";
+    let contactPersonality = entry.personality.trim();
+    for (const label of [strippedContactName.extractedIdentity, strippedContactNickname?.extractedIdentity]) {
+      if (label && !contactPersonality.includes(label)) contactPersonality = `${label}，${contactPersonality}`;
+    }
     if (excluded.has(identity(name)) || nickname && excluded.has(identity(nickname))) continue;
     if (seen.has(identity(name))) throw new Error("生成了重复联系人，请重试。");
     seen.add(identity(name));
@@ -161,13 +168,13 @@ export function applyCharacterPhoneGeneration(view: PocketState, raw: string, us
     const index = contacts.findIndex(contact => !contact.syncedOwnerId && [contact.name, contact.nickname || ""].some(value => identity(value) === identity(name)));
     if (index >= 0) contacts[index] = { ...contacts[index], messages: [...contacts[index].messages, ...messages] };
     else {
-      const gender = resolvePocketGender(entry.gender, entry.personality);
+      const gender = resolvePocketGender(entry.gender, contactPersonality);
       const age = normalizePocketAge(entry.age);
       const birthday = normalizePocketBirthday(entry.birthday);
       const zodiac = normalizePocketZodiac(entry.zodiac, birthday);
       const signature = normalizePocketSignature(entry.signature ?? entry.bio);
       const avatarIndex = typeof entry.avatarIndex === "number" && Number.isInteger(entry.avatarIndex) && entry.avatarIndex >= 1 ? entry.avatarIndex - 1 : 0;
-      const contact = makePocketContact({ name, nickname, gender, age, birthday, zodiac, signature, avatar: pickPocketAvatarForGender(gender, avatarIndex), personality: entry.personality, greeting: "", sourceLabel: `${owner.name}的联系人` });
+      const contact = makePocketContact({ name, nickname, gender, age, birthday, zodiac, signature, avatar: pickPocketAvatarForGender(gender, avatarIndex), personality: contactPersonality, greeting: "", sourceLabel: `${owner.name}的联系人` });
       const uniqueUid = contact.uid && !usedUids.has(contact.uid) ? contact.uid : generatePocketUid(contact.id, usedUids);
       usedUids.add(uniqueUid);
       contacts.push({ ...contact, uid: uniqueUid, phoneOwner: owner, messages });
@@ -192,7 +199,10 @@ export function applyCharacterPhoneGeneration(view: PocketState, raw: string, us
     for (const value of Array.isArray(entry.members) ? entry.members : []) {
       const member = typeof value === "string" ? { name: value } : value as Record<string, unknown> | null;
       if (!member || typeof member !== "object" || typeof member.name !== "string" || !member.name.trim() || member.name.trim().length > 30) throw new Error("群成员资料不完整，请重试。");
-      const memberName = member.name.trim(); const nickname = typeof member.nickname === "string" ? member.nickname.trim().slice(0, 30) : "";
+      const strippedMemberName = stripIdentityFromName(member.name);
+      const memberName = strippedMemberName.name.slice(0, 30);
+      const strippedMemberNickname = typeof member.nickname === "string" ? stripIdentityFromName(member.nickname) : undefined;
+      const nickname = strippedMemberNickname ? strippedMemberNickname.name.slice(0, 30) : "";
       if (excludedUsers.has(identity(memberName)) || nickname && excludedUsers.has(identity(nickname))) throw new Error("生成的群聊不能包含真实用户。");
       if (ownerNames.has(identity(memberName)) || nickname && ownerNames.has(identity(nickname))) continue;
       const people = [...contacts, ...groups.flatMap(group => group.members), ...members];
@@ -203,13 +213,16 @@ export function applyCharacterPhoneGeneration(view: PocketState, raw: string, us
       if (known) profile = pocketGroupMember(known);
       else {
         if (typeof member.personality !== "string" || !member.personality.trim()) throw new Error("新群成员需要完整人设，请重试。");
-        const gender = resolvePocketGender(member.gender, member.personality);
+        let personality = member.personality.trim();
+        for (const label of [strippedMemberName.extractedIdentity, strippedMemberNickname?.extractedIdentity]) {
+          if (label && !personality.includes(label)) personality = `${label}，${personality}`;
+        }
+        const gender = resolvePocketGender(member.gender, personality);
         const age = normalizePocketAge(member.age);
         const birthday = normalizePocketBirthday(member.birthday);
         const zodiac = normalizePocketZodiac(member.zodiac, birthday);
         const signature = normalizePocketSignature(member.signature ?? member.bio);
         const avatarIndex = typeof member.avatarIndex === "number" && Number.isInteger(member.avatarIndex) && member.avatarIndex >= 1 ? member.avatarIndex - 1 : 0;
-        const personality = member.personality.trim();
         const memberId = pocketId();
         const uid = generatePocketUid(memberId, usedUids);
         usedUids.add(uid);
@@ -232,7 +245,8 @@ export function applyCharacterPhoneGeneration(view: PocketState, raw: string, us
     const messages: PocketMessage[] = contactsOnly ? [] : entry.messages.map((value: unknown) => {
       const message = value as { from?: string; name?: string; text?: string } | null;
       if (!message || !["ta", "them"].includes(message.from || "") || typeof message.text !== "string" || !message.text.trim() || message.text.length > 2000) throw new Error("群聊记录格式有误，请重试。");
-      const speakers = message.from === "them" && typeof message.name === "string" ? members.filter(member => [member.name, member.nickname || ""].some(name => identity(name) === identity(message.name!))) : [];
+      const speakerName = message.from === "them" && typeof message.name === "string" ? stripIdentityFromName(message.name).name : "";
+      const speakers = speakerName ? members.filter(member => [member.name, member.nickname || ""].some(name => identity(name) === identity(speakerName))) : [];
       if (message.from === "them" && speakers.length !== 1) throw new Error("群聊发言人不在成员名单中或身份不明确，请重试。");
       const speaker = speakers[0];
       return { id: pocketId(), role: message.from === "ta" ? "user" : "assistant", content: message.text.trim(), createdAt, generated: true,

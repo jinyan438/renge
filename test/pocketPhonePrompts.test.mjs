@@ -132,3 +132,12 @@ test("WeChat's final request and format completion use edited templates and rest
     assert.match(requests[0].at(-1).content, /修改过的生成任务/); assert.match(requests[1].at(-1).content, /修改过的补全任务/);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+test("default character and red community prompts forbid identity labels in names and request generated name and nickname", () => {
+  const characterTask = POCKET_PROMPTS.find(p => p.id === "character.task").defaultText;
+  assert.match(characterTask, /严禁把“高一女生”/);
+  assert.match(characterTask, /生成一个自然的纯姓名（name）和微信昵称（nickname）/);
+  const redPeople = POCKET_PROMPTS.find(p => p.id === "red.people").defaultText;
+  assert.match(redPeople, /严禁把“高一女生”/);
+  assert.match(redPeople, /生成自然的纯姓名（name）和独立昵称（nickname）/);
+});

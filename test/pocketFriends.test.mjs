@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { availablePocketFriends, mergePocketFriends, parsePocketFriends, pocketCardSources, pocketFriendBatches, pocketFriendGenerationMessages } from "../src/pocketFriendGeneration.ts";
+import { availablePocketFriends, isIdentityLabelName, mergePocketFriends, parsePocketFriends, pocketCardSources, pocketFriendBatches, pocketFriendGenerationMessages } from "../src/pocketFriendGeneration.ts";
 import { changedPocketLibraryContacts, mergePocketLibraryContacts, POCKET_FRIEND_LIBRARY_KEY, readPocketFriendLibrary, writePocketFriendLibrary } from "../src/pocketFriendLibrary.ts";
 import { emptyPocketState, makePocketContact, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, resetPocketContactChat } from "../src/pocketPhoneState.ts";
 import { requestPocketFriends } from "../src/pocketFriendRequest.ts";
@@ -185,4 +185,93 @@ test("friend recognition parses optional age, birthday, zodiac and public signat
   assert.equal(parsed[0].birthday, "05-14");
   assert.equal(parsed[0].zodiac, "金牛座");
   assert.equal(parsed[0].signature, "周六也在上课");
+});
+
+test("friend recognition prompt forbids identity labels in names and requires generating missing name and nickname", () => {
+  const messages = pocketFriendGenerationMessages("一片白的空间里站着一个高一女生。", [], ["林风"]);
+  assert.match(messages[0].content, /严禁把人物身份/);
+  assert.match(messages[0].content, /高一女生/);
+  assert.match(messages[0].content, /生成一个自然的纯姓名（name）和昵称（nickname）/);
+  assert.match(messages[0].content, /"nickname":"自然的微信昵称"/);
+  assert.match(messages[1].content, /name（纯姓名，不含身份名）/);
+  assert.match(messages[1].content, /nickname（微信昵称，上下文缺失时按人设生成）/);
+});
+
+test("isIdentityLabelName distinguishes identity labels from real names", () => {
+  for (const label of ["高一女生", "黑衣男子", "花店店员", "班主任", "主神空间新人", "神秘少女", "路人甲"]) {
+    assert.equal(isIdentityLabelName(label), true, `expected ${label} to be detected as an identity label`);
+  }
+  for (const realName of ["阿禾", "林霖", "林风", "白露", "季北", "高明", "沈枝", "顾晚晴", "小满", "林姐", "周哥", "Alice"]) {
+    assert.equal(isIdentityLabelName(realName), false, `expected ${realName} not to be flagged as an identity label`);
+  }
+});
+
+test("parsePocketFriends strips attached identity annotations and preserves extracted identity in personality", () => {
+  const parsed = parsePocketFriends(
+    JSON.stringify({
+      characters: [
+        { name: "苏晚（高一女生）", 微信昵称: "晚晚（高一女生）", gender: "女", personality: "有点胆小，刚来到白色空间。" },
+        { name: "高一女生·林晓晴", 网名: "小晴", gender: "女", personality: "容易慌张。" },
+        { name: "林晓雨 - 高一女生", gender: "女", personality: "安静细心。" },
+        { name: "高一女生陈念念", gender: "女", personality: "爱问问题。" },
+      ],
+    }),
+    { sources: [] },
+  );
+  assert.deepEqual(parsed.map(person => person.name), ["苏晚", "林晓晴", "林晓雨", "陈念念"]);
+  assert.equal(parsed[0].nickname, "晚晚");
+  assert.equal(parsed[1].nickname, "小晴");
+  for (const person of parsed) {
+    assert.match(person.personality, /高一女生/);
+  }
+});
+
+test("requestPocketFriends repairs identity-label names once and falls back to generated names if still invalid", async t => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    requests.push(JSON.parse(options.body).request);
+    if (requests.length === 1) {
+      return reply(JSON.stringify({ characters: [{ name: "高一女生", gender: "女", personality: "有点委屈，怕被嫌啰嗦。" }] }));
+    }
+    return reply(JSON.stringify({ characters: [{ name: "林晓晴", nickname: "晴天小鹿", gender: "女", personality: "高一女生，有点委屈，怕被嫌啰嗦。" }] }));
+  });
+  let repairs = 0;
+  const repaired = await requestPocketFriends(provider, "fixture", "白色空间里的少女", { sources: [] }, [], ["林风"], new AbortController().signal, () => repairs++);
+  assert.equal(repairs, 1);
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].messages.at(-1).content, /高一女生/);
+  assert.match(requests[1].messages.at(-1).content, /填进了 name 或 nickname/);
+  assert.equal(repaired[0].name, "林晓晴");
+  assert.equal(repaired[0].nickname, "晴天小鹿");
+
+  requests.length = 0;
+  globalThis.fetch.mock.mockImplementation(async (_, options) => {
+    requests.push(JSON.parse(options.body).request);
+    return reply(JSON.stringify({ characters: [{ name: "高一女生", nickname: "高一女生", gender: "女", personality: "有点委屈，怕被嫌啰嗦。" }] }));
+  });
+  const fallback = await requestPocketFriends(
+    provider,
+    "fixture",
+    "白色空间里的少女",
+    { sources: [] },
+    [profile("林清禾", { nickname: "清禾" })],
+    ["林风"],
+    new AbortController().signal,
+  );
+  assert.equal(requests.length, 2);
+  assert.equal(isIdentityLabelName(fallback[0].name), false);
+  assert.equal(isIdentityLabelName(fallback[0].nickname), false);
+  assert.notEqual(fallback[0].name, "林清禾");
+  assert.ok(fallback[0].name && fallback[0].nickname);
+  assert.match(fallback[0].personality, /高一女生/);
+
+  requests.length = 0;
+  globalThis.fetch.mock.mockImplementation(async (_, options) => {
+    requests.push(JSON.parse(options.body).request);
+    return reply(JSON.stringify({ characters: [{ name: "顾晚晴", nickname: "班主任", gender: "女", personality: "严格但细心。" }] }));
+  });
+  const nicknameFallback = await requestPocketFriends(provider, "fixture", "班主任顾晚晴", { sources: [] }, [], ["林风"], new AbortController().signal);
+  assert.equal(nicknameFallback[0].name, "顾晚晴");
+  assert.equal(isIdentityLabelName(nicknameFallback[0].nickname), false);
+  assert.match(nicknameFallback[0].personality, /班主任/);
 });
