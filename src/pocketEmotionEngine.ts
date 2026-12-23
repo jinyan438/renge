@@ -1045,6 +1045,16 @@ export function normalizePocketEmotionProfile(value: unknown): PocketEmotionProf
   };
 }
 
+export function effectiveEmotionProfileForGender(
+  profile: PocketEmotionProfile | undefined,
+  gender?: "female" | "male",
+): PocketEmotionProfile | undefined {
+  if (!profile || gender !== "male") return profile;
+  if (profile.cycleEnabled === undefined && profile.cycleStart === undefined) return profile;
+  const { cycleEnabled: _cycleEnabled, cycleStart: _cycleStart, ...rest } = profile;
+  return Object.keys(rest).length ? rest : undefined;
+}
+
 export function normalizePocketEmotionState(value: unknown): PocketEmotionState | undefined {
   if (!isRecord(value) || !isRecord(value.body) || !isRecord(value.relation)) return undefined;
   const num = (obj: Record<string, unknown>, key: string, fallback: number) => {

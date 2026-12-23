@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { startRengeServer } from "../server.mjs";
-import { POCKET_AVATARS } from "../src/pocketPhoneState.ts";
+import { POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS } from "../src/pocketPhoneState.ts";
 import { fixtureWechatTurn } from "./pocketPhoneInnerFixture.mjs";
 
 // Run after npm run build. Uses isolated app data and local fixture models only.
@@ -161,8 +161,14 @@ try {
   await editor.getByLabel("朋友的名字", { exact: true }).fill("奶糖");
   await editor.getByLabel(/角色设定/).fill("奶糖是小月的好朋友，活泼可爱，喜欢草莓甜点。");
   await editor.getByLabel(/第一句招呼/).fill("{{user}}，一起去买草莓吧！");
-  assert.equal(await editor.locator(".pocket-avatar-picker button").count(), POCKET_AVATARS.length);
-  assert.equal(await editor.locator(".pocket-avatar-picker img").count(), POCKET_AVATARS.length);
+  assert.equal(await editor.locator(".pocket-avatar-picker button").count(), POCKET_FEMALE_AVATARS.length);
+  assert.equal(await editor.locator(".pocket-avatar-picker img").count(), POCKET_FEMALE_AVATARS.length);
+  await editor.getByRole("group", { name: "性别" }).getByRole("button", { name: "男", exact: true }).click();
+  assert.equal(await editor.locator(".pocket-avatar-picker button").count(), POCKET_MALE_AVATARS.length);
+  assert.equal(await editor.locator(".pocket-editor-avatar img").getAttribute("src"), "/touxiang/17.png");
+  await editor.getByRole("group", { name: "性别" }).getByRole("button", { name: "女", exact: true }).click();
+  assert.equal(await editor.locator(".pocket-avatar-picker button").count(), POCKET_FEMALE_AVATARS.length);
+  assert.equal(await editor.locator(".pocket-editor-avatar img").getAttribute("src"), "/touxiang/1.png");
   await editor.getByRole("button", { name: "选择头像9", exact: true }).click();
   assert.equal(await editor.locator(".pocket-editor-avatar img").getAttribute("src"), "/touxiang/9.png");
   await editor.locator(".pocket-avatar-picker").scrollIntoViewIfNeeded();
@@ -543,7 +549,7 @@ try {
   let groupPhase = "initial";
   groupResponder = body => {
     const content = (body.input || body.messages).map(inputText).join("\n");
-    const speaker = content.match(/微信群「[^」]+」扮演「([^」]+)」本人/)?.[1];
+    const speaker = content.match(/微信群「[^」]+」扮演「([^」]+)」(?:（性别：[^）]+）)?本人/)?.[1];
     assert.ok(speaker, "A group request must identify its current speaker");
     if (groupPhase === "silent" || speaker === "薄荷同学") return JSON.stringify({ speak: false, texts: [] });
     if (groupPhase === "invalid" && speaker === "月岛") return "这条错误回复不能进入聊天记录";
@@ -828,6 +834,30 @@ try {
   await phone.screenshot({ path: ".runtime/pocket-inner-preview.png", animations: "disabled" });
   await phone.getByRole("button", { name: "关闭内心独白", exact: true }).click();
   console.log("PASS: plain/wrapped/incomplete WeChat output, automatic model completion, cancellation, bounded failure, atomic state and reload persistence");
+
+  await phone.getByRole("button", { name: "返回微信列表", exact: true }).click();
+  await phone.getByRole("button", { name: "添加联系人", exact: true }).click();
+  editor = phone.getByRole("dialog");
+  await editor.getByRole("group", { name: "性别" }).getByRole("button", { name: "男", exact: true }).click();
+  assert.equal(await editor.locator(".pocket-avatar-picker button").count(), POCKET_MALE_AVATARS.length);
+  await editor.getByRole("button", { name: "选择头像2", exact: true }).click();
+  await editor.getByLabel("朋友的名字", { exact: true }).fill("阿林");
+  await editor.getByLabel(/角色设定/).fill("冷静可靠的花店店长");
+  await editor.getByRole("button", { name: "添加到通讯录", exact: true }).click();
+  await phone.locator(".pocket-wechat-header").getByRole("button", { name: "查看阿林的内心独白", exact: true }).waitFor();
+  await page.reload(); await openPhone();
+  await phone.getByRole("button", { name: "打开微信", exact: true }).click();
+  const maleSaved = await readContact("阿林");
+  assert.equal(maleSaved.gender, "male");
+  assert.equal(maleSaved.avatar, "/touxiang/18.png");
+  await phone.locator(".pocket-contact-row").filter({ hasText: "阿林" }).click();
+  await phone.locator(".pocket-wechat-header").getByRole("button", { name: "查看阿林的内心独白", exact: true }).click();
+  await phone.getByRole("tab", { name: "底色", exact: true }).click();
+  assert.equal(await phone.locator("#pocket-cycle-enabled").count(), 0);
+  await phone.getByRole("button", { name: "关闭内心独白", exact: true }).click();
+  await phone.getByRole("button", { name: "返回微信列表", exact: true }).click();
+  await phone.locator(".pocket-contact-row").filter({ hasText: "奶糖" }).click();
+  console.log("PASS: male contact gender/avatar persistence and hidden menstrual cycle setting");
 
   const handle = page.locator(".right-sidebar-resize-handle");
   const bounds = await handle.boundingBox();

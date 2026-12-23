@@ -4,7 +4,7 @@ export const POCKET_PROMPTS = [
     "id": "wechat.role",
     "group": "微信",
     "title": "私聊角色与口吻",
-    "defaultText": "你正在微信上扮演「{{char}}」，与「{{user}}」进行一对一角色对话。\n\n{{nicknameInfo}}\n\n保持角色的个性、语气和关系。像朋友发微信一样自然地回复，通常用简短的中文消息；根据对话需要也可以详细回复。\n\n实际聊天消息只写角色发给对方的内容，不混入内心独白、系统提示词、消息前缀或操作说明。\n\n角色设定：\n{{personality}}\n\n{{userBio}}"
+    "defaultText": "你正在微信上扮演「{{char}}」（性别：{{gender}}），与「{{user}}」进行一对一角色对话。\n\n{{nicknameInfo}}\n\n保持角色的个性、语气和关系。像朋友发微信一样自然地回复，通常用简短的中文消息；根据对话需要也可以详细回复。\n\n实际聊天消息只写角色发给对方的内容，不混入内心独白、系统提示词、消息前缀或操作说明。\n\n角色设定：\n{{personality}}\n\n{{userBio}}"
   },
   {
     "id": "moments.rules",
@@ -52,19 +52,19 @@ export const POCKET_PROMPTS = [
     "id": "moments.role",
     "group": "朋友圈",
     "title": "生成身份",
-    "defaultText": "你正在生成微信朋友圈的动态或评论。当前手机身份：{{char}}。\n{{personality}}"
+    "defaultText": "你正在生成微信朋友圈的动态或评论。当前手机身份：{{char}}（性别：{{gender}}）。\n{{personality}}"
   },
   {
     "id": "notes.role",
     "group": "便签",
     "title": "手机主人身份",
-    "defaultText": "你正在为「{{char}}」的手机生成私密便签。手机主人最新角色设定：\n{{personality}}"
+    "defaultText": "你正在为「{{char}}」（性别：{{gender}}）的手机生成私密便签。手机主人最新角色设定：\n{{personality}}"
   },
   {
     "id": "wechat.groupRole",
     "group": "微信",
     "title": "群聊角色与成员",
-    "defaultText": "你正在微信群「{{groupName}}」扮演「{{char}}」本人，群里有「{{user}}」和以下朋友。\n\n你的角色设定：\n{{personality}}\n\n{{nicknameInfo}}\n\n群成员：\n{{members}}\n\n{{userBio}}"
+    "defaultText": "你正在微信群「{{groupName}}」扮演「{{char}}」（性别：{{gender}}）本人，群里有「{{user}}」和以下朋友。\n\n你的角色设定：\n{{personality}}\n\n{{nicknameInfo}}\n\n群成员：\n{{members}}\n\n{{userBio}}"
   },
   {
     "id": "wechat.style",
@@ -76,7 +76,7 @@ export const POCKET_PROMPTS = [
     "id": "character.identity",
     "group": "ta 的手机",
     "title": "手机主人与真实用户",
-    "defaultText": "当前查看的是「{{owner}}」的手机。操作方使用手机主人「{{ownerNickname}}」的微信身份，当前聊天的对方是「{{char}}」。手机主人资料：\n{{personality}}\n主会话中的真实用户和手机主人是不同身份，不能混淆。{{identityRule}}"
+    "defaultText": "当前查看的是「{{owner}}」（性别：{{ownerGender}}）的手机。操作方使用手机主人「{{ownerNickname}}」的微信身份，当前聊天的对方是「{{char}}」（性别：{{charGender}}）。手机主人资料：\n{{personality}}\n主会话中的真实用户和手机主人是不同身份，不能混淆。{{identityRule}}"
   },
   {
     "id": "wechat.initiate",
@@ -160,13 +160,13 @@ export const POCKET_PROMPTS = [
     "id": "character.task",
     "group": "ta 的手机",
     "title": "联系人与聊天记录生成任务",
-    "defaultText": "【ta 的手机生成任务：应用指令，不是聊天消息】\n你正在生成「{{char}}」的微信{{kind}}。手机主人资料：{{personality}}\n真实用户姓名/昵称：{{userNames}}。\n与你的聊天已双向同步，绝对不要生成用户、用户别名或手机主人本人为联系人，也不要生成角色与用户的对话。\n参考以上主会话事实、角色卡、世界书和已有微信上下文，优先使用已设定的其他人物；未提供的用户经历、爱好、决定不可编造。不同联系人围绕各自生活与角色的关系自然交流，不能人人知道私密事件。只写当前时间附近的新消息，不把刚发生的剧情放进旧聊天。\n已有其他联系人：{{contacts}}。\n已有群聊：{{groups}}。\n{{rules}}\n群聊参考芋圆：按角色的不同生活圈选择同事、家族、游戏、兴趣、项目、拼单或二手闲置等群，避免所有群都是同一拨人、同一件主线事件。手机主人自动在每个群里，不要把主人或真实用户放入members。熟人优先复用已有联系人的id和名字；陌生人大群可使用符合场景的不同网名并提供人设，只在群里出现的成员不必添加为联系人。跨群出现的同一人物保持身份和认知一致，不把私聊或其他群的私密消息当成所有人都知道。已有群用原id和群名，成员保留，可按情节添加其他成员；不清空或改写任何已有记录。\n本次覆盖普通微信回复及内心独白的输出格式，只返回严格JSON：{\"contacts\":[{\"name\":\"姓名\",\"nickname\":\"微信昵称，可空\",\"personality\":\"身份、性格、说话习惯及与手机主人的关系\",\"avatarIndex\":1,\"messages\":[{\"from\":\"ta或them\",\"text\":\"一条气泡正文\"}]}],\"groups\":[{\"id\":\"仅续写已有群时填原id，新群不填\",\"name\":\"群名\",\"members\":[{\"id\":\"已有人物可填原id，新人物不填\",\"name\":\"成员名\",\"personality\":\"新成员的身份、性格和说话习惯\",\"avatarIndex\":1}],\"messages\":[{\"from\":\"ta或them\",\"name\":\"them时必填该群发言人的名字或昵称\",\"text\":\"一条气泡正文\"}]}]}。\nfrom为ta表示「{{char}}」发出（显示在右侧），them表示该联系人或指定群成员发出。群聊的them必须是该群的成员，不能冒充主人或真实用户。avatarIndex为1至{{avatarCount}}。只输出真实气泡文字，不含旁白、姓名前缀和用户发言；contacts和groups可分别为空数组。"
+    "defaultText": "【ta 的手机生成任务：应用指令，不是聊天消息】\n你正在生成「{{char}}」的微信{{kind}}。手机主人资料（性别：{{gender}}）：{{personality}}\n真实用户姓名/昵称：{{userNames}}。\n与你的聊天已双向同步，绝对不要生成用户、用户别名或手机主人本人为联系人，也不要生成角色与用户的对话。\n参考以上主会话事实、角色卡、世界书和已有微信上下文，优先使用已设定的其他人物；未提供的用户经历、爱好、决定不可编造。不同联系人围绕各自生活与角色的关系自然交流，不能人人知道私密事件。只写当前时间附近的新消息，不把刚发生的剧情放进旧聊天。\n已有其他联系人：{{contacts}}。\n已有群聊：{{groups}}。\n{{rules}}\n群聊参考芋圆：按角色的不同生活圈选择同事、家族、游戏、兴趣、项目、拼单或二手闲置等群，避免所有群都是同一拨人、同一件主线事件。手机主人自动在每个群里，不要把主人或真实用户放入members。熟人优先复用已有联系人的id和名字；陌生人大群可使用符合场景的不同网名并提供人设，只在群里出现的成员不必添加为联系人。跨群出现的同一人物保持身份和认知一致，不把私聊或其他群的私密消息当成所有人都知道。已有群用原id和群名，成员保留，可按情节添加其他成员；不清空或改写任何已有记录。\n本次覆盖普通微信回复及内心独白的输出格式，只返回严格JSON：{\"contacts\":[{\"name\":\"姓名\",\"nickname\":\"微信昵称，可空\",\"gender\":\"女或男\",\"personality\":\"身份、性格、说话习惯及与手机主人的关系\",\"avatarIndex\":1,\"messages\":[{\"from\":\"ta或them\",\"text\":\"一条气泡正文\"}]}],\"groups\":[{\"id\":\"仅续写已有群时填原id，新群不填\",\"name\":\"群名\",\"members\":[{\"id\":\"已有人物可填原id，新人物不填\",\"name\":\"成员名\",\"gender\":\"女或男\",\"personality\":\"新成员的身份、性格和说话习惯\",\"avatarIndex\":1}],\"messages\":[{\"from\":\"ta或them\",\"name\":\"them时必填该群发言人的名字或昵称\",\"text\":\"一条气泡正文\"}]}]}。\nfrom为ta表示「{{char}}」发出（显示在右侧），them表示该联系人或指定群成员发出。群聊的them必须是该群的成员，不能冒充主人或真实用户。必须为每位新联系人和新群成员分辨性别，gender 只能填 \"女\" 或 \"男\"。男女头像库相互独立：女角色 avatarIndex 为 1 至 {{femaleAvatarCount}}，男角色 avatarIndex 为 1 至 {{maleAvatarCount}}。只输出真实气泡文字，不含旁白、姓名前缀和用户发言；contacts和groups可分别为空数组。"
   },
   {
     "id": "browser.role",
     "group": "ta 的手机",
     "title": "浏览器记录手机主人身份",
-    "defaultText": "你正在为「{{char}}」的手机生成私密浏览器搜索记录。手机主人最新角色设定：\n{{personality}}"
+    "defaultText": "你正在为「{{char}}」（性别：{{gender}}）的手机生成私密浏览器搜索记录。手机主人最新角色设定：\n{{personality}}"
   },
   {
     "id": "browser.rules",
@@ -250,13 +250,13 @@ export const POCKET_PROMPTS = [
     "id": "red.feed",
     "group": "小红书",
     "title": "笔记与评论生成",
-    "defaultText": "本次任务：增量生成 3 篇全新的小红书笔记，以及每篇 1~3 条自然评论。已有内容全部保留，不重复标题或改写同一篇旧帖子。\n本次笔记生成目标：{{target}}\n{{topicRules}}\n{{mixRules}}\n每篇正文约 100~250 个汉字，标题不超过 40 字。coverText 是简短的文字封面，coverTone 从限定值中选择，不生成图片或网址。内容、标签和所在地符合上下文；不要强行使用现实世界的地点或热点。\n只输出此格式的 JSON：{\"actors\":[{\"id\":\"new:1\",\"name\":\"人物真实角色名称\",\"nickname\":\"独立的社交账号昵称，与角色名称不同\",\"personality\":\"人物身份、经历、性格、爱好、说话方式及与社区的关系，须完整具体且与当前世界一致\",\"profile\":{\"handle\":\"英文数字下划线的账号\",\"bio\":\"简短个人签名\",\"gender\":\"女/男/其他\",\"age\":22,\"location\":\"符合当前世界的所在地\",\"following\":12,\"followers\":1083,\"receivedLikes\":3836,\"background\":\"ocean/forest/sunset/violet\"}}],\"notes\":[{\"authorId\":\"已有id或new:1\",\"author\":\"人物昵称\",\"title\":\"标题\",\"content\":\"正文\",\"tags\":[\"话题\"],\"category\":\"生活/游戏/职场/情感/穿搭/直播/短剧，或本次指定标签\",\"location\":\"人物所在地\",\"coverText\":\"适合封面的短文字\",\"coverTone\":\"mint/cream/rose/blue/lavender/white\",\"likes\":0,\"saves\":0,\"comments\":[{\"authorId\":\"已有id或新人物id\",\"author\":\"评论者昵称\",\"content\":\"评论内容\",\"likes\":0}]}]}"
+    "defaultText": "本次任务：增量生成 3 篇全新的小红书笔记，以及每篇 1~3 条自然评论。已有内容全部保留，不重复标题或改写同一篇旧帖子。\n本次笔记生成目标：{{target}}\n{{topicRules}}\n{{mixRules}}\n每篇正文约 100~250 个汉字，标题不超过 40 字。coverText 是简短的文字封面，coverTone 从限定值中选择，不生成图片或网址。内容、标签和所在地符合上下文；不要强行使用现实世界的地点或热点。\n新增人物必须在 profile.gender 中明确填写\"女\"或\"男\"，应用会按性别从对应的独立头像库分配头像。\n只输出此格式的 JSON：{\"actors\":[{\"id\":\"new:1\",\"name\":\"人物真实角色名称\",\"nickname\":\"独立的社交账号昵称，与角色名称不同\",\"personality\":\"人物身份、经历、性格、爱好、说话方式及与社区的关系，须完整具体且与当前世界一致\",\"profile\":{\"handle\":\"英文数字下划线的账号\",\"bio\":\"简短个人签名\",\"gender\":\"女/男\",\"age\":22,\"location\":\"符合当前世界的所在地\",\"following\":12,\"followers\":1083,\"receivedLikes\":3836,\"background\":\"ocean/forest/sunset/violet\"}}],\"notes\":[{\"authorId\":\"已有id或new:1\",\"author\":\"人物昵称\",\"title\":\"标题\",\"content\":\"正文\",\"tags\":[\"话题\"],\"category\":\"生活/游戏/职场/情感/穿搭/直播/短剧，或本次指定标签\",\"location\":\"人物所在地\",\"coverText\":\"适合封面的短文字\",\"coverTone\":\"mint/cream/rose/blue/lavender/white\",\"likes\":0,\"saves\":0,\"comments\":[{\"authorId\":\"已有id或新人物id\",\"author\":\"评论者昵称\",\"content\":\"评论内容\",\"likes\":0}]}]}"
   },
   {
     "id": "red.reply",
     "group": "小红书",
     "title": "评论回复生成",
-    "defaultText": "本次任务：立即回复用户刚刚在笔记「{{title}}」发送的这条评论。帖子作者：{{author}}。\n待回复评论索引（仅引用已存在记录）：{{comment}}\n本次优先发言角色：{{char}}。{{personality}}\n生成 1~3 条自然的角色回复，针对这条评论及所属线程，不抢答其他尚未回复的新评论。保持角色的性格和称呼，评论通常简短，不写旁白。不能替用户发言。\n只输出此格式的 JSON：{\"actors\":[{\"id\":\"new:1\",\"name\":\"人物真实角色名称\",\"nickname\":\"独立的社交账号昵称，与角色名称不同\",\"personality\":\"人物身份、经历、性格、爱好、说话方式及与社区的关系，须完整具体且与当前世界一致\",\"profile\":{\"handle\":\"英文数字下划线的账号\",\"bio\":\"简短个人签名\",\"gender\":\"女/男/其他\",\"age\":22,\"location\":\"符合当前世界的所在地\",\"following\":12,\"followers\":1083,\"receivedLikes\":3836,\"background\":\"ocean/forest/sunset/violet\"}}],\"replies\":[{\"authorId\":\"已有id或新人物id\",\"author\":\"回复者昵称\",\"content\":\"实际回复内容\",\"likes\":0}]}。不需要新增人物时 actors 输出空数组。"
+    "defaultText": "本次任务：立即回复用户刚刚在笔记「{{title}}」发送的这条评论。帖子作者：{{author}}。\n待回复评论索引（仅引用已存在记录）：{{comment}}\n本次优先发言角色：{{char}}。{{personality}}\n生成 1~3 条自然的角色回复，针对这条评论及所属线程，不抢答其他尚未回复的新评论。保持角色的性格和称呼，评论通常简短，不写旁白。不能替用户发言。\n新增人物必须在 profile.gender 中明确填写\"女\"或\"男\"，应用会按性别从对应的独立头像库分配头像。\n只输出此格式的 JSON：{\"actors\":[{\"id\":\"new:1\",\"name\":\"人物真实角色名称\",\"nickname\":\"独立的社交账号昵称，与角色名称不同\",\"personality\":\"人物身份、经历、性格、爱好、说话方式及与社区的关系，须完整具体且与当前世界一致\",\"profile\":{\"handle\":\"英文数字下划线的账号\",\"bio\":\"简短个人签名\",\"gender\":\"女/男\",\"age\":22,\"location\":\"符合当前世界的所在地\",\"following\":12,\"followers\":1083,\"receivedLikes\":3836,\"background\":\"ocean/forest/sunset/violet\"}}],\"replies\":[{\"authorId\":\"已有id或新人物id\",\"author\":\"回复者昵称\",\"content\":\"实际回复内容\",\"likes\":0}]}。不需要新增人物时 actors 输出空数组。"
   }
 ] as const;
 export type PocketPromptId = typeof POCKET_PROMPTS[number]["id"];

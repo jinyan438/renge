@@ -1,8 +1,8 @@
-import { POCKET_AVATARS, safePocketAvatar, type PocketContextDeletion } from "./pocketPhoneState.ts";
+import { normalizePocketGender, pocketAvatarsForGender, pocketGenderLabel, POCKET_AVATARS, resolvePocketGender, safePocketAvatar, type PocketContextDeletion, type PocketGender } from "./pocketPhoneState.ts";
 
 export const RED_PROFILE_TONES = ["ocean", "forest", "sunset", "violet"] as const;
 export type RedActorProfile = { handle: string; bio: string; gender: string; age: number; location: string; following: number; followers: number; receivedLikes: number; background: typeof RED_PROFILE_TONES[number] };
-export type RedActor = { id: string; name: string; nickname?: string; avatar: string; personality: string; sourceCharacterCardId?: string; origin?: "community"; profile?: RedActorProfile };
+export type RedActor = { id: string; name: string; nickname?: string; gender?: PocketGender; avatar: string; personality: string; sourceCharacterCardId?: string; origin?: "community"; profile?: RedActorProfile };
 export type RedNote = {
   id: string; title: string; content: string; tags: string[]; images: string[];
   author: string; avatar: string; authorId?: string; generated?: boolean; createdAt?: string;
@@ -31,9 +31,13 @@ export function emptyRedState(): RedState {
 // Keep the storage key so existing user-published notes migrate in place.
 export function redStorageKey(sessionId: string) { return `renge_pocket_red_v1:${sessionId || "default"}`; }
 export function toggleRedItem(items: string[], id: string) { return items.includes(id) ? items.filter(item => item !== id) : [...items, id]; }
-export function randomRedAvatar(random: () => number = Math.random) { return POCKET_AVATARS[Math.min(POCKET_AVATARS.length - 1, Math.max(0, Math.floor(random() * POCKET_AVATARS.length)))]; }
-export function safeRedImage(value: unknown): value is string {
-  return typeof value === "string" && (POCKET_AVATARS.includes(value) || /^\/api\/app-data\/assets\/[\w.-]+$/.test(value) || /^data:image\/(?:jpeg|png|webp|gif);base64,[a-z\d+/=\s]+$/i.test(value));
+export function randomRedAvatar(random: () => number = Math.random, gender?: PocketGender) {
+  const pool = gender ? pocketAvatarsForGender(gender) : POCKET_AVATARS;
+  return pool[Math.min(pool.length - 1, Math.max(0, Math.floor(random() * pool.length)))];
+}
+export function safeRedImage(value: unknown, gender?: PocketGender): value is string {
+  const pool = gender ? pocketAvatarsForGender(gender) : POCKET_AVATARS;
+  return typeof value === "string" && (pool.includes(value) || /^\/api\/app-data\/assets\/[\w.-]+$/.test(value) || /^data:image\/(?:jpeg|png|webp|gif);base64,[a-z\d+/=\s]+$/i.test(value));
 }
 export function redText(value: unknown, limit = 3000) { return typeof value === "string" ? value.trim().slice(0, limit) : ""; }
 export function redActorNickname(actor: Pick<RedActor, "id" | "name" | "nickname">): string {
@@ -46,10 +50,12 @@ export function redActorNickname(actor: Pick<RedActor, "id" | "name" | "nickname
 }
 export function redCount(value: unknown) { return typeof value === "number" && Number.isFinite(value) ? Math.min(1_000_000, Math.max(0, Math.floor(value))) : 0; }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
-export function redActorProfile(value: unknown, id: string): RedActorProfile {
+export function redActorProfile(value: unknown, id: string, fallbackGender?: PocketGender): RedActorProfile {
   const raw = record(value) ? value : {};
   const handle = redText(raw.handle, 24);
-  return { handle: /^[a-z\d_]{3,24}$/i.test(handle) ? handle : `red_${id.replace(/[^a-z\d]/gi, "").slice(-8)}`, bio: redText(raw.bio, 200), gender: redText(raw.gender, 10), age: Math.min(120, redCount(raw.age)), location: redText(raw.location, 30), following: redCount(raw.following), followers: redCount(raw.followers), receivedLikes: redCount(raw.receivedLikes), background: RED_PROFILE_TONES.includes(raw.background as RedActorProfile["background"]) ? raw.background as RedActorProfile["background"] : "ocean" };
+  const parsedGender = normalizePocketGender(raw.gender);
+  const gender = parsedGender ? pocketGenderLabel(parsedGender) : fallbackGender ? pocketGenderLabel(fallbackGender) : redText(raw.gender, 10);
+  return { handle: /^[a-z\d_]{3,24}$/i.test(handle) ? handle : `red_${id.replace(/[^a-z\d]/gi, "").slice(-8)}`, bio: redText(raw.bio, 200), gender, age: Math.min(120, redCount(raw.age)), location: redText(raw.location, 30), following: redCount(raw.following), followers: redCount(raw.followers), receivedLikes: redCount(raw.receivedLikes), background: RED_PROFILE_TONES.includes(raw.background as RedActorProfile["background"]) ? raw.background as RedActorProfile["background"] : "ocean" };
 }
 export function isRedCommunityActor(actor: Pick<RedActor, "id" | "origin">) { return actor.origin === "community" || actor.id.startsWith("community:") || /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(actor.id); }
 
@@ -65,7 +71,10 @@ export function normalizeRedState(value: unknown): RedState {
     const id = redText(actor.id, 100); const name = redText(actor.name, 30);
     if (!id || !name || seenActors.has(id)) continue;
     seenActors.add(id);
-    state.actors.push({ id, name, nickname: redActorNickname({ id, name, nickname: redText(actor.nickname, 30) }), avatar: safeRedImage(actor.avatar) ? actor.avatar : randomRedAvatar(), personality: redText(actor.personality, 6000), ...(redText(actor.sourceCharacterCardId, 100) ? { sourceCharacterCardId: redText(actor.sourceCharacterCardId, 100) } : {}), ...(isRedCommunityActor({ id, origin: actor.origin === "community" ? "community" : undefined }) ? { origin: "community" as const } : {}), ...(record(actor.profile) ? { profile: redActorProfile(actor.profile, id) } : {}) });
+    const personality = redText(actor.personality, 6000);
+    const rawGender = actor.gender ?? (record(actor.profile) ? actor.profile.gender : undefined);
+    const gender = resolvePocketGender(rawGender, personality, actor.avatar);
+    state.actors.push({ id, name, nickname: redActorNickname({ id, name, nickname: redText(actor.nickname, 30) }), gender, avatar: safeRedImage(actor.avatar, gender) ? actor.avatar : randomRedAvatar(Math.random, gender), personality, ...(redText(actor.sourceCharacterCardId, 100) ? { sourceCharacterCardId: redText(actor.sourceCharacterCardId, 100) } : {}), ...(isRedCommunityActor({ id, origin: actor.origin === "community" ? "community" : undefined }) ? { origin: "community" as const } : {}), ...(record(actor.profile) ? { profile: redActorProfile(actor.profile, id, gender) } : {}) });
   }
   const seenNotes = new Set<string>();
   for (const note of Array.isArray(value.notes) ? value.notes : []) {
@@ -75,7 +84,7 @@ export function normalizeRedState(value: unknown): RedState {
     seenNotes.add(id);
     const actor = state.actors.find(actor => actor.id === note.authorId);
     state.notes.push({
-      id, title, content: redText(note.content), images: (Array.isArray(note.images) ? note.images : []).filter(safeRedImage).slice(0, 9),
+      id, title, content: redText(note.content), images: (Array.isArray(note.images) ? note.images : []).filter((url): url is string => safeRedImage(url)).slice(0, 9),
       tags: [...new Set((Array.isArray(note.tags) ? note.tags : []).map(tag => redText(tag, 30)).filter(Boolean))].slice(0, 10),
       author: actor ? redActorNickname(actor) : redText(note.author, 30) || "我", avatar: actor?.avatar || safePocketAvatar(note.avatar),
       ...(actor ? { authorId: actor.id } : note.authorId === "self" ? { authorId: "self" } : {}),

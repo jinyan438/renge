@@ -1,5 +1,5 @@
 import { characterPhoneView, type PocketPhoneUser } from "./pocketCharacterPhone";
-import { computePocketEmotionSnapshot, finalizePocketEmotionTurn, isRoutineNight, pocketIdleTiming, POCKET_HORMONE_REST } from "./pocketEmotionEngine";
+import { computePocketEmotionSnapshot, effectiveEmotionProfileForGender, finalizePocketEmotionTurn, isRoutineNight, pocketIdleTiming, POCKET_HORMONE_REST } from "./pocketEmotionEngine";
 import { requestPocketWechatTurn, resolvePocketModel, type PocketProvider } from "./pocketPhoneChat";
 import type { PocketConversationBuilder } from "./pocketPhoneContext";
 import { resolvePocketGroup } from "./pocketPhoneGroup";
@@ -7,7 +7,7 @@ import { applyPocketInnerTurns, PocketWechatFormatError, type PocketInnerEntry, 
 import { loadGlobalPocketPrompts } from "./pocketPhonePromptStorage";
 import type { PocketPromptOverrides } from "./pocketPhonePrompts";
 import { abortPocketTask, commitPocketRootState, getPocketSessionRuntime, notifyPocketProactiveMessage, runPocketTask, setPocketGroupRoundProgress, setPocketRuntimeError } from "./pocketPhoneRuntime";
-import { getPocketGenerationMode, getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketId, pocketStorageKey, type PocketContact, type PocketConversation, type PocketGroupMember, type PocketMessage, type PocketRequestMessage, type PocketState } from "./pocketPhoneState";
+import { getPocketGenerationMode, getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketId, pocketStorageKey, resolvePocketGender, type PocketContact, type PocketConversation, type PocketGroupMember, type PocketMessage, type PocketRequestMessage, type PocketState } from "./pocketPhoneState";
 import { readPocketSessionState } from "./pocketPhoneStorage";
 import { pocketLastRound, replacePocketRound } from "./pocketWechatActions";
 import { ensurePocketWechatClock, pocketWechatNow, pocketWechatTimePrompt, type PocketWechatClock } from "./pocketWechatClock";
@@ -28,7 +28,8 @@ export function withWechatTime(messages: PocketRequestMessage[], clock: PocketWe
 }
 
 function snapshot(person: PocketGroupMember, now: string, inner = person.innerState) {
-  return computePocketEmotionSnapshot(inner?.hormones || POCKET_HORMONE_REST, inner?.emotion, person.emotionProfile,
+  const gender = resolvePocketGender(person.gender, person.personality, person.avatar);
+  return computePocketEmotionSnapshot(inner?.hormones || POCKET_HORMONE_REST, inner?.emotion, effectiveEmotionProfileForGender(person.emotionProfile, gender),
     now, person.personality, inner?.emotion?.lastAt || inner?.updatedAt);
 }
 
@@ -256,10 +257,11 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
         const view = viewOf(latest);
         const actor = view.contacts.find(item => item.id === speaker.id)
           || view.groups.find(item => item.id === id)?.members.find(item => item.id === speaker.id) || speaker;
+        const actorGender = resolvePocketGender(actor.gender, actor.personality, actor.avatar);
         const innerState = {
           ...turn.innerState,
           emotion: finalizePocketEmotionTurn(actor.innerState?.emotion, turn.innerState.hormones, {
-            nowIso: pocketWechatNow(latest.wechatClock!), profile: actor.emotionProfile, personalityText: actor.personality,
+            nowIso: pocketWechatNow(latest.wechatClock!), profile: effectiveEmotionProfileForGender(actor.emotionProfile, actorGender), personalityText: actor.personality,
             // A regenerated answer must not score the same user messages twice.
             incomingTexts: round ? [] : pending.map(message => message.content),
           }),

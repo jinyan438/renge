@@ -1,1 +1,0 @@
-These 11 avatars were cropped from the five screenshots supplied by the user. They are included in the shared pocket phone avatar pool, alongside the 20 existing avatars. Xiaohongshu assigns a random pool avatar to each generated character and persists that choice. Posts, text covers, comments and replies come from the configured model; there are no bundled default posts.

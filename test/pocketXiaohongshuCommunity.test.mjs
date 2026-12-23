@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emptyPocketState, normalizePocketState, pocketDisplayName, POCKET_AVATARS } from "../src/pocketPhoneState.ts";
+import { emptyPocketState, normalizePocketState, pocketDisplayName, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS } from "../src/pocketPhoneState.ts";
 import { emptyRedState, normalizeRedState, redActorNickname } from "../src/pocketXiaohongshuState.ts";
 import { addRedWechatFriend, syncRedWechatNicknames } from "../src/pocketXiaohongshuFriend.ts";
 import { appendGeneratedRedFeed, appendGeneratedRedReplies, buildRedTaskContact, getRedRoleChoices, getRedRoles } from "../src/pocketXiaohongshuGeneration.ts";
@@ -14,12 +14,16 @@ const output = { actors: [person], notes: [post] };
 test("unchecked generation creates independent persistent people, avatars and profile metadata", () => {
   const state = appendGeneratedRedFeed(emptyRedState(), JSON.stringify(output), [], "小月");
   const actor = state.actors[0];
-  assert.ok(actor.id.startsWith("community:")); assert.ok(POCKET_AVATARS.includes(actor.avatar));
+  assert.ok(actor.id.startsWith("community:")); assert.equal(actor.gender, "female"); assert.ok(POCKET_FEMALE_AVATARS.includes(actor.avatar));
   assert.equal(actor.personality, person.personality); assert.equal(actor.profile.followers, 1083); assert.equal(actor.profile.age, 22);
   assert.equal(state.notes[0].authorId, actor.id); assert.deepEqual(state.selectedRoleIds, []);
   assert.deepEqual(getRedRoleChoices([], state.actors), []);
   assert.deepEqual(normalizeRedState(JSON.parse(JSON.stringify(state))), state);
   assert.match(buildRedTaskContact(state, "小月", [], { kind: "feed" }).personality, /花店店员/);
+  const maleActor = appendGeneratedRedFeed(emptyRedState(), JSON.stringify({ actors: [{ ...person, id: "new:boy", name: "阿山", profile: { ...person.profile, gender: "男" } }], notes: [{ ...post, authorId: "new:boy", author: "阿山", title: "咖啡日常" }] }), [], "小月").actors[0];
+  assert.equal(maleActor.gender, "male"); assert.ok(POCKET_MALE_AVATARS.includes(maleActor.avatar));
+  const maleWechat = addRedWechatFriend(emptyPocketState(), maleActor).contact;
+  assert.equal(maleWechat.gender, "male"); assert.equal(maleWechat.avatar, maleActor.avatar);
 });
 
 test("mixed batches require a new community author and a selected author", () => {

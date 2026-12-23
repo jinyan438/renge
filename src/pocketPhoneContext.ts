@@ -1,9 +1,9 @@
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
-import { DEFAULT_POCKET_AVATAR, buildPocketConversation, getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketSpeakerName, safePocketAvatar, type PocketContextDeletion, type PocketConversation, type PocketGroupMember, type PocketGenerationMode, type PocketRequestMessage, type PocketState } from "./pocketPhoneState";
+import { DEFAULT_POCKET_AVATAR, buildPocketConversation, getPocketPendingMessages, isPocketGroup, pocketDisplayName, pocketGenderLabel, pocketSpeakerName, resolvePocketGender, safePocketAvatar, type PocketContextDeletion, type PocketConversation, type PocketGroupMember, type PocketGenerationMode, type PocketRequestMessage, type PocketState } from "./pocketPhoneState";
 import { buildWorldBookPromptPlacements, insertWorldBookPromptAtDepth, type WorldBook } from "./worldbookUtils";
 import { buildSharedRedConversation } from "./pocketXiaohongshuContext";
 import { getPocketContextRecords, normalizePocketHormones, pocketInnerGenerationPrompt, type PocketInnerState, type PocketContextRecord } from "./pocketPhoneInner";
-import { computePocketEmotionSnapshot } from "./pocketEmotionEngine";
+import { computePocketEmotionSnapshot, effectiveEmotionProfileForGender } from "./pocketEmotionEngine";
 import { pocketMediaPrompt } from "./pocketWechatMedia";
 import { formatPocketWechatTime } from "./pocketWechatClock";
 import type { PocketCalendarJump } from "./pocketCalendarState";
@@ -374,7 +374,8 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
   const placements = buildWorldBookPromptPlacements(books, activeBookIds, history, { userName: user.nickname, characterName });
   const expand = (text: string, name: string) => text.replace(/\{\{char\}\}/gi, name).replace(/\{\{user\}\}/gi, user.nickname);
   if (!group && contact.app === "moments") {
-    const systemPrompt = [placements.beforeCharacter, renderPocketPrompt("moments.role", prompts, { char: contact.name, personality: expand(contact.personality, contact.name) }),
+    const contactGender = pocketGenderLabel(resolvePocketGender(contact.gender, contact.personality, contact.avatar));
+    const systemPrompt = [placements.beforeCharacter, renderPocketPrompt("moments.role", prompts, { char: contact.name, gender: contactGender, personality: expand(contact.personality, contact.name) }),
       placements.afterCharacter, placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,
       `真实用户为「${user.nickname}」${user.bio.trim() ? `，资料：${user.bio}` : ""}。手机主人与真实用户可能不同，按最后任务指定的人物 id 和设定发言。`,
       renderPocketPrompt("moments.rules", prompts),
@@ -383,14 +384,15 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
   }
   if (!group && contact.app === "notes") {
     const owner = contact.phoneOwner || contact;
+    const ownerGender = resolvePocketGender(owner.gender, owner.personality, owner.avatar);
     const ownerSnap = owner.innerState?.hormones
-      ? computePocketEmotionSnapshot(owner.innerState.hormones, owner.innerState.emotion, owner.emotionProfile, nowIso || owner.innerState.updatedAt, owner.personality, owner.innerState.updatedAt)
+      ? computePocketEmotionSnapshot(owner.innerState.hormones, owner.innerState.emotion, effectiveEmotionProfileForGender(owner.emotionProfile, ownerGender), nowIso || owner.innerState.updatedAt, owner.personality, owner.innerState.updatedAt)
       : undefined;
     const ownerMoodNote = ownerSnap
       ? `手机主人当前私密心绪：内心真实情绪「${ownerSnap.inner}」${ownerSnap.masked ? `（外显「${ownerSnap.outer}」）` : ""}，愉悦度 ${ownerSnap.valence}、唤醒度 ${ownerSnap.arousal}、困倦 ${ownerSnap.body.sleepiness}。私密便签是写给自己看的，更贴近内心真实感受，不在便签中写状态数值或标签。`
       : "";
     const systemPrompt = [placements.beforeCharacter,
-      renderPocketPrompt("notes.role", prompts, { char: owner.name, personality: expand(owner.personality, owner.name) }),
+      renderPocketPrompt("notes.role", prompts, { char: owner.name, gender: pocketGenderLabel(ownerGender), personality: expand(owner.personality, owner.name) }),
       owner.nickname ? `手机主人的昵称是「${pocketDisplayName(owner)}」，与「${owner.name}」指同一人物。` : "",
       ownerMoodNote,
       user.bio.trim() ? `真实用户「${user.nickname}」的个人简介：\n${user.bio.trim()}` : "",
@@ -402,14 +404,15 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
   }
   if (!group && contact.app === "browser") {
     const owner = contact.phoneOwner || contact;
+    const ownerGender = resolvePocketGender(owner.gender, owner.personality, owner.avatar);
     const ownerSnap = owner.innerState?.hormones
-      ? computePocketEmotionSnapshot(owner.innerState.hormones, owner.innerState.emotion, owner.emotionProfile, nowIso || owner.innerState.updatedAt, owner.personality, owner.innerState.updatedAt)
+      ? computePocketEmotionSnapshot(owner.innerState.hormones, owner.innerState.emotion, effectiveEmotionProfileForGender(owner.emotionProfile, ownerGender), nowIso || owner.innerState.updatedAt, owner.personality, owner.innerState.updatedAt)
       : undefined;
     const ownerMoodNote = ownerSnap
       ? `手机主人当前私密心绪：内心真实情绪「${ownerSnap.inner}」${ownerSnap.masked ? `（外显「${ownerSnap.outer}」）` : ""}，愉悦度 ${ownerSnap.valence}、唤醒度 ${ownerSnap.arousal}、困倦 ${ownerSnap.body.sleepiness}。浏览器搜索记录是 ta 偷偷在手机上查的东西，更贴近当下真实念头，不在搜索词中写状态数值或标签。`
       : "";
     const systemPrompt = [placements.beforeCharacter,
-      renderPocketPrompt("browser.role", prompts, { char: owner.name, personality: expand(owner.personality, owner.name) }),
+      renderPocketPrompt("browser.role", prompts, { char: owner.name, gender: pocketGenderLabel(ownerGender), personality: expand(owner.personality, owner.name) }),
       owner.nickname ? `手机主人的昵称是「${pocketDisplayName(owner)}」，与「${owner.name}」指同一人物。` : "",
       ownerMoodNote,
       user.bio.trim() ? `真实用户「${user.nickname}」的个人简介：\n${user.bio.trim()}` : "",
@@ -418,16 +421,20 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
     ].filter(Boolean).join("\n\n");
     return insertWorldBookPromptAtDepth<PocketRequestMessage>([{ role: "system", content: systemPrompt }, ...history], placements.atDepth);
   }
-  const rolePrompt = group ? renderPocketPrompt("wechat.groupRole", prompts, { groupName: contact.name, char: characterName, user: user.nickname,
+  const activeActor = group ? speaker! : contact;
+  const activeGender = resolvePocketGender(activeActor.gender, activeActor.personality, activeActor.avatar);
+  const rolePrompt = group ? renderPocketPrompt("wechat.groupRole", prompts, { groupName: contact.name, char: characterName, gender: pocketGenderLabel(activeGender), user: user.nickname,
     personality: expand(speaker!.personality, characterName),
     nicknameInfo: speaker!.nickname ? `你的微信昵称是「${pocketDisplayName(speaker!)}」，角色名称是「${characterName}」，两个名字指向同一人物。` : "",
-    members: contact.members.map(member => `${member.id === speaker!.id ? "你" : "朋友"}「${pocketDisplayName(member)}」${member.nickname ? `（角色名称：${member.name}）` : ""}：${expand(member.personality, member.name)}`).join("\n"),
+    members: contact.members.map(member => `${member.id === speaker!.id ? "你" : "朋友"}「${pocketDisplayName(member)}」（性别：${pocketGenderLabel(resolvePocketGender(member.gender, member.personality, member.avatar))}）${member.nickname ? `（角色名称：${member.name}）` : ""}：${expand(member.personality, member.name)}`).join("\n"),
     userBio: user.bio.trim() ? `「${user.nickname}」的个人简介：\n${user.bio.trim()}` : "",
   }) : buildPocketConversation(contact, user, prompts)[0].content;
   const pending = mode === "reply" ? getPocketPendingMessages(contact) : [];
+  const ownerGender = contact.phoneOwner ? pocketGenderLabel(resolvePocketGender(contact.phoneOwner.gender, contact.phoneOwner.personality, contact.phoneOwner.avatar)) : "";
+  const charGender = !group && contact.syncedOwnerId ? "以用户资料为准" : pocketGenderLabel(activeGender);
   const systemPrompt = [
     placements.beforeCharacter, rolePrompt, placements.afterCharacter,
-    contact.phoneOwner ? renderPocketPrompt("character.identity", prompts, { owner: contact.phoneOwner.name, ownerNickname: pocketDisplayName(contact.phoneOwner), char: characterName, personality: contact.phoneOwner.personality.replace(/\{\{char\}\}/gi, contact.phoneOwner.name).replace(/\{\{user\}\}/gi, contact.phoneOwner.userName || "真实用户"), identityRule: !group && contact.syncedOwnerId ? "当前联系人是真实用户，记录由用户手机实时同步；只按用户资料和已发生的聊天模拟其微信回复，不编造新的经历、重大决定或行为。" : "只以当前联系人或群成员身份回复手机主人，不代替真实用户发言。" }) : "",
+    contact.phoneOwner ? renderPocketPrompt("character.identity", prompts, { owner: contact.phoneOwner.name, ownerGender, ownerNickname: pocketDisplayName(contact.phoneOwner), char: characterName, charGender, personality: contact.phoneOwner.personality.replace(/\{\{char\}\}/gi, contact.phoneOwner.name).replace(/\{\{user\}\}/gi, contact.phoneOwner.userName || "真实用户"), identityRule: !group && contact.syncedOwnerId ? "当前联系人是真实用户，记录由用户手机实时同步；只按用户资料和已发生的聊天模拟其微信回复，不编造新的经历、重大决定或行为。" : "只以当前联系人或群成员身份回复手机主人，不代替真实用户发言。" }) : "",
     placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,
     renderPocketPrompt("wechat.style", prompts, { char: characterName,
       mode: renderPocketPrompt(`wechat.${mode}`, prompts),
@@ -436,7 +443,7 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
     group ? renderPocketPrompt("wechat.groupRules", prompts) : "",
     pocketMediaPrompt(contact, speaker?.id, prompts),
     pocketInnerGenerationPrompt(group ? speaker!.innerState : contact.innerState, group, prompts, {
-      profile: group ? speaker!.emotionProfile : contact.emotionProfile,
+      profile: effectiveEmotionProfileForGender(group ? speaker!.emotionProfile : contact.emotionProfile, activeGender),
       personalityText: group ? speaker!.personality : contact.personality,
       pendingTexts: pending.map(message => message.content),
       nowIso,

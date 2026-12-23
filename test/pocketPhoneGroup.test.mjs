@@ -87,7 +87,7 @@ test("group prompts isolate each role and phone voice, include worldbook placeme
   const history = [{ role: "user", content: "主会话背景资料" }];
   const book = normalizeWorldBook({ id: "world", entries: [{ constant: true, content: "{{char}}记得{{user}}的草莓花园", position: "at_depth", depth: 0 }] });
   const conversation = buildSharedPocketConversation(group, user, history, [book], [book.id], "reply", a);
-  assert.match(conversation[0].content, /微信群「草莓群」扮演「奶糖」本人/);
+  assert.match(conversation[0].content, /微信群「草莓群」扮演「奶糖」（性别：女）本人/);
   assert.match(conversation[0].content, /奶糖是小月的同学/);
   assert.match(conversation[0].content, /朋友「薄荷」/);
   assert.match(conversation[0].content, /被 @ 或直接点名时优先回应/);

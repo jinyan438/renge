@@ -1,5 +1,5 @@
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
-import { emptyPocketState, makePocketContact, pocketDisplayName, pocketId, POCKET_AVATARS, type PocketContact, type PocketGroupMember, type PocketMessage, type PocketState } from "./pocketPhoneState.ts";
+import { emptyPocketState, makePocketContact, pickPocketAvatarForGender, pocketDisplayName, pocketGenderLabel, pocketId, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, resolvePocketGender, type PocketContact, type PocketGroupMember, type PocketMessage, type PocketState } from "./pocketPhoneState.ts";
 import { makePocketGroup, pocketGroupMember } from "./pocketPhoneGroup.ts";
 import { pocketAttachmentContent, type PocketWalletEntry } from "./pocketWechatMedia.ts";
 
@@ -102,7 +102,19 @@ export function syncCharacterPhoneWallets(previous: PocketState, next: PocketSta
 }
 
 export function characterPhoneGenerationPrompt(owner: PocketContact, view: PocketState, user: PocketPhoneUser, contactsOnly = false, prompts?: PocketPromptOverrides) {
-  return renderPocketPrompt("character.task", prompts, { char: owner.name, kind: contactsOnly ? "通讯录和群聊" : "联系人、群聊及与其他人的聊天记录", personality: owner.personality, userNames: JSON.stringify([user.nickname, ...view.contacts.filter(contact => contact.syncedOwnerId).map(contact => contact.name)]), contacts: JSON.stringify(view.contacts.filter(contact => !contact.syncedOwnerId).map(contact => ({ id: contact.id, name: contact.name, nickname: contact.nickname, personality: contact.personality, recent: contact.messages.slice(-8) }))), groups: JSON.stringify(view.groups.map(group => ({ id: group.id, name: group.name, members: group.members.map(member => ({ id: member.id, name: member.name, nickname: member.nickname, personality: member.personality })), recent: group.messages.slice(-8).map(message => ({ from: message.role === "user" ? "ta" : "them", name: message.speaker?.name, text: message.content })) }))), rules: renderPocketPrompt(contactsOnly ? "character.contacts" : "character.records", prompts), avatarCount: POCKET_AVATARS.length });
+  return renderPocketPrompt("character.task", prompts, {
+    char: owner.name,
+    gender: pocketGenderLabel(resolvePocketGender(owner.gender, owner.personality, owner.avatar)),
+    kind: contactsOnly ? "通讯录和群聊" : "联系人、群聊及与其他人的聊天记录",
+    personality: owner.personality,
+    userNames: JSON.stringify([user.nickname, ...view.contacts.filter(contact => contact.syncedOwnerId).map(contact => contact.name)]),
+    contacts: JSON.stringify(view.contacts.filter(contact => !contact.syncedOwnerId).map(contact => ({ id: contact.id, name: contact.name, nickname: contact.nickname, gender: pocketGenderLabel(resolvePocketGender(contact.gender, contact.personality, contact.avatar)), personality: contact.personality, recent: contact.messages.slice(-8) }))),
+    groups: JSON.stringify(view.groups.map(group => ({ id: group.id, name: group.name, members: group.members.map(member => ({ id: member.id, name: member.name, nickname: member.nickname, gender: pocketGenderLabel(resolvePocketGender(member.gender, member.personality, member.avatar)), personality: member.personality })), recent: group.messages.slice(-8).map(message => ({ from: message.role === "user" ? "ta" : "them", name: message.speaker?.name, text: message.content })) }))),
+    rules: renderPocketPrompt(contactsOnly ? "character.contacts" : "character.records", prompts),
+    femaleAvatarCount: POCKET_FEMALE_AVATARS.length,
+    maleAvatarCount: POCKET_MALE_AVATARS.length,
+    avatarCount: POCKET_AVATARS.length,
+  });
 }
 
 export function applyCharacterPhoneGeneration(view: PocketState, raw: string, userNames: string[], owner: PocketContact, contactsOnly = false): PocketState {
@@ -137,8 +149,9 @@ export function applyCharacterPhoneGeneration(view: PocketState, raw: string, us
     const index = contacts.findIndex(contact => !contact.syncedOwnerId && [contact.name, contact.nickname || ""].some(value => identity(value) === identity(name)));
     if (index >= 0) contacts[index] = { ...contacts[index], messages: [...contacts[index].messages, ...messages] };
     else {
-      const avatarIndex = typeof entry.avatarIndex === "number" && Number.isInteger(entry.avatarIndex) ? entry.avatarIndex - 1 : 0;
-      const contact = makePocketContact({ name, nickname, avatar: POCKET_AVATARS[avatarIndex] || POCKET_AVATARS[0], personality: entry.personality, greeting: "", sourceLabel: `${owner.name}的联系人` });
+      const gender = resolvePocketGender(entry.gender, entry.personality);
+      const avatarIndex = typeof entry.avatarIndex === "number" && Number.isInteger(entry.avatarIndex) && entry.avatarIndex >= 1 ? entry.avatarIndex - 1 : 0;
+      const contact = makePocketContact({ name, nickname, gender, avatar: pickPocketAvatarForGender(gender, avatarIndex), personality: entry.personality, greeting: "", sourceLabel: `${owner.name}的联系人` });
       contacts.push({ ...contact, phoneOwner: owner, messages });
     }
   }
@@ -172,8 +185,9 @@ export function applyCharacterPhoneGeneration(view: PocketState, raw: string, us
       if (known) profile = pocketGroupMember(known);
       else {
         if (typeof member.personality !== "string" || !member.personality.trim()) throw new Error("新群成员需要完整人设，请重试。");
-        const avatarIndex = typeof member.avatarIndex === "number" && Number.isInteger(member.avatarIndex) ? member.avatarIndex - 1 : 0;
-        profile = { id: pocketId(), name: memberName, ...(nickname ? { nickname } : {}), personality: member.personality.trim(), avatar: POCKET_AVATARS[avatarIndex] || POCKET_AVATARS[0] };
+        const gender = resolvePocketGender(member.gender, member.personality);
+        const avatarIndex = typeof member.avatarIndex === "number" && Number.isInteger(member.avatarIndex) && member.avatarIndex >= 1 ? member.avatarIndex - 1 : 0;
+        profile = { id: pocketId(), name: memberName, gender, ...(nickname ? { nickname } : {}), personality: member.personality.trim(), avatar: pickPocketAvatarForGender(gender, avatarIndex) };
       }
       if (memberIds.has(profile.id)) throw new Error("生成了重复群成员，请重试。");
       memberIds.add(profile.id);

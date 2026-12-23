@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildPocketConversation, DEFAULT_POCKET_AVATAR, emptyPocketState, getPocketGenerationMode, makePocketContact, normalizePocketState, pocketStorageKey, resetPocketContactChat, safePocketAvatar } from "../src/pocketPhoneState.ts";
+import { buildPocketConversation, DEFAULT_POCKET_AVATAR, DEFAULT_POCKET_MALE_AVATAR, emptyPocketState, getPocketGenerationMode, inferPocketGender, makePocketContact, normalizePocketState, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, pocketStorageKey, resetPocketContactChat, resolvePocketGender, safePocketAvatar } from "../src/pocketPhoneState.ts";
 
 const draft = { name: " 奶糖 ", avatar: "🐰", personality: "{{char}} 是 {{user}} 温柔的朋友，喜欢草莓。", greeting: "今天过得好吗？", sourceLabel: "自定义角色" };
 
@@ -96,6 +96,36 @@ test("built-in images and legacy choices survive safely, without remote tracking
   for (const invalid of ["/touxiang/21.png", "/touxiang/../private.png", "/touxiang/1.png?remote=1"]) assert.equal(safePocketAvatar(invalid), DEFAULT_POCKET_AVATAR);
   assert.equal(safePocketAvatar("🐰"), "/touxiang/1.png");
   assert.equal(safePocketAvatar("🍓"), "/touxiang/8.png");
+  assert.equal(POCKET_FEMALE_AVATARS.length, 17);
+  assert.equal(POCKET_MALE_AVATARS.length, 3);
+  assert.equal(POCKET_AVATARS.length, 20);
+  assert.deepEqual(POCKET_MALE_AVATARS, ["/touxiang/17.png", "/touxiang/18.png", "/touxiang/19.png"]);
+  assert.ok(POCKET_FEMALE_AVATARS.includes("/touxiang/20.png"));
+  assert.equal(safePocketAvatar("/xiaohongshu/avatar-game.jpg"), DEFAULT_POCKET_AVATAR);
+  assert.equal(safePocketAvatar("/touxiang/17.png", "female"), DEFAULT_POCKET_AVATAR);
+  assert.equal(safePocketAvatar("/touxiang/9.png", "male"), DEFAULT_POCKET_MALE_AVATAR);
+  assert.equal(safePocketAvatar("/touxiang/18.png", "male"), "/touxiang/18.png");
+  assert.equal(safePocketAvatar("data:image/png;base64,aGVsbG8=", "male"), "data:image/png;base64,aGVsbG8=");
+  assert.equal(safePocketAvatar("/api/app-data/assets/local-avatar.png", "female"), "/api/app-data/assets/local-avatar.png");
+});
+
+test("gender resolution infers legacy roles from text and original avatar, defaulting to female", () => {
+  assert.equal(resolvePocketGender("male", "温柔的女生"), "male");
+  assert.equal(resolvePocketGender("女", "他是花店店长"), "female");
+  assert.equal(inferPocketGender("性别：男，冷静的摄影师"), "male");
+  assert.equal(inferPocketGender("他是一个很温柔的咖啡师"), "male");
+  assert.equal(inferPocketGender("她喜欢在雨天看书"), "female");
+  assert.equal(inferPocketGender("其他兴趣很多，喜欢吉他"), "female");
+  assert.equal(inferPocketGender("安静的朋友", "/touxiang/18.png"), "male");
+  assert.equal(inferPocketGender("安静的朋友", "/touxiang/1.png"), "female");
+  const maleContact = makePocketContact({ name: "阿林", gender: "male", avatar: "/touxiang/9.png", personality: "冷静话少的店长", greeting: "", sourceLabel: "自定义角色" });
+  assert.equal(maleContact.gender, "male");
+  assert.equal(maleContact.avatar, DEFAULT_POCKET_MALE_AVATAR);
+  const legacyMale = { ...makePocketContact({ name: "季北", avatar: "/touxiang/19.png", personality: "安静的摄影师", greeting: "", sourceLabel: "自定义角色" }), gender: undefined };
+  const restored = normalizePocketState({ ...emptyPocketState(), contacts: [legacyMale] }).contacts[0];
+  assert.equal(restored.gender, "male");
+  assert.equal(restored.avatar, "/touxiang/19.png");
+  assert.match(buildPocketConversation(restored, { nickname: "小月", bio: "" })[0].content, /性别：男/);
 });
 
 test("old contacts, group members and stored group speakers migrate from emoji to images without losing chat history", () => {
@@ -117,6 +147,7 @@ test("role requests expand character macros and only include that contact's rece
   assert.equal(messages.length, 61);
   assert.equal(messages[0].role, "system");
   assert.match(messages[0].content, /奶糖 是 小月 温柔的朋友/);
+  assert.match(messages[0].content, /性别：女/);
   assert.match(messages[0].content, /喜欢画画/);
   assert.equal(messages[1].content, "message 5 for 小月");
   assert.equal(messages.at(-1).content, "message 64 for 小月");

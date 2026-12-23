@@ -6,7 +6,7 @@ import { PocketFriendPicker, type PocketFriendMode } from "./PocketFriendPicker"
 import { availablePocketFriends, pocketFriendName, type PocketFriendContextBuilder, type PocketFriendProfile } from "./pocketFriendGeneration";
 import { changedPocketLibraryContacts, changePocketFriendLibrary, loadPocketFriendLibrary, mergePocketLibraryContacts, subscribePocketFriendLibrary } from "./pocketFriendLibrary";
 import type { AgentPersona } from "./types";
-import { DEFAULT_POCKET_AVATAR, DEFAULT_POCKET_USER_AVATAR, getPocketConversations, getPocketGenerationMode, pocketTotalUnread, pocketUnreadCount, type PocketQuote, getPocketConversationBubbles, isPocketGroup, makePocketContact, pocketDisplayName, pocketId, pocketSpeakerName, pocketStorageKey, POCKET_AVATARS, POCKET_THEMES, resetPocketContactChat, safePocketAvatar, type PocketContact, type PocketConversation, type PocketGroup, type PocketGroupMember, type PocketMessage, type PocketSettings, type PocketState } from "./pocketPhoneState";
+import { DEFAULT_POCKET_AVATAR, DEFAULT_POCKET_FEMALE_AVATAR, DEFAULT_POCKET_USER_AVATAR, getPocketConversations, getPocketGenerationMode, pocketAvatarsForGender, pocketTotalUnread, pocketUnreadCount, resolvePocketGender, type PocketGender, type PocketQuote, getPocketConversationBubbles, isPocketGroup, makePocketContact, pocketDisplayName, pocketId, pocketSpeakerName, pocketStorageKey, POCKET_THEMES, resetPocketContactChat, safePocketAvatar, type PocketContact, type PocketConversation, type PocketGroup, type PocketGroupMember, type PocketMessage, type PocketSettings, type PocketState } from "./pocketPhoneState";
 import { makePocketGroup, pocketGroupMember, resetPocketGroupChat, resolvePocketGroup } from "./pocketPhoneGroup";
 import type { PocketContextSync, PocketConversationBuilder } from "./pocketPhoneContext";
 import type { PocketRequestMessage } from "./pocketPhoneState";
@@ -19,7 +19,7 @@ import { getRedRoles } from "./pocketXiaohongshuGeneration";
 import type { RedActor, RedNote } from "./pocketXiaohongshuState";
 import { redContextConversation } from "./pocketXiaohongshuContext";
 import { addRedWechatFriend, syncRedWechatNicknames } from "./pocketXiaohongshuFriend";
-import { computePocketEmotionSnapshot, normalizePocketEmotionProfile } from "./pocketEmotionEngine";
+import { computePocketEmotionSnapshot, effectiveEmotionProfileForGender, normalizePocketEmotionProfile } from "./pocketEmotionEngine";
 import { schedulePocketProactive, startPocketReply, withWechatTime as addWechatTime } from "./pocketWechatDelivery";
 import { changePocketBubble, describePocketBubble, pocketLastRound, readPocketChat, type PocketBubble } from "./pocketWechatActions";
 import { PocketBubbleContent, PocketBubbleMenu } from "./PocketBubbleMenu";
@@ -54,7 +54,7 @@ type PocketPhoneProps = {
 };
 type PhoneApp = "home" | "wechat" | "xiaohongshu" | "settings" | "character" | "calendar" | "notes" | "browser" | "moments";
 type WechatTab = "chats" | "contacts" | "discover" | "me";
-type ContactDraft = Pick<PocketContact, "name" | "nickname" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId">;
+type ContactDraft = Pick<PocketContact, "name" | "nickname" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId"> & { gender: PocketGender };
 type Confirmation = { title: string; description: string; action: () => void };
 
 function Avatar({ avatar, name, self = false, onClick }: { avatar: string; name: string; self?: boolean; onClick?: () => void }) {
@@ -145,7 +145,7 @@ export function PocketPhone(props: PocketPhoneProps) {
     ? computePocketEmotionSnapshot(
       activeContact.innerState.hormones,
       activeContact.innerState.emotion,
-      activeContact.emotionProfile,
+      effectiveEmotionProfileForGender(activeContact.emotionProfile, resolvePocketGender(activeContact.gender, activeContact.personality, activeContact.avatar)),
       wechatNow.toISOString(),
       activeContact.personality,
       activeContact.innerState.emotion?.lastAt || activeContact.innerState.updatedAt,
@@ -230,8 +230,12 @@ export function PocketPhone(props: PocketPhoneProps) {
     if (result.state !== stateRef.current) updateState(() => result.state);
     openContact(result.contact);
   }
-  function addContact() { setEditorError(""); setFriendMode("manual"); setEditor({ draft: { name: "", avatar: DEFAULT_POCKET_AVATAR, personality: "", greeting: "", sourceLabel: "自定义角色" } }); }
-  function editContact(contact: PocketContact) { setEditorError(""); setEditor({ id: contact.id, draft: { name: contact.name, nickname: contact.nickname, avatar: contact.avatar, personality: contact.personality, greeting: contact.greeting, sourceLabel: contact.sourceLabel, sourceCharacterCardId: contact.sourceCharacterCardId } }); }
+  function addContact() { setEditorError(""); setFriendMode("manual"); setEditor({ draft: { name: "", gender: "female", avatar: DEFAULT_POCKET_FEMALE_AVATAR, personality: "", greeting: "", sourceLabel: "自定义角色" } }); }
+  function editContact(contact: PocketContact) {
+    setEditorError("");
+    const gender = resolvePocketGender(contact.gender, contact.personality, contact.avatar);
+    setEditor({ id: contact.id, draft: { name: contact.name, nickname: contact.nickname, gender, avatar: safePocketAvatar(contact.avatar, gender), personality: contact.personality, greeting: contact.greeting, sourceLabel: contact.sourceLabel, sourceCharacterCardId: contact.sourceCharacterCardId } });
+  }
   function editGroup(group?: PocketGroup) {
     setEditorError(""); setEditor(null);
     setGroupEditor({ id: group?.id, name: group?.name || "", memberIds: group?.members.map(member => member.id) || [], members: group?.members || [] });
@@ -335,13 +339,20 @@ export function PocketPhone(props: PocketPhoneProps) {
     if (!editor || !value) return;
     const libraryCharacter = friendLibrary.characters.find(item => `library:${item.id}` === value);
     const persona = props.personas.find(item => `persona:${item.id}` === value);
-    const draft = libraryCharacter ? {
-      name: libraryCharacter.name, nickname: libraryCharacter.nickname, avatar: libraryCharacter.avatar, sourceLabel: "来自角色库", sourceCharacterCardId: libraryCharacter.sourceCharacterCardId,
-      personality: libraryCharacter.personality, greeting: libraryCharacter.greeting,
-    } : persona ? {
-      name: persona.name, avatar: safePocketAvatar(persona.avatarImage), sourceLabel: "来自人格", sourceCharacterCardId: undefined,
-      personality: [persona.description, ...persona.entryTypes.flatMap(type => type.entries.filter(entry => entry.enabled).map(entry => `${type.name} · ${entry.key}：${entry.value}`))].filter(Boolean).join("\n"), greeting: "",
-    } : null;
+    const draft = libraryCharacter ? (() => {
+      const gender = resolvePocketGender(libraryCharacter.gender, libraryCharacter.personality, libraryCharacter.avatar);
+      return {
+        name: libraryCharacter.name, nickname: libraryCharacter.nickname, gender, avatar: safePocketAvatar(libraryCharacter.avatar, gender), sourceLabel: "来自角色库", sourceCharacterCardId: libraryCharacter.sourceCharacterCardId,
+        personality: libraryCharacter.personality, greeting: libraryCharacter.greeting,
+      };
+    })() : persona ? (() => {
+      const personality = [persona.description, ...persona.entryTypes.flatMap(type => type.entries.filter(entry => entry.enabled).map(entry => `${type.name} · ${entry.key}：${entry.value}`))].filter(Boolean).join("\n");
+      const gender = resolvePocketGender(undefined, personality, persona.avatarImage);
+      return {
+        name: persona.name, gender, avatar: safePocketAvatar(persona.avatarImage, gender), sourceLabel: "来自人格", sourceCharacterCardId: undefined,
+        personality, greeting: "",
+      };
+    })() : null;
     if (draft) setEditor({ ...editor, draft });
   }
 
@@ -364,7 +375,7 @@ export function PocketPhone(props: PocketPhoneProps) {
       if (owner && stateRef.current.contacts.some(contact => contact.syncedOwnerId && [validated.name, validated.nickname].filter(Boolean).some(name => name?.normalize("NFKC").trim().toLocaleLowerCase() === contact.name.normalize("NFKC").trim().toLocaleLowerCase()))) throw new Error("与你的聊天已同步，请直接打开同步联系人。");
       if (editor.id) {
         const previous = stateRef.current.contacts.find(contact => contact.id === editor.id);
-        const roleChanged = previous && (previous.name !== validated.name || previous.nickname !== validated.nickname || previous.personality !== validated.personality || previous.sourceCharacterCardId !== validated.sourceCharacterCardId);
+        const roleChanged = previous && (previous.name !== validated.name || previous.nickname !== validated.nickname || previous.gender !== validated.gender || previous.personality !== validated.personality || previous.sourceCharacterCardId !== validated.sourceCharacterCardId);
         // Any reply in flight for this contact or a group containing this contact carries the old role.
         if (roleChanged) {
           for (const conversation of getPocketConversations(stateRef.current)) {
@@ -373,7 +384,10 @@ export function PocketPhone(props: PocketPhoneProps) {
             }
           }
         }
-        updateContact(editor.id, contact => ({ ...contact, ...editor.draft, name: validated.name, nickname: validated.nickname, personality: validated.personality, avatar: validated.avatar, greeting: validated.greeting }));
+        updateContact(editor.id, contact => {
+          const emotionProfile = effectiveEmotionProfileForGender(contact.emotionProfile, validated.gender);
+          return { ...contact, ...editor.draft, name: validated.name, nickname: validated.nickname, gender: validated.gender, personality: validated.personality, avatar: validated.avatar, greeting: validated.greeting, emotionProfile };
+        });
       }
       else {
         if (stateRef.current.contacts.some(person => pocketFriendName(person.name) === pocketFriendName(validated.name))) throw new Error("这位同名朋友已经在通讯录里了。");
@@ -627,6 +641,7 @@ export function PocketPhone(props: PocketPhoneProps) {
   const listedContacts = [...searchedContacts].sort((a, b) => tab === "contacts" ? pocketDisplayName(a).localeCompare(pocketDisplayName(b), "zh-CN") : (b.messages.at(-1)?.createdAt || b.createdAt).localeCompare(a.messages.at(-1)?.createdAt || a.createdAt));
   const draft = activeContact ? drafts[activeContact.id] || "" : "";
   const patchDraft = (patch: Partial<ContactDraft>) => setEditor(previous => previous ? { ...previous, draft: { ...previous.draft, ...patch } } : null);
+  const switchDraftGender = (gender: PocketGender) => setEditor(previous => previous ? { ...previous, draft: { ...previous.draft, gender, avatar: safePocketAvatar(previous.draft.avatar, gender) } } : null);
   const groupChoices = groupEditor ? [...state.contacts.map(pocketGroupMember), ...groupEditor.members.filter(member => !state.contacts.some(contact => contact.id === member.id))] : [];
   function saveGroup(event: FormEvent) {
     event.preventDefault(); if (!groupEditor) return;
@@ -676,7 +691,7 @@ export function PocketPhone(props: PocketPhoneProps) {
               <div className="pocket-app-heading"><button type="button" onClick={() => setApp("home")} aria-label="返回手机桌面"><ArrowLeft size={19} /></button><h2>ta 的手机</h2></div>
               {rootState.contacts.map(contact => {
                 const mood = contact.innerState?.hormones
-                  ? computePocketEmotionSnapshot(contact.innerState.hormones, contact.innerState.emotion, contact.emotionProfile, wechatNow.toISOString(), contact.personality, contact.innerState.emotion?.lastAt || contact.innerState.updatedAt)
+                  ? computePocketEmotionSnapshot(contact.innerState.hormones, contact.innerState.emotion, effectiveEmotionProfileForGender(contact.emotionProfile, resolvePocketGender(contact.gender, contact.personality, contact.avatar)), wechatNow.toISOString(), contact.personality, contact.innerState.emotion?.lastAt || contact.innerState.updatedAt)
                   : undefined;
                 return <button className="pocket-contact-row" type="button" key={contact.id} onClick={() => switchOwner(contact.id)} aria-label={`查看${pocketDisplayName(contact)}的手机`}><Avatar avatar={contact.avatar} name={pocketDisplayName(contact)} /><span><strong>{pocketDisplayName(contact)}</strong>{mood && <small className="pocket-owner-mood">{mood.outer}</small>}</span><ChevronRight size={16} /></button>;
               })}
@@ -759,7 +774,8 @@ export function PocketPhone(props: PocketPhoneProps) {
             {!editor.id && <PocketFriendPicker mode={friendMode} onMode={mode => { setFriendMode(mode); setEditorError(""); }} sessionId={props.sessionId} cards={props.characterCards} existing={state.contacts} excludedNames={[nickname, props.userProfile.nickname]} provider={selection.provider} modelId={selection.modelId} buildContext={props.onBuildFriendContext} library={friendLibrary} onAdd={addSelectedFriends} onDelete={character => setConfirmation({ title: `从角色库删除${character.name}？`, description: "各会话已有的联系人和聊天会保留，删除后不能再从角色库导入这份人设。", action: () => setFriendLibrary(changePocketFriendLibrary(storageKey, characters => characters.filter(person => person.id !== character.id))) })} />}
             {(editor.id || friendMode === "manual") && <>
             {!editor.id && <label className="pocket-field">从已有角色导入<select defaultValue="" onChange={event => importCharacter(event.target.value)}><option value="">自己创建一个角色</option><optgroup label="角色库">{friendLibrary.characters.map(person => <option key={person.id} value={`library:${person.id}`} disabled={state.contacts.some(contact => pocketFriendName(contact.name) === pocketFriendName(person.name))}>{person.name}</option>)}</optgroup><optgroup label="人格">{props.personas.map(persona => <option key={persona.id} value={`persona:${persona.id}`}>{persona.name}</option>)}</optgroup></select></label>}
-            <div className="pocket-editor-avatar"><Avatar avatar={editor.draft.avatar} name={editor.draft.name} /><span>选一枚可爱的头像</span></div><div className="pocket-avatar-picker">{POCKET_AVATARS.map((avatar, index) => <button type="button" key={avatar} aria-label={`选择头像${index + 1}`} aria-pressed={editor.draft.avatar === avatar} className={editor.draft.avatar === avatar ? "is-selected" : ""} onClick={() => patchDraft({ avatar })}><img src={avatar} alt="" loading="lazy" decoding="async" /></button>)}</div>
+            <div className="pocket-field">性别<div className="pocket-gender-picker" role="group" aria-label="性别">{([ ["female", "女"], ["male", "男"] ] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={editor.draft.gender === value} className={editor.draft.gender === value ? "is-selected" : ""} onClick={() => switchDraftGender(value)}>{label}</button>)}</div></div>
+            <div className="pocket-editor-avatar"><Avatar avatar={editor.draft.avatar} name={editor.draft.name} /><span>选一枚可爱的头像</span></div><div className="pocket-avatar-picker">{pocketAvatarsForGender(editor.draft.gender).map((avatar, index) => <button type="button" key={avatar} aria-label={`选择头像${index + 1}`} aria-pressed={editor.draft.avatar === avatar} className={editor.draft.avatar === avatar ? "is-selected" : ""} onClick={() => patchDraft({ avatar })}><img src={avatar} alt="" loading="lazy" decoding="async" /></button>)}</div>
             <label className="pocket-field">朋友的名字<input autoFocus required maxLength={30} placeholder="比如：奶糖、月岛、你的专属角色" value={editor.draft.name} onChange={event => patchDraft({ name: event.target.value })} /></label>
             <label className="pocket-field">昵称<input maxLength={30} value={editor.draft.nickname || ""} onChange={event => patchDraft({ nickname: event.target.value })} /></label>
             <label className="pocket-field">角色设定 <span>性格、身份，以及你们的关系</span><textarea required rows={4} placeholder="TA 是谁？说话是什么语气？和你有什么关系？越具体，聊天就越有角色的感觉。" value={editor.draft.personality} onChange={event => patchDraft({ personality: event.target.value })} /></label>
@@ -806,7 +822,8 @@ export function PocketPhone(props: PocketPhoneProps) {
             dialogRef={innerRef}
             nowIso={state.wechatClock ? pocketWechatNow(state.wechatClock) : undefined}
             onUpdateProfile={!("syncedOwnerId" in innerPerson && innerPerson.syncedOwnerId) ? profile => {
-              const normalized = normalizePocketEmotionProfile(profile);
+              const innerGender = resolvePocketGender(innerPerson.gender, innerPerson.personality, innerPerson.avatar);
+              const normalized = effectiveEmotionProfileForGender(normalizePocketEmotionProfile(profile), innerGender);
               updateState(previous => ({
                 ...previous,
                 contacts: previous.contacts.map(contact => contact.id === innerPerson.id ? { ...contact, ...(normalized ? { emotionProfile: normalized } : { emotionProfile: undefined }) } : contact),

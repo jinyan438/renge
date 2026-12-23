@@ -44,7 +44,7 @@ try {
       if (generationMode === "resume") groupMessages.push({ from: "ta", text: "群里还有谁值晚班" }, { from: "them", name: "阿林", text: "今晚我来值班" });
       output = JSON.stringify({ contacts: generationMode === "resume" ? [] : [{ name: "阿禾", personality: "奶糖的花店同事，开朗，负责花束", avatarIndex: 3, messages: contactsOnly ? [] : [{ from: "ta", text: "明天一起值班" }, { from: "them", text: "好，我带花束" }] }, { name: "小月", personality: "禁止生成的用户", messages: [] }], groups: [{ id: groupFixtureId, name: "花店值班群", members: [{ name: "阿禾" }, { name: "阿林", personality: "花店店长，负责排班，话不多", avatarIndex: 4 }], messages: contactsOnly ? [] : groupMessages }] });
     } else if (body.request.messages[0].content.includes("微信群「花店值班群」")) {
-      const speaker = body.request.messages[0].content.match(/扮演「([^」]+)」本人/)?.[1];
+      const speaker = body.request.messages[0].content.match(/扮演「([^」]+)」(?:（性别：[^）]+）)?本人/)?.[1];
       output = fixtureWechatTurn(JSON.stringify({ speak: true, texts: [`群友${speaker}收到奶糖的消息`] }), requests.length);
     } else output = fixtureWechatTurn(reply, requests.length);
     if (slowResolve === true) await new Promise(resolve => { slowResolve = resolve; generationSlowReady?.(); });

@@ -27,7 +27,7 @@ export const pocketNoteContent = (note: Pick<PocketNote, "title" | "body">) => `
 // A virtual conversation lets notes use WeChat's ordered injection, revisions,
 // tombstones and reverse synchronization without appearing in its contact list.
 export function pocketNotesConversation(owner: PocketPhoneOwner, notes: PocketNote[]): PocketContact {
-  return { id: pocketNotesContextId(owner.id), name: owner.name, nickname: owner.nickname, avatar: owner.avatar, personality: owner.personality,
+  return { id: pocketNotesContextId(owner.id), name: owner.name, nickname: owner.nickname, ...(owner.gender ? { gender: owner.gender } : {}), avatar: owner.avatar, personality: owner.personality,
     sourceCharacterCardId: owner.sourceCharacterCardId, phoneOwner: owner, app: "notes", greeting: "", sourceLabel: "便签", createdAt: notes[0]?.createdAt || "",
     contextCharacterCardIds: owner.sourceCharacterCardId ? [owner.sourceCharacterCardId] : [],
     messages: notes.map(note => ({ id: note.id, role: "assistant", content: pocketNoteContent(note), createdAt: note.createdAt, ...(note.wechatTime ? { wechatTime: note.wechatTime } : {}) })) };

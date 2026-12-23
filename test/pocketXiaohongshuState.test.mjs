@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { POCKET_AVATARS, POCKET_EXTRACTED_AVATARS, safePocketAvatar } from "../src/pocketPhoneState.ts";
+import { DEFAULT_POCKET_AVATAR, POCKET_AVATARS, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, safePocketAvatar } from "../src/pocketPhoneState.ts";
 import { emptyRedState, normalizeRedState, randomRedAvatar, redStorageKey, safeRedImage, toggleRedItem } from "../src/pocketXiaohongshuState.ts";
 
 test("new red phones contain no seeded notes, comments or actors", () => {
@@ -9,10 +9,14 @@ test("new red phones contain no seeded notes, comments or actors", () => {
   assert.notEqual(redStorageKey("one"), redStorageKey("two"));
   assert.deepEqual(toggleRedItem(toggleRedItem([], "note"), "note"), []);
 });
-test("all extracted avatars join the phone picker and random character avatar pool", () => {
-  assert.equal(POCKET_AVATARS.length, 31); assert.equal(POCKET_EXTRACTED_AVATARS.length, 11);
-  POCKET_EXTRACTED_AVATARS.forEach(avatar => { assert.equal(safePocketAvatar(avatar), avatar); assert.equal(safeRedImage(avatar), true); });
-  for (let index = 0; index < POCKET_AVATARS.length; index++) assert.equal(randomRedAvatar(() => (index + .1) / POCKET_AVATARS.length), POCKET_AVATARS[index]);
+test("independent female and male avatar pools drive red avatars and reject retired assets", () => {
+  assert.equal(POCKET_FEMALE_AVATARS.length, 17); assert.equal(POCKET_MALE_AVATARS.length, 3); assert.equal(POCKET_AVATARS.length, 20);
+  POCKET_FEMALE_AVATARS.forEach(avatar => { assert.equal(safePocketAvatar(avatar, "female"), avatar); assert.equal(safeRedImage(avatar, "female"), true); assert.equal(safeRedImage(avatar, "male"), false); });
+  POCKET_MALE_AVATARS.forEach(avatar => { assert.equal(safePocketAvatar(avatar, "male"), avatar); assert.equal(safeRedImage(avatar, "male"), true); assert.equal(safeRedImage(avatar, "female"), false); });
+  for (let index = 0; index < POCKET_FEMALE_AVATARS.length; index++) assert.equal(randomRedAvatar(() => (index + .1) / POCKET_FEMALE_AVATARS.length, "female"), POCKET_FEMALE_AVATARS[index]);
+  for (let index = 0; index < POCKET_MALE_AVATARS.length; index++) assert.equal(randomRedAvatar(() => (index + .1) / POCKET_MALE_AVATARS.length, "male"), POCKET_MALE_AVATARS[index]);
+  assert.equal(safeRedImage("/xiaohongshu/avatar-game.jpg"), false);
+  assert.equal(safePocketAvatar("/xiaohongshu/avatar-game.jpg"), DEFAULT_POCKET_AVATAR);
   assert.equal(safeRedImage("https://example.com/avatar.jpg"), false);
   assert.equal(safeRedImage("data:image/svg+xml;base64,PHN2Zz4="), false);
 });
@@ -25,7 +29,7 @@ test("legacy user posts survive migration while retired defaults and their refer
   assert.equal(restored.comments.length, 1); assert.deepEqual(restored.liked, ["mine"]); assert.deepEqual(restored.saved, []); assert.deepEqual(restored.history, ["mine"]);
 });
 test("actors, generated records, pending replies and interaction counts survive restoration", () => {
-  const actor = { id: "actor", name: "奶糖", avatar: POCKET_EXTRACTED_AVATARS[0], personality: "喜欢画画" };
+  const actor = { id: "actor", name: "奶糖", gender: "female", avatar: POCKET_FEMALE_AVATARS[0], personality: "喜欢画画" };
   const note = { id: "note", authorId: actor.id, title: "今天画画了", content: "正文", generated: true, likes: 24, saves: 8, images: [], tags: ["画画"], category: "生活", time: "刚刚" };
   const comment = { id: "comment", noteId: "note", actorId: "self", author: "小月", content: "可以一起吗？", avatar: "/touxiang/20.png" };
   const state = normalizeRedState({ ...emptyRedState(), actors: [actor], notes: [note], comments: [comment], pendingReplies: ["comment"], liked: ["note"], likedComments: ["comment"] });

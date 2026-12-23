@@ -1,14 +1,14 @@
 import { applyPocketInteraction } from "./pocketPhoneInner.ts";
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
-import type { PocketContact, PocketGroupMember, PocketState } from "./pocketPhoneState.ts";
+import { DEFAULT_POCKET_AVATAR, DEFAULT_POCKET_USER_AVATAR, pocketGenderLabel, resolvePocketGender, type PocketContact, type PocketGender, type PocketGroupMember, type PocketState } from "./pocketPhoneState.ts";
 import { safePocketImageUrl } from "./pocketWechatMedia.ts";
-import { computePocketEmotionSnapshot } from "./pocketEmotionEngine.ts";
+import { computePocketEmotionSnapshot, effectiveEmotionProfileForGender } from "./pocketEmotionEngine.ts";
 import { pocketWechatNow } from "./pocketWechatClock.ts";
 
 export const POCKET_MOMENTS_ID = "pocket:wechat-moments";
 export const POCKET_MOMENTS_USER_ID = "pocket:real-user";
 export type MomentPerson = { id: string; name: string; avatar: string };
-export type MomentActor = MomentPerson & { personality: string; sourceCharacterCardId?: string; currentMood?: string };
+export type MomentActor = MomentPerson & { gender?: PocketGender; personality: string; sourceCharacterCardId?: string; currentMood?: string };
 export type MomentVisibility = "public" | "private" | "part";
 export type MomentLike = { person: MomentPerson; createdAt: string; wechatTime: string; contextText?: string };
 export type MomentComment = { id: string; person: MomentPerson; text: string; replyTo?: MomentPerson; createdAt: string; wechatTime: string };
@@ -28,7 +28,7 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 const text = (value: unknown) => typeof value === "string" ? value : "";
 const ids = (value: unknown) => [...new Set((Array.isArray(value) ? value : []).filter((id): id is string => typeof id === "string" && !!id))];
 const person = (value: unknown): MomentPerson | undefined => object(value) && text(value.id) && text(value.name).trim()
-  ? { id: text(value.id), name: text(value.name), avatar: text(value.avatar) || "/touxiang/1.png" } : undefined;
+  ? { id: text(value.id), name: text(value.name), avatar: text(value.avatar) || DEFAULT_POCKET_AVATAR } : undefined;
 
 export function normalizePocketMoments(value: unknown): PocketMoment[] {
   const seen = new Set<string>();
@@ -68,14 +68,15 @@ export function visiblePocketMoments(posts: PocketMoment[], viewer: MomentActor,
   return posts.filter(post => circle.has(post.author.id) && (!authorId || post.author.id === authorId) && canSeePocketMoment(post, viewer.id)).slice().reverse();
 }
 export function pocketMomentActors(root: PocketState, ownerId: string, user: { nickname: string; bio: string; avatarImage: string }) {
-  const realUser: MomentActor = { id: POCKET_MOMENTS_USER_ID, name: root.settings.nickname.trim() || user.nickname.trim() || "小小的我", personality: user.bio, avatar: user.avatarImage || "/touxiang/20.png" };
+  const realUser: MomentActor = { id: POCKET_MOMENTS_USER_ID, name: root.settings.nickname.trim() || user.nickname.trim() || "小小的我", personality: user.bio, avatar: user.avatarImage || DEFAULT_POCKET_USER_AVATAR };
   const clockIso = root.wechatClock ? pocketWechatNow(root.wechatClock) : undefined;
   const actor = (contact: PocketContact): MomentActor => {
+    const gender = resolvePocketGender(contact.gender, contact.personality, contact.avatar);
     const snap = contact.innerState?.hormones
-      ? computePocketEmotionSnapshot(contact.innerState.hormones, contact.innerState.emotion, contact.emotionProfile, clockIso || contact.innerState.updatedAt, contact.personality, contact.innerState.updatedAt)
+      ? computePocketEmotionSnapshot(contact.innerState.hormones, contact.innerState.emotion, effectiveEmotionProfileForGender(contact.emotionProfile, gender), clockIso || contact.innerState.updatedAt, contact.personality, contact.innerState.updatedAt)
       : undefined;
     const currentMood = snap ? (snap.masked ? `外显「${snap.outer}」/内心「${snap.inner}」` : `「${snap.outer}」`) : undefined;
-    return { id: contact.id, name: contact.nickname?.trim() || contact.name, avatar: contact.avatar, personality: contact.personality.replace(/\{\{char\}\}/gi, contact.name).replace(/\{\{user\}\}/gi, realUser.name), sourceCharacterCardId: contact.sourceCharacterCardId, ...(currentMood ? { currentMood } : {}) };
+    return { id: contact.id, name: contact.nickname?.trim() || contact.name, gender, avatar: contact.avatar, personality: contact.personality.replace(/\{\{char\}\}/gi, contact.name).replace(/\{\{user\}\}/gi, realUser.name), sourceCharacterCardId: contact.sourceCharacterCardId, ...(currentMood ? { currentMood } : {}) };
   };
   const owner = root.contacts.find(contact => contact.id === ownerId);
   return owner ? { viewer: actor(owner), friends: [realUser, ...(root.characterPhones?.[ownerId]?.contacts || []).map(actor)] }
@@ -131,7 +132,7 @@ export function pocketMomentsConversation(posts: PocketMoment[]): PocketContact 
       ...post.likes.map(like => record(`like:${post.id}:${like.person.id}`, like.person, like.contextText ?? `赞了「${post.text.slice(0, 80) || post.pic || "图片"}」`, like.createdAt, like.wechatTime, meta(like.person.id, "like"))),
       ...post.comments.map(comment => record(`comment:${comment.id}`, comment.person, comment.text, comment.createdAt, comment.wechatTime, meta(comment.person.id, "comment", comment.replyTo?.name)))];
   }).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  return { id: POCKET_MOMENTS_ID, app: "moments", name: "朋友圈", avatar: "/touxiang/1.png", personality: "微信朋友圈中的好友动态与互动", greeting: "", sourceLabel: "朋友圈", createdAt: "", messages };
+  return { id: POCKET_MOMENTS_ID, app: "moments", name: "朋友圈", avatar: DEFAULT_POCKET_AVATAR, personality: "微信朋友圈中的好友动态与互动", greeting: "", sourceLabel: "朋友圈", createdAt: "", messages };
 }
 export function pocketMomentContextAllowed(message: { source?: string; extra?: Record<string, unknown> }, viewerIds: string[]) {
   if (message.source !== "moments") return true;
@@ -208,12 +209,13 @@ export function applyPocketMomentsGeneration(posts: PocketMoment[], raw: string,
 }
 export function applyPocketMomentsInteraction(post: PocketMoment, raw: string, actors: MomentActor[], wechatTime: string) { return generatedInteractions(post, parse(raw), actors, wechatTime); }
 export function pocketMomentsTask(viewer: MomentActor, actors: MomentActor[], viewerIds: string[]): PocketContact {
-  return { id: POCKET_MOMENTS_ID, name: viewer.name, avatar: viewer.avatar, personality: viewer.personality, app: "moments", greeting: "", sourceLabel: "朋友圈任务", messages: [], createdAt: "", sourceCharacterCardId: viewer.sourceCharacterCardId,
+  return { id: POCKET_MOMENTS_ID, name: viewer.name, ...(viewer.gender ? { gender: viewer.gender } : {}), avatar: viewer.avatar, personality: viewer.personality, app: "moments", greeting: "", sourceLabel: "朋友圈任务", messages: [], createdAt: "", sourceCharacterCardId: viewer.sourceCharacterCardId,
     contextCharacterCardIds: [...new Set(actors.flatMap(actor => actor.sourceCharacterCardId ? [actor.sourceCharacterCardId] : []))], momentViewerIds: viewerIds };
 }
 export function pocketMomentsGenerationPrompt(viewer: MomentActor, friends: MomentActor[], posts: PocketMoment[], self: boolean, post?: PocketMoment, replyOnly = false, prompts?: PocketPromptOverrides) {
   const actors = [viewer, ...friends]; const eligible = actors.filter(actor => actor.id !== POCKET_MOMENTS_USER_ID && (!post || canSeePocketMoment(post, actor.id)));
+  const serializedActors = actors.map(actor => ({ ...actor, ...(actor.gender ? { gender: pocketGenderLabel(actor.gender) } : {}) }));
   const task = post ? renderPocketPrompt("moments.interactTask", prompts, { post: JSON.stringify({ ...post, images: post.images.length }), rules: renderPocketPrompt(replyOnly ? "moments.reply" : "moments.interaction", prompts), eligible: JSON.stringify(eligible.filter(actor => !replyOnly || actor.id === post.author.id).map(actor => actor.id)) })
     : renderPocketPrompt("moments.postTask", prompts, { rules: renderPocketPrompt(self ? "moments.self" : "moments.friends", prompts) });
-  return renderPocketPrompt("moments.task", prompts, { kind: post ? "互动" : "动态", owner: viewer.name, ownerId: viewer.id, actors: JSON.stringify(actors), userId: POCKET_MOMENTS_USER_ID, posts: JSON.stringify(posts.map(post => ({ authorId: post.author.id, text: post.text, pic: post.pic }))), task });
+  return renderPocketPrompt("moments.task", prompts, { kind: post ? "互动" : "动态", owner: viewer.name, ownerId: viewer.id, actors: JSON.stringify(serializedActors), userId: POCKET_MOMENTS_USER_ID, posts: JSON.stringify(posts.map(post => ({ authorId: post.author.id, text: post.text, pic: post.pic }))), task });
 }

@@ -1,4 +1,4 @@
-import { makePocketContact, type PocketState } from "./pocketPhoneState";
+import { makePocketContact, resolvePocketGender, safePocketAvatar, type PocketState } from "./pocketPhoneState";
 import { redActorNickname, type RedActor, type RedState } from "./pocketXiaohongshuState";
 
 export function syncRedWechatNicknames(state: PocketState, red: RedState): PocketState {
@@ -17,8 +17,9 @@ export function addRedWechatFriend(state: PocketState, actor: RedActor) {
     return { state: { ...state, contacts: state.contacts.map(item => item.id === contact.id ? contact : item) }, contact };
   }
   const profile = actor.profile;
+  const gender = resolvePocketGender(actor.gender ?? profile?.gender, actor.personality, actor.avatar);
   const contact = {
-    ...makePocketContact({ name: actor.name, avatar: actor.avatar, personality: [actor.personality, profile && [profile.bio, profile.gender, profile.age ? `${profile.age}岁` : "", profile.location].filter(Boolean).join(" · ")].filter(Boolean).join("\n"), greeting: "", sourceLabel: "小红书", sourceCharacterCardId: actor.sourceCharacterCardId }),
+    ...makePocketContact({ name: actor.name, gender, avatar: safePocketAvatar(actor.avatar, gender), personality: [actor.personality, profile && [profile.bio, profile.gender, profile.age ? `${profile.age}岁` : "", profile.location].filter(Boolean).join(" · ")].filter(Boolean).join("\n"), greeting: "", sourceLabel: "小红书", sourceCharacterCardId: actor.sourceCharacterCardId }),
     sourceXiaohongshuActorId: actor.id,
     nickname: redActorNickname(actor),
   };

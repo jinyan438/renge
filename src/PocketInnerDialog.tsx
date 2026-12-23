@@ -1,9 +1,10 @@
 import { useState, type CSSProperties, type RefObject } from "react";
 import { Activity, Heart, History, RotateCcw, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { POCKET_HORMONES, type PocketInnerEntry } from "./pocketPhoneInner";
-import { pocketDisplayName, safePocketAvatar, type PocketGroupMember } from "./pocketPhoneState";
+import { pocketDisplayName, resolvePocketGender, safePocketAvatar, type PocketGroupMember } from "./pocketPhoneState";
 import {
   computePocketEmotionSnapshot,
+  effectiveEmotionProfileForGender,
   effectivePocketPersonality,
   inferTraitsFromPersonalityText,
   POCKET_EMOTION_AXES,
@@ -76,16 +77,18 @@ export function PocketPhoneInner({
 }) {
   const [view, setView] = useState<"state" | "profile" | "history">("state");
   const state = person.innerState;
+  const gender = resolvePocketGender(person.gender, person.personality, person.avatar);
+  const emotionProfile = effectiveEmotionProfileForGender(person.emotionProfile, gender);
   const snapshot = computePocketEmotionSnapshot(
     state?.hormones || POCKET_HORMONE_REST,
     state?.emotion,
-    person.emotionProfile,
+    emotionProfile,
     nowIso || state?.updatedAt,
     person.personality,
     state?.emotion?.lastAt || state?.updatedAt,
   );
-  const effective = effectivePocketPersonality(person.emotionProfile, person.personality);
-  const cycleEnabled = person.emotionProfile?.cycleEnabled ?? !!person.emotionProfile?.cycleStart;
+  const effective = effectivePocketPersonality(emotionProfile, person.personality);
+  const cycleEnabled = gender !== "male" && (emotionProfile?.cycleEnabled ?? !!emotionProfile?.cycleStart);
   const inferred = inferTraitsFromPersonalityText(person.personality);
 
   const patchProfile = (patch: Partial<PocketEmotionProfile>) => {
@@ -226,6 +229,7 @@ export function PocketPhoneInner({
               </div>
             </div>
 
+            {gender !== "male" && <>
             <div className="pocket-emotion-row">
               <label htmlFor="pocket-cycle-enabled">生理周期</label>
               <input id="pocket-cycle-enabled" type="checkbox" role="switch" checked={cycleEnabled} onChange={event => patchProfile({ cycleEnabled: event.target.checked })} />
@@ -235,10 +239,11 @@ export function PocketPhoneInner({
               <input
                 id="pocket-emotion-cycle"
                 type="date"
-                value={person.emotionProfile?.cycleStart || ""}
+                value={emotionProfile?.cycleStart || ""}
                 onChange={event => patchProfile({ cycleStart: event.target.value || undefined })}
               />
             </div>}
+            </>}
 
             {person.emotionProfile && (
               <button type="button" className="pocket-emotion-reset" onClick={() => onUpdateProfile(undefined)}>

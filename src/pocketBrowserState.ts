@@ -52,6 +52,7 @@ export function pocketBrowserConversation(owner: PocketPhoneOwner, entries: Pock
     id: pocketBrowserContextId(owner.id),
     name: owner.name,
     nickname: owner.nickname,
+    ...(owner.gender ? { gender: owner.gender } : {}),
     avatar: owner.avatar,
     personality: owner.personality,
     sourceCharacterCardId: owner.sourceCharacterCardId,

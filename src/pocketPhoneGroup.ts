@@ -1,7 +1,8 @@
-import { getPocketMessageBubbles, pocketDisplayName, pocketId, type PocketContact, type PocketGroup, type PocketGroupMember, type PocketMessage } from "./pocketPhoneState";
+import { getPocketMessageBubbles, pocketDisplayName, pocketId, resolvePocketGender, safePocketAvatar, type PocketContact, type PocketGroup, type PocketGroupMember, type PocketMessage } from "./pocketPhoneState";
 
 export function pocketGroupMember(contact: PocketGroupMember): PocketGroupMember {
-  return { id: contact.id, name: contact.name, avatar: contact.avatar, personality: contact.personality,
+  const gender = resolvePocketGender(contact.gender, contact.personality, contact.avatar);
+  return { id: contact.id, name: contact.name, gender, avatar: safePocketAvatar(contact.avatar, gender), personality: contact.personality,
     ...(contact.nickname ? { nickname: contact.nickname } : {}),
     ...(contact.innerState ? { innerState: contact.innerState } : {}),
     ...(contact.emotionProfile ? { emotionProfile: contact.emotionProfile } : {}),

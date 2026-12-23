@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emptyPocketState, makePocketContact, normalizePocketState, getPocketConversations, getPocketGenerationMode, getPocketConversationBubbles } from "../src/pocketPhoneState.ts";
+import { emptyPocketState, makePocketContact, normalizePocketState, getPocketConversations, getPocketGenerationMode, getPocketConversationBubbles, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS } from "../src/pocketPhoneState.ts";
 import { characterPhoneView, commitCharacterPhoneView, applyCharacterPhoneGeneration, characterPhoneGenerationPrompt, syncCharacterPhoneWallets } from "../src/pocketCharacterPhone.ts";
 import { buildPocketHistoryMessage, buildSharedPocketConversation, formatPocketContextMessage, syncPocketContext } from "../src/pocketPhoneContext.ts";
 import { applyPocketContextChanges, recordPocketContextDeletions } from "../src/pocketPhoneSync.ts";
@@ -129,7 +129,38 @@ test("contact generation also creates empty groups, reuses friend identities and
   assert.equal(twice.groups.length, 1); assert.equal(twice.groups[0].id, once.groups[0].id); assert.deepEqual(twice.groups[0].members, once.groups[0].members);
   const restored = normalizePocketState(JSON.parse(JSON.stringify(commitCharacterPhoneView(root, owner.id, twice))));
   assert.deepEqual(restored.characterPhones[owner.id].groups[0].members, once.groups[0].members); assert.equal(characterPhoneView(restored, root.contacts[1].id, user).groups.length, 0);
-  assert.match(characterPhoneGenerationPrompt(owner, base, user, true), /通讯录和群聊/); assert.match(characterPhoneGenerationPrompt(owner, base, user), /"groups"/);
+  assert.match(characterPhoneGenerationPrompt(owner, base, user, true), /通讯录和群聊/);
+  const fullPrompt = characterPhoneGenerationPrompt(owner, base, user);
+  assert.match(fullPrompt, /"groups"/);
+  assert.match(fullPrompt, /女角色 avatarIndex 为 1 至 17/);
+  assert.match(fullPrompt, /男角色 avatarIndex 为 1 至 3/);
+});
+
+test("generated contacts and group members enforce independent female and male avatar pools", () => {
+  const root = seed(); const owner = root.contacts[0]; const base = characterPhoneView(root, owner.id, user);
+  const payload = {
+    contacts: [
+      { name: "林姐", gender: "女", personality: "开朗的花艺师", avatarIndex: 5, messages: [] },
+      { name: "阿峰", gender: "男", personality: "话不多的快递员", avatarIndex: 2, messages: [] },
+    ],
+    groups: [{
+      name: "邻里群",
+      members: [
+        { name: "小满", gender: "女", personality: "爱养猫的邻居", avatarIndex: 17 },
+        { name: "周哥", gender: "男", personality: "修车店老板", avatarIndex: 5 },
+      ],
+      messages: [],
+    }],
+  };
+  const next = applyCharacterPhoneGeneration(base, JSON.stringify(payload), [user.nickname], owner, true);
+  const female = next.contacts.find(c => c.name === "林姐");
+  const male = next.contacts.find(c => c.name === "阿峰");
+  assert.equal(female.gender, "female"); assert.equal(female.avatar, POCKET_FEMALE_AVATARS[4]);
+  assert.equal(male.gender, "male"); assert.equal(male.avatar, POCKET_MALE_AVATARS[1]);
+  const groupFemale = next.groups[0].members.find(m => m.name === "小满");
+  const groupMale = next.groups[0].members.find(m => m.name === "周哥");
+  assert.equal(groupFemale.gender, "female"); assert.equal(groupFemale.avatar, POCKET_FEMALE_AVATARS[16]);
+  assert.equal(groupMale.gender, "male"); assert.ok(POCKET_MALE_AVATARS.includes(groupMale.avatar));
 });
 
 test("generated groups continue in place, deduplicate imports and mark only answered owner messages as covered", () => {

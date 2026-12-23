@@ -391,13 +391,17 @@
 .pocket-friend-candidate > label { display: flex; gap: 9px; align-items: center; padding-right: 24px; }
 .pocket-friend-candidate label > img { width: 34px; height: 34px; border-radius: 11px; object-fit: cover; }
 .pocket-friend-candidate label > span { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
-.pocket-friend-candidate strong { font-size: 12px; }
+.pocket-friend-candidate strong { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.pocket-gender-badge { display: inline-flex; align-items: center; justify-content: center; padding: 1px 6px; border-radius: 999px; background: var(--pocket-pale); color: var(--pocket-text); font-size: 9px; font-style: normal; font-weight: 600; line-height: 1.4; }
 .pocket-friend-candidate small { font-size: 10px; opacity: .65; }
 .pocket-friend-candidate details { margin-top: 8px; font-size: 11px; line-height: 1.7; }
 .pocket-friend-candidate details p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .pocket-friend-delete { position: absolute; top: 13px; right: 8px; padding: 6px; color: #ad6464; }
 .pocket-friend-picker > .pocket-primary { width: 100%; }
-.pocket-editor-avatar { display: flex; align-items: center; gap: 10px; margin-top: 19px; }
+.pocket-gender-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 7px; }
+.pocket-gender-picker button { padding: 8px 6px; border: 1px solid var(--pocket-pale); border-radius: 10px; background: #ffffffd0; color: var(--pocket-text); font-size: 12px; font-weight: 500; }
+.pocket-gender-picker button.is-selected { background: var(--pocket-pale); border-color: var(--pocket-accent); font-weight: 700; }
+.pocket-editor-avatar { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
 .pocket-editor-avatar > span:nth-child(2) { display: grid; gap: 5px; font-size: 11px; }
 .pocket-avatar-picker { display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px; margin: 12px 0 19px; }
 .pocket-avatar-picker button { display: grid; aspect-ratio: 1; min-width: 0; border-radius: 10px; background: #f6efec; padding: 3px; border: 1px solid transparent; }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { availablePocketFriends, mergePocketFriends, parsePocketFriends, pocketCardSources, pocketFriendBatches, pocketFriendGenerationMessages } from "../src/pocketFriendGeneration.ts";
 import { changedPocketLibraryContacts, mergePocketLibraryContacts, POCKET_FRIEND_LIBRARY_KEY, readPocketFriendLibrary, writePocketFriendLibrary } from "../src/pocketFriendLibrary.ts";
-import { emptyPocketState, makePocketContact, resetPocketContactChat } from "../src/pocketPhoneState.ts";
+import { emptyPocketState, makePocketContact, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, resetPocketContactChat } from "../src/pocketPhoneState.ts";
 import { requestPocketFriends } from "../src/pocketFriendRequest.ts";
 
 const profile = (name, extra = {}) => ({ name, personality: `${name}是花店同事，耐心，会记得朋友的喜好。`, greeting: "{{user}}，来看看新花吧。", avatar: "/touxiang/2.png", sourceLabel: "上下文识别", ...extra });
@@ -31,9 +31,13 @@ test("recognition request excludes existing names and the player, and parser han
   const existing = [profile("奶糖")];
   const messages = pocketFriendGenerationMessages("角色资料", existing, ["小月"]);
   assert.match(messages[0].content, /奶糖/); assert.match(messages[0].content, /小月/);
-  const raw = `<think>{"characters":[{"name":"伪人物"}]}</think>\n说明\n\`\`\`json\n${JSON.stringify({ characters: [profile("阿禾"), profile("林霖")] })}\n\`\`\``;
+  assert.match(messages[0].content, /"gender":"女或男"/);
+  const raw = `<think>{"characters":[{"name":"伪人物"}]}</think>\n说明\n\`\`\`json\n${JSON.stringify({ characters: [profile("阿禾", { gender: "女" }), profile("林霖", { gender: "男" })] })}\n\`\`\``;
   const roles = parsePocketFriends(raw, { sources: [], sourceCharacterCardId: "card" });
   assert.deepEqual(roles.map(role => role.name), ["阿禾", "林霖"]);
+  assert.deepEqual(roles.map(role => role.gender), ["female", "male"]);
+  assert.ok(POCKET_FEMALE_AVATARS.includes(roles[0].avatar));
+  assert.ok(POCKET_MALE_AVATARS.includes(roles[1].avatar));
   assert.ok(roles.every(role => role.sourceCharacterCardId === "card"));
   assert.deepEqual(parsePocketFriends('{"characters":[]}', { sources: [] }), []);
   for (const invalid of ["无法识别", '{"notes":[]}', '{"characters":[{"name":"阿禾"}]}']) assert.throws(() => parsePocketFriends(invalid, { sources: [] }));
@@ -125,12 +129,14 @@ test("multiple batches merge a person's settings without mixing other characters
 
 test("global library migrates all old sessions and character phones once without carrying chat or simulated user contacts", () => {
   const one = makePocketContact(profile("阿禾"));
-  const other = makePocketContact(profile("林霖"));
+  const other = makePocketContact(profile("林霖", { gender: "male", avatar: "/touxiang/18.png" }));
   const nested = makePocketContact(profile("季北"));
   const user = { ...makePocketContact(profile("玩家联系人")), id: one.id, syncedOwnerId: one.id };
   const storage = storageFixture({ "renge_pocket_phone_v1:one": JSON.stringify({ ...emptyPocketState(), contacts: [one], characterPhones: { [one.id]: { contacts: [nested, user], groups: [], wallet: { balance: 0, bills: [] } } } }), "renge_pocket_phone_v1:two": JSON.stringify({ ...emptyPocketState(), contacts: [other] }), "renge_pocket_phone_v1:broken": "bad json" });
   const migrated = readPocketFriendLibrary(storage, "renge_pocket_phone_v1:one");
   assert.deepEqual(new Set(migrated.characters.map(role => role.name)), new Set(["阿禾", "林霖", "季北"]));
+  assert.equal(migrated.characters.find(role => role.name === "林霖").gender, "male");
+  assert.equal(migrated.characters.find(role => role.name === "林霖").avatar, "/touxiang/18.png");
   assert.ok(migrated.characters.every(role => !Object.hasOwn(role, "messages") && !Object.hasOwn(role, "innerState")));
   const storedPhones = storage.values.get("renge_pocket_phone_v1:one");
   writePocketFriendLibrary(storage, []);

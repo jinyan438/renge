@@ -5,7 +5,7 @@ import { emptyPocketState, getPocketConversations, getPocketPendingMessages, nor
 import { applyPocketContextChanges, getPocketContextChanges, recordPocketContextDeletions, subscribePocketContextChanges, syncPocketPhoneFromContext } from "../src/pocketPhoneSync.ts";
 
 const message = (id, role = "user", extra = {}) => ({ id, role, content: id, createdAt: "2026-10-07T12:00:00Z", ...extra });
-const contact = (id, messages) => ({ id, name: id, avatar: "/touxiang/9.png", personality: "朋友", greeting: "", sourceLabel: "自定义角色", messages, createdAt: "2026-10-07T12:00:00Z" });
+const contact = (id, messages) => ({ id, name: id, gender: "female", avatar: "/touxiang/9.png", personality: "朋友", greeting: "", sourceLabel: "自定义角色", messages, createdAt: "2026-10-07T12:00:00Z" });
 const stateWith = (contacts, groups = []) => ({ ...emptyPocketState(), contacts, groups });
 const mirror = state => syncPocketContext([message("main")], null, getPocketConversations(state), "小月");
 
