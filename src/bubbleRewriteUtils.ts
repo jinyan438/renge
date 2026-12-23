@@ -58,6 +58,7 @@ export type BubbleScoreHighlightConfig = {
   units: RewriteScoredUnit[];
   selectedTiers: RewriteScoreTier[];
   transformUnitText?: (text: string) => string;
+  startUnitIndex?: number;
   cursorRef?: ScoreHighlightCursor;
 };
 
@@ -231,15 +232,49 @@ function renderMarkedSegment(
   return out;
 }
 
+export function advanceScoreHighlightUnitIndex(
+  text: string,
+  units: RewriteScoredUnit[],
+  startUnitIndex: number,
+  transformUnitText?: (text: string) => string,
+): number {
+  if (!Array.isArray(units) || startUnitIndex >= units.length) return startUnitIndex;
+  const compactText = toCompactString(stripSimpleMarkdownInline(text));
+  if (!compactText) return startUnitIndex;
+
+  let compactCursor = 0;
+  let nextUnitIndex = startUnitIndex;
+
+  for (let i = startUnitIndex; i < units.length; i += 1) {
+    if (compactCursor >= compactText.length) break;
+    const unit = units[i];
+    const displayText = transformUnitText ? transformUnitText(unit.text) : unit.text;
+    const strippedCompact = toCompactString(stripSimpleMarkdownInline(displayText));
+    if (!strippedCompact) {
+      nextUnitIndex = i + 1;
+      continue;
+    }
+
+    const matchPos = compactText.indexOf(strippedCompact, compactCursor);
+    if (matchPos >= 0) {
+      compactCursor = matchPos + strippedCompact.length;
+      nextUnitIndex = i + 1;
+    }
+  }
+
+  return nextUnitIndex;
+}
+
 export function applyScoreHighlightsToReactNode(
   node: ReactNode,
   units: RewriteScoredUnit[],
   selectedTiers: RewriteScoreTier[],
   transformUnitText?: (text: string) => string,
   cursorRef?: ScoreHighlightCursor,
+  startUnitIndexOverride?: number,
 ): ReactNode {
   if (!Array.isArray(units) || units.length === 0) return node;
-  const startUnitIndex = cursorRef?.nextUnitIndex ?? 0;
+  const startUnitIndex = startUnitIndexOverride ?? cursorRef?.nextUnitIndex ?? 0;
   if (startUnitIndex >= units.length) return node;
 
   const leaves: TextLeaf[] = [];
@@ -291,9 +326,9 @@ export function applyScoreHighlightsToReactNode(
   const ranges: HighlightRange[] = [];
   let compactCursor = 0;
   let nextUnitIndex = startUnitIndex;
-  let consecutiveMisses = 0;
 
   for (let i = startUnitIndex; i < units.length; i += 1) {
+    if (compactCursor >= compactText.length) break;
     const unit = units[i];
     const displayText = transformUnitText ? transformUnitText(unit.text) : unit.text;
     const exactCompact = toCompactString(displayText);
@@ -314,12 +349,9 @@ export function applyScoreHighlightsToReactNode(
     }
 
     if (matchPos < 0) {
-      consecutiveMisses += 1;
-      if (consecutiveMisses >= 3) break;
       continue;
     }
 
-    consecutiveMisses = 0;
     const absStart = compactToAbs[matchPos];
     const absEnd = compactToAbs[matchPos + matchedLen - 1] + 1;
     ranges.push({ start: absStart, end: absEnd, unit });

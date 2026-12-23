@@ -511,6 +511,7 @@ import {
 } from "./fullTextRewriteSettings";
 import { ChatBubbleRewriteBar } from "./ChatBubbleRewriteBar";
 import {
+  advanceScoreHighlightUnitIndex,
   applyScoreHighlightsToReactNode,
   countSelectedRewriteUnits,
   createInitialBubbleRewriteState,
@@ -520,7 +521,6 @@ import {
   type RewriteScoreSummary,
   type RewriteScoreTier,
   type RewriteScoredUnit,
-  type ScoreHighlightCursor,
 } from "./bubbleRewriteUtils";
 import { StatusBarSidebar } from "./StatusBarSidebar";
 import type { FileBrowserSource, FileBrowserSystemAction } from "./FilesSidebarPanel";
@@ -8602,7 +8602,8 @@ const ChatMarkdown = memo(function ChatMarkdown({
         scoreHighlight.units,
         scoreHighlight.selectedTiers,
         scoreHighlight.transformUnitText,
-        scoreHighlight.cursorRef,
+        undefined,
+        scoreHighlight.startUnitIndex ?? scoreHighlight.cursorRef?.nextUnitIndex ?? 0,
       )
     : renderedBlocks;
   if (unwrap) return <>{contentNodes}</>;
@@ -27165,9 +27166,7 @@ export function App() {
     scoreHighlight?: BubbleScoreHighlightConfig,
   ) => {
     const displayContent = substituteUserNicknameMacro(content, userProfile.nickname);
-    const sharedHighlightCursor: ScoreHighlightCursor | undefined = scoreHighlight
-      ? { nextUnitIndex: 0 }
-      : undefined;
+    let nextScoreUnitIndex = scoreHighlight?.startUnitIndex ?? 0;
     if (renderAsPlainText) {
       const plainTextNode = scoreHighlight
         ? applyScoreHighlightsToReactNode(
@@ -27175,7 +27174,8 @@ export function App() {
             scoreHighlight.units,
             scoreHighlight.selectedTiers,
             scoreHighlight.transformUnitText,
-            sharedHighlightCursor,
+            undefined,
+            nextScoreUnitIndex,
           )
         : displayContent;
       return (
@@ -27267,6 +27267,18 @@ export function App() {
               );
             }
 
+            const partStartUnitIndex = nextScoreUnitIndex;
+            if (scoreHighlight) {
+              nextScoreUnitIndex = advanceScoreHighlightUnitIndex(
+                normalizeRedundantTavernQuotePairs(
+                  stripHiddenImageAnnotations(part.content),
+                ),
+                scoreHighlight.units,
+                partStartUnitIndex,
+                scoreHighlight.transformUnitText,
+              );
+            }
+
             return (
               <ChatMarkdown
                 content={part.content}
@@ -27275,10 +27287,11 @@ export function App() {
                 unwrap={tavernCompatible}
                 tavernPlaceholders={chatHtmlRenderEnabled && (tavernCompatible || chatMode === "roleplay")}
                 scoreHighlight={
-                  scoreHighlight && sharedHighlightCursor
+                  scoreHighlight
                     ? {
                         ...scoreHighlight,
-                        cursorRef: sharedHighlightCursor,
+                        startUnitIndex: partStartUnitIndex,
+                        cursorRef: undefined,
                       }
                     : undefined
                 }
@@ -41081,12 +41094,13 @@ export function App() {
                 const isRenderedEditingMessage =
                   isEditingMessage && editingChatMessage.mode === "rendered";
                 if (isEditingMessage && segmentIndex > 0) return null;
-                const messageSegmentCount =
+                const messageSegments =
                   message.role === "assistant"
-                    ? getChatMessageSegments(message, chatMultiBubbleEnabled).length
+                    ? getChatMessageSegments(message, chatMultiBubbleEnabled)
                     : chatMultiBubbleEnabled
-                      ? getChatMessageSegments(message).length
-                      : 1;
+                      ? getChatMessageSegments(message)
+                      : [message.content];
+                const messageSegmentCount = messageSegments.length;
                 const isLastMessageSegment = segmentIndex === messageSegmentCount - 1;
                 const showGreetingSwitch =
                   !isEditingMessage &&
@@ -41146,19 +41160,45 @@ export function App() {
                 // Variable and composer updates keep the same key, as do
                 // streaming fragments before decoration.
                 const messageSource = chatMessages[messageIndex]?.content ?? segment;
+                const rawMessageContent =
+                  (messageIndex >= 0 ? chatMessages[messageIndex]?.content : undefined) ??
+                  message.content;
                 const bubbleRewriteState = bubbleRewriteStates[message.id];
                 const validScoreResult =
                   bubbleRewriteState?.open &&
-                  bubbleRewriteState.scoreResult?.sourceText === message.content
+                  bubbleRewriteState.scoreResult?.sourceText === rawMessageContent
                     ? bubbleRewriteState.scoreResult
                     : null;
+                const transformScoredUnitText = (raw: string) =>
+                  normalizeRedundantTavernQuotePairs(
+                    stripHiddenImageAnnotations(
+                      substituteUserNicknameMacro(raw, userProfile.nickname),
+                    ),
+                  );
+                let segmentStartUnitIndex = 0;
+                if (validScoreResult && segmentIndex > 0) {
+                  for (let prevIndex = 0; prevIndex < segmentIndex; prevIndex += 1) {
+                    const prevSegment = messageSegments[prevIndex];
+                    if (!prevSegment) continue;
+                    segmentStartUnitIndex = advanceScoreHighlightUnitIndex(
+                      normalizeRedundantTavernQuotePairs(
+                        stripHiddenImageAnnotations(
+                          substituteUserNicknameMacro(prevSegment, userProfile.nickname),
+                        ),
+                      ),
+                      validScoreResult.units,
+                      segmentStartUnitIndex,
+                      transformScoredUnitText,
+                    );
+                  }
+                }
                 const bubbleScoreHighlight: BubbleScoreHighlightConfig | undefined =
                   validScoreResult
                     ? {
                         units: validScoreResult.units,
                         selectedTiers: bubbleRewriteState.selectedTiers,
-                        transformUnitText: (raw) =>
-                          substituteUserNicknameMacro(raw, userProfile.nickname),
+                        transformUnitText: transformScoredUnitText,
+                        startUnitIndex: segmentStartUnitIndex,
                       }
                     : undefined;
                 const hasRewriteOriginal =

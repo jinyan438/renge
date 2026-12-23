@@ -42,6 +42,7 @@ import {
   resolveFullTextRewriteTarget,
 } from "../src/fullTextRewriteSettings.ts";
 import {
+  advanceScoreHighlightUnitIndex,
   applyScoreHighlightsToReactNode,
   countSelectedRewriteUnits,
   formatRewriteScoreStats,
@@ -965,4 +966,142 @@ test("主神空间 greeting scores all prose paragraphs including {{user}} and s
   };
   collectMarks(highlighted);
   assert.equal(matchedIndices.size, 7);
+});
+
+test("applyScoreHighlightsToReactNode is pure across double renders, tolerates 3+ missing units, and advances across parts", () => {
+  const units = [
+    {
+      index: 0,
+      partIndex: 0,
+      para: 0,
+      start: 0,
+      end: 10,
+      text: "被隐藏的段落甲。",
+      rawText: "被隐藏的段落甲。",
+      score: 0.1,
+      tier: "clean",
+    },
+    {
+      index: 1,
+      partIndex: 0,
+      para: 1,
+      start: 10,
+      end: 20,
+      text: "被隐藏的段落乙。",
+      rawText: "被隐藏的段落乙。",
+      score: 0.25,
+      tier: "normal",
+    },
+    {
+      index: 2,
+      partIndex: 0,
+      para: 2,
+      start: 20,
+      end: 30,
+      text: "被隐藏的段落丙。",
+      rawText: "被隐藏的段落丙。",
+      score: 0.55,
+      tier: "cliche",
+    },
+    {
+      index: 3,
+      partIndex: 0,
+      para: 3,
+      start: 30,
+      end: 42,
+      text: "第一段可见正文。",
+      rawText: "第一段可见正文。",
+      score: 0.08,
+      tier: "clean",
+    },
+    {
+      index: 4,
+      partIndex: 0,
+      para: 4,
+      start: 42,
+      end: 54,
+      text: "第二段可见正文。",
+      rawText: "第二段可见正文。",
+      score: 0.28,
+      tier: "normal",
+    },
+    {
+      index: 5,
+      partIndex: 0,
+      para: 5,
+      start: 54,
+      end: 66,
+      text: "第三段可见正文。",
+      rawText: "第三段可见正文。",
+      score: 0.68,
+      tier: "cliche",
+    },
+  ];
+
+  const collectMarks = (node) => {
+    const out = [];
+    const walk = (current) => {
+      if (!current) return;
+      if (Array.isArray(current)) {
+        current.forEach(walk);
+        return;
+      }
+      if (isValidElement(current)) {
+        if (current.type === "mark") {
+          out.push({
+            index: current.props["data-rewrite-unit-index"],
+            tier: current.props["data-rewrite-tier"],
+            text: current.props.children,
+          });
+          return;
+        }
+        walk(current.props.children);
+      }
+    };
+    walk(node);
+    return out;
+  };
+
+  // 1. StrictMode double-render with immutable startUnitIndex yields identical highlights
+  const singleTree = createElement("p", { className: "chat-text-part" }, "第一段可见正文。");
+  const firstRenderMarks = collectMarks(
+    applyScoreHighlightsToReactNode(singleTree, units, [], undefined, undefined, 3),
+  );
+  const secondRenderMarks = collectMarks(
+    applyScoreHighlightsToReactNode(singleTree, units, [], undefined, undefined, 3),
+  );
+  assert.deepEqual(firstRenderMarks, [{ index: 3, tier: "clean", text: "第一段可见正文。" }]);
+  assert.deepEqual(secondRenderMarks, firstRenderMarks);
+
+  // 2. Skipping 3+ regex-stripped leading units still highlights all remaining visible units
+  const visibleTree = [
+    createElement("p", { key: "p0" }, "第一段可见正文。"),
+    createElement("p", { key: "p1" }, "第二段可见正文。"),
+    createElement("p", { key: "p2" }, "第三段可见正文。"),
+  ];
+  const visibleMarks = collectMarks(
+    applyScoreHighlightsToReactNode(visibleTree, units, [], undefined, undefined, 0),
+  );
+  assert.deepEqual(
+    visibleMarks.map((m) => [m.index, m.tier, m.text]),
+    [
+      [3, "clean", "第一段可见正文。"],
+      [4, "normal", "第二段可见正文。"],
+      [5, "cliche", "第三段可见正文。"],
+    ],
+  );
+
+  // 3. Multi-part advancement across non-text gap (e.g. inline HTML / code block)
+  const part0Text = "第一段可见正文。";
+  const part2Text = "第二段可见正文。第三段可见正文。";
+  const part0Marks = collectMarks(
+    applyScoreHighlightsToReactNode(createElement("p", null, part0Text), units, [], undefined, undefined, 0),
+  );
+  const afterPart0 = advanceScoreHighlightUnitIndex(part0Text, units, 0);
+  assert.equal(afterPart0, 4);
+  const part2Marks = collectMarks(
+    applyScoreHighlightsToReactNode(createElement("p", null, part2Text), units, [], undefined, undefined, afterPart0),
+  );
+  assert.deepEqual(part0Marks.map((m) => m.index), [3]);
+  assert.deepEqual(part2Marks.map((m) => m.index), [4, 5]);
 });

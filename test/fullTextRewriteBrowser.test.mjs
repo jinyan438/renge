@@ -139,6 +139,27 @@ try {
       protectionEnabled: true,
       customInstruction: "",
     },
+    regexScripts: [
+      {
+        id: "hide-status-block",
+        scriptName: "隐藏状态栏源码",
+        findRegex: "/<StatusBlock>[\\s\\S]*?<\\/StatusBlock>/gi",
+        replaceString: "",
+        trimStrings: [],
+        placement: [2],
+        disabled: false,
+        markdownOnly: true,
+        promptOnly: false,
+        runOnEdit: false,
+        substituteRegex: 0,
+        minDepth: null,
+        maxDepth: null,
+        sourceFormat: "sillytavern",
+        sourceFileName: "",
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
     chatSessions: [
       {
         id: "rewrite-session",
@@ -215,6 +236,10 @@ try {
   await rewriteBar.getByRole("button", { name: "局部改写", exact: true }).waitFor({ state: "visible" });
   await rewriteBar.getByRole("button", { name: "还原原文", exact: true }).waitFor({ state: "visible" });
 
+  // Confirm display regex transformed the rendered bubble content
+  const initialRenderedBubbleText = await assistantBubble.locator(".mes_text").textContent();
+  assert.ok(initialRenderedBubbleText && !initialRenderedBubbleText.includes("时间：22:00"));
+
   // Click 打分 and verify tier buttons, stats, counts, and colored marks in bubble
   await rewriteBar.getByRole("button", { name: "打分", exact: true }).click();
   await rewriteBar.locator(".chat-rewrite-stats").waitFor({ state: "visible" });
@@ -222,6 +247,7 @@ try {
   assert.ok(statsText && statsText.includes("3 句"));
   const tierCountsText = await rewriteBar.locator(".chat-rewrite-tier-counts").textContent();
   assert.equal(tierCountsText?.trim(), "干净 1 句 / 一般 1 句 / 八股 1 句");
+  assert.equal(await rewriteBar.getByRole("button", { name: "还原原文", exact: true }).isDisabled(), false);
 
   const cleanTierBtn = rewriteBar.getByRole("button", { name: "< 0.20 · 干净", exact: true });
   const normalTierBtn = rewriteBar.getByRole("button", { name: "0.20–0.40 · 一般", exact: true });
