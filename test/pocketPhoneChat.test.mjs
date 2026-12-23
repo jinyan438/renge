@@ -191,3 +191,38 @@ test("format completion retains a silent group decision and cancellation discard
   await assert.rejects(requestPocketWechatTurn(provider, "default", messages, controller.signal), { name: "AbortError" });
   assert.equal(requests.length, 2);
 });
+
+test("continue mode injects explicit speaker-ownership verification separating user's last line from trailing self bubbles", async t => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (_, options) => {
+    requests.push(JSON.parse(options.body).request.messages);
+    return replyResponse(turnOutput);
+  });
+  const nowIso = "2026-08-24T19:51:00.000Z";
+  await requestPocketWechatTurn(provider, "default", messages, new AbortController().signal, undefined, false, undefined, {
+    mode: "continue",
+    nowIso,
+    lastWechatTime: "2026-08-24T19:50:00.000Z",
+    charName: "苏晚",
+    userName: "小月",
+    lastUserText: "没事，我陪你",
+    trailingSelfTexts: ["嗯", "晚安", "明天裤子记得啊"],
+  });
+  const contTask = requests[0].at(-1).content;
+  assert.match(contTask, /【发言归属核对】/);
+  assert.match(contTask, /「小月」最后一次发来的消息是："没事，我陪你"/);
+  assert.match(contTask, /在此之后「小月」一句话都没有发/);
+  assert.match(contTask, /你（「苏晚」）自己刚刚发出去的：\["嗯","晚安","明天裤子记得啊"\]/);
+  assert.match(contTask, /严禁把上面你自己发的消息当成「小月」说的话来回应/);
+
+  await requestPocketWechatTurn(provider, "default", messages, new AbortController().signal, undefined, false, undefined, {
+    mode: "reply",
+    nowIso,
+    charName: "苏晚",
+    userName: "小月",
+    lastUserText: "好呀",
+    trailingSelfTexts: ["嗯"],
+  });
+  const replyTask = requests[1].at(-1).content;
+  assert.doesNotMatch(replyTask, /对方没有发新消息|发言归属核对/);
+});

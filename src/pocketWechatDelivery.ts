@@ -203,9 +203,35 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
       const nowIso = pocketWechatNow(clock, realNow);
       const built = onBuildConversation(sessionId, conversation, user, mode, group ? speaker : undefined, excluded, prompts, nowIso);
       const messages = withWechatTime(built, clock, prompts, realNow);
+      const visibleMessages = conversation.messages.filter(message => !message.recalled && message.content.trim());
+      const trailingSelfTexts: string[] = [];
+      let lastUserText: string | undefined;
+      let collectingSelf = true;
+      for (let i = visibleMessages.length - 1; i >= 0; i -= 1) {
+        const message = visibleMessages[i];
+        const isSelf = message.role === "assistant" && (!group || message.speaker?.id === speaker.id);
+        if (collectingSelf && isSelf) {
+          if (trailingSelfTexts.length < 8) trailingSelfTexts.push(message.content.trim().slice(0, 200));
+          continue;
+        }
+        collectingSelf = false;
+        if (message.role === "user") {
+          lastUserText = message.content.trim().slice(0, 200);
+          break;
+        }
+      }
+      trailingSelfTexts.reverse();
       const timeout = setTimeout(() => abortPocketTask(sessionId, id, new Error("等待有点久，点重试再发送一次吧。")), 120000);
       try {
-        return await requestPocketWechatTurn(provider, modelId, messages, signal, speaker.innerState, group, prompts, { mode, nowIso, lastWechatTime });
+        return await requestPocketWechatTurn(provider, modelId, messages, signal, speaker.innerState, group, prompts, {
+          mode,
+          nowIso,
+          lastWechatTime,
+          charName: pocketDisplayName(speaker),
+          userName: user.nickname,
+          lastUserText,
+          trailingSelfTexts,
+        });
       } catch (error) {
         if (group && error instanceof PocketWechatFormatError) throw new Error(`${speaker.name}的群聊回复格式有误，请重试。`);
         throw error;

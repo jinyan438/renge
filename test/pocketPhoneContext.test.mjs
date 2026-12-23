@@ -116,6 +116,59 @@ test("manual continuation preserves the same filtered history as a reply without
   assert.doesNotMatch(JSON.stringify(excluded), /知道在哪儿碰面了/);
 });
 
+test("multi-bubble round inner monologues stay placed after the last bubble of their own round", () => {
+  const alice = contact("苏晚", [
+    { id: "u1", role: "user", content: "没事，我陪你", createdAt: "2026-10-07T03:49:00Z" },
+    { id: "a1", role: "assistant", content: "嗯", roundId: "r1", createdAt: "2026-10-07T03:50:00Z" },
+  ]);
+  alice.innerHistory = [
+    { id: "t1", roundId: "r1", speaker: { id: alice.id, name: alice.name }, content: "困得眼睛睁不开了", createdAt: "2026-10-07T03:49:59Z" },
+  ];
+
+  // Incremental delivery: bubble 0 + inner arrive first, bubbles 1..2 append afterward
+  let history = syncPocketContext([], null, [alice], "我");
+  const aliceAfter = {
+    ...alice,
+    messages: [
+      ...alice.messages,
+      { id: "a2", role: "assistant", content: "晚安", roundId: "r1", createdAt: "2026-10-07T03:50:02Z" },
+      { id: "a3", role: "assistant", content: "明天裤子记得啊", roundId: "r1", createdAt: "2026-10-07T03:50:04Z" },
+    ],
+  };
+  history = syncPocketContext(history, [alice], [aliceAfter], "我");
+  assert.deepEqual(content(history), ["没事，我陪你", "嗯", "晚安", "明天裤子记得啊", "困得眼睛睁不开了"]);
+  const rebuilt = history.map(item => buildPocketHistoryMessage(item, alice.id));
+  assert.deepEqual(rebuilt.slice(1, 4).map(m => m.role), ["assistant", "assistant", "assistant"]);
+  assert.equal(rebuilt[4].role, "user");
+  assert.match(rebuilt[4].content, /内心独白/);
+
+  // Idempotent on second pass
+  assert.equal(syncPocketContext(history, [aliceAfter], [aliceAfter], "我"), history);
+
+  // Initial import (previous === null) where monologue timestamp predates bubbles
+  const imported = syncPocketContext([], null, [aliceAfter], "我");
+  assert.deepEqual(content(imported), ["没事，我陪你", "嗯", "晚安", "明天裤子记得啊", "困得眼睛睁不开了"]);
+
+  // Group chat keeps each member's monologue after their own bubbles
+  const bob = { id: "bob", name: "林风" };
+  const group = {
+    id: "g1",
+    name: "小群",
+    members: [alice, { id: bob.id, name: bob.name, avatar: "", personality: "", greeting: "", sourceLabel: "" }],
+    messages: [
+      { id: "ga1", role: "assistant", content: "我先睡", roundId: "gr1", speaker: { id: alice.id, name: alice.name }, createdAt: "2026-10-07T04:00:01Z" },
+      { id: "gb1", role: "assistant", content: "晚安呀", roundId: "gr1", speaker: bob, createdAt: "2026-10-07T04:00:02Z" },
+      { id: "ga2", role: "assistant", content: "明天见", roundId: "gr1", speaker: { id: alice.id, name: alice.name }, createdAt: "2026-10-07T04:00:03Z" },
+    ],
+    innerHistory: [
+      { id: "gt1", roundId: "gr1", speaker: { id: alice.id, name: alice.name }, content: "苏晚独白", createdAt: "2026-10-07T04:00:00Z" },
+      { id: "gt2", roundId: "gr1", speaker: bob, content: "林风独白", createdAt: "2026-10-07T04:00:00Z" },
+    ],
+  };
+  const groupImported = syncPocketContext([], null, [group], "我");
+  assert.deepEqual(content(groupImported), ["我先睡", "晚安呀", "林风独白", "明天见", "苏晚独白"]);
+});
+
 test("WeChat receives complete shared history and enabled matching worldbooks in entry and depth order", () => {
   const friend = contact("奶糖", []);
   const shared = Array.from({ length: 65 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", content: `会话-${index}` }));

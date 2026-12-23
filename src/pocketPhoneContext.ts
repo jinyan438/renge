@@ -167,7 +167,41 @@ export function syncPocketContext<T extends PocketContextMessage>(history: T[], 
     id: `pocket:${key(contact.id, message.id)}`, role: message.role, content: message.content, createdAt: message.createdAt,
     source: !isPocketGroup(contact) && contact.app ? contact.app : "wechat", extra: extraFor(identify(contact, message)),
   }));
-  return changed || appended.length ? [...next, ...appended] : history;
+  const roundGroupKey = (contact: PocketConversation, record: PocketContextRecord) => {
+    const speakerId = record.speaker?.id || (!isPocketGroup(contact) && record.role === "assistant" ? contact.id : "");
+    return record.roundId && speakerId ? `${contact.id}\0${record.roundId}\0${speakerId}` : "";
+  };
+  const combined = [...next, ...appended];
+  const recordRoundKey = (message: PocketContextMessage) => {
+    const identity = getPocketMessageIdentity(message);
+    if (!identity) return "";
+    const match = nextByKey.get(key(identity.contactId, identity.messageId));
+    return match ? roundGroupKey(match.contact, match.message) : "";
+  };
+  let reordered = false;
+  // Walk right-to-left so each round's inner monologue lands after its last bubble
+  // without splitting a multi-bubble assistant turn in the LLM context.
+  const lastBubbleByRound = new Map<string, number>();
+  for (let i = combined.length - 1; i >= 0; i -= 1) {
+    const message = combined[i];
+    const identity = getPocketMessageIdentity(message);
+    const rk = recordRoundKey(message);
+    if (!rk || !identity) continue;
+    if (identity.kind !== "inner-monologue") {
+      if (!lastBubbleByRound.has(rk)) lastBubbleByRound.set(rk, i);
+      continue;
+    }
+    const target = lastBubbleByRound.get(rk);
+    if (target !== undefined && target > i) {
+      combined.splice(i, 1);
+      combined.splice(target, 0, message);
+      for (const [k, idx] of lastBubbleByRound) {
+        if (idx > i && idx <= target) lastBubbleByRound.set(k, idx - 1);
+      }
+      reordered = true;
+    }
+  }
+  return changed || appended.length || reordered ? combined : history;
 }
 
 // Pi persists its own history. A changed shared timeline needs a fresh scope so

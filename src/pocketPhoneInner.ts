@@ -231,7 +231,7 @@ export function pocketInnerGenerationPrompt(
 
 // Inner records join the shared timeline without becoming visible WeChat bubbles.
 export function getPocketContextRecords(conversation: PocketConversation): PocketContextRecord[] {
-  return [...conversation.messages, ...(conversation.innerHistory || []).map(entry => ({ id: `inner:${entry.id}`, role: "assistant" as const, content: entry.content, createdAt: entry.createdAt, ...(entry.wechatTime ? { wechatTime: entry.wechatTime } : {}), speaker: entry.speaker, innerMonologue: true as const }))];
+  return [...conversation.messages, ...(conversation.innerHistory || []).map(entry => ({ id: `inner:${entry.id}`, role: "assistant" as const, content: entry.content, createdAt: entry.createdAt, ...(entry.roundId ? { roundId: entry.roundId } : {}), ...(entry.wechatTime ? { wechatTime: entry.wechatTime } : {}), speaker: entry.speaker, innerMonologue: true as const }))];
 }
 
 // A social event can precede the first generated monologue. Resting values

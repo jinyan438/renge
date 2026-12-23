@@ -53,18 +53,38 @@ export async function requestPocketReply(provider: PocketProvider | undefined, m
   return reply;
 }
 
-type WechatTurnContext = { mode: PocketGenerationMode; nowIso: string; lastWechatTime?: string };
+type WechatTurnContext = {
+  mode: PocketGenerationMode;
+  nowIso: string;
+  lastWechatTime?: string;
+  charName?: string;
+  userName?: string;
+  lastUserText?: string;
+  trailingSelfTexts?: string[];
+};
 
 function describeWechatTurn(context?: WechatTurnContext) {
   if (!context) return "";
-  const { mode, nowIso, lastWechatTime } = context;
+  const { mode, nowIso, lastWechatTime, charName, userName, lastUserText, trailingSelfTexts } = context;
   const previous = lastWechatTime ? `本轮前最后一条角色消息的微信时间为${formatPocketWechatTime(lastWechatTime)}，` : "";
   const task = {
     reply: "回应本轮待回复的消息。",
     continue: "对方没有发新消息，接着刚才的对话往下说，不重新开场。",
     proactive: "结合当前情境主动联系对方。",
   }[mode];
-  return `${previous}当前微信时间为${formatPocketWechatTime(nowIso)}。${task}\n`;
+  let ownership = "";
+  if (trailingSelfTexts?.length) {
+    const selfLabel = charName ? `你（「${charName}」）` : "你（角色本人）";
+    const otherLabel = userName ? `「${userName}」` : "对方";
+    if (mode === "continue") {
+      ownership = lastUserText
+        ? `【发言归属核对】${otherLabel}最后一次发来的消息是：${JSON.stringify(lastUserText)}。在此之后${otherLabel}一句话都没有发；后面紧跟着的以下消息全部都是${selfLabel}自己刚刚发出去的：${JSON.stringify(trailingSelfTexts)}。严禁把上面你自己发的消息当成${otherLabel}说的话来回应，不要回复自己刚才说的话，也不要假装${otherLabel}刚刚答应或回复了什么。\n`
+        : `【发言归属核对】在此之前${otherLabel}还没有发过消息；上面最近的微信消息全部都是${selfLabel}自己发出去的：${JSON.stringify(trailingSelfTexts)}。严禁把你自己发的消息当成${otherLabel}说的话来回应，也不要虚构${otherLabel}刚刚回复了什么。\n`;
+    } else if (mode === "proactive") {
+      ownership = `【发言归属核对】上面最近的以下消息都是${selfLabel}自己之前发出的：${JSON.stringify(trailingSelfTexts)}；不要把你自己说过的话当成${otherLabel}刚发来的消息来回复。\n`;
+    }
+  }
+  return `${previous}当前微信时间为${formatPocketWechatTime(nowIso)}。${task}\n${ownership}`;
 }
 
 export async function requestPocketWechatTurn(provider: PocketProvider | undefined, modelId: string, messages: PocketRequestMessage[], signal: AbortSignal, previous?: PocketInnerState, group = false, prompts?: PocketPromptOverrides, context?: WechatTurnContext): Promise<PocketInnerTurn> {
