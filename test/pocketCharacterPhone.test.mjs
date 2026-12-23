@@ -133,7 +133,7 @@ test("contact generation also creates empty groups, reuses friend identities and
   const fullPrompt = characterPhoneGenerationPrompt(owner, base, user);
   assert.match(fullPrompt, /"groups"/);
   assert.match(fullPrompt, /女角色 avatarIndex 为 1 至 17/);
-  assert.match(fullPrompt, /男角色 avatarIndex 为 1 至 3/);
+  assert.match(fullPrompt, /男角色 avatarIndex 为 1 至 15/);
 });
 
 test("generated contacts and group members enforce independent female and male avatar pools", () => {

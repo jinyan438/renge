@@ -10,7 +10,7 @@ test("new red phones contain no seeded notes, comments or actors", () => {
   assert.deepEqual(toggleRedItem(toggleRedItem([], "note"), "note"), []);
 });
 test("independent female and male avatar pools drive red avatars and reject retired assets", () => {
-  assert.equal(POCKET_FEMALE_AVATARS.length, 17); assert.equal(POCKET_MALE_AVATARS.length, 3); assert.equal(POCKET_AVATARS.length, 20);
+  assert.equal(POCKET_FEMALE_AVATARS.length, 17); assert.equal(POCKET_MALE_AVATARS.length, 15); assert.equal(POCKET_AVATARS.length, 32);
   POCKET_FEMALE_AVATARS.forEach(avatar => { assert.equal(safePocketAvatar(avatar, "female"), avatar); assert.equal(safeRedImage(avatar, "female"), true); assert.equal(safeRedImage(avatar, "male"), false); });
   POCKET_MALE_AVATARS.forEach(avatar => { assert.equal(safePocketAvatar(avatar, "male"), avatar); assert.equal(safeRedImage(avatar, "male"), true); assert.equal(safeRedImage(avatar, "female"), false); });
   for (let index = 0; index < POCKET_FEMALE_AVATARS.length; index++) assert.equal(randomRedAvatar(() => (index + .1) / POCKET_FEMALE_AVATARS.length, "female"), POCKET_FEMALE_AVATARS[index]);

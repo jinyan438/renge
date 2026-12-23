@@ -97,9 +97,13 @@ test("built-in images and legacy choices survive safely, without remote tracking
   assert.equal(safePocketAvatar("🐰"), "/touxiang/1.png");
   assert.equal(safePocketAvatar("🍓"), "/touxiang/8.png");
   assert.equal(POCKET_FEMALE_AVATARS.length, 17);
-  assert.equal(POCKET_MALE_AVATARS.length, 3);
-  assert.equal(POCKET_AVATARS.length, 20);
-  assert.deepEqual(POCKET_MALE_AVATARS, ["/touxiang/17.png", "/touxiang/18.png", "/touxiang/19.png"]);
+  assert.equal(POCKET_MALE_AVATARS.length, 15);
+  assert.equal(POCKET_AVATARS.length, 32);
+  assert.deepEqual(POCKET_MALE_AVATARS.slice(0, 3), ["/touxiang/17.png", "/touxiang/18.png", "/touxiang/19.png"]);
+  for (let number = 1; number <= 12; number++) {
+    assert.equal(safePocketAvatar(`/touxiang/male-${number}.jpg`, "male"), `/touxiang/male-${number}.jpg`);
+    assert.equal(safePocketAvatar(`/touxiang/male-${number}.jpg`, "female"), DEFAULT_POCKET_AVATAR);
+  }
   assert.ok(POCKET_FEMALE_AVATARS.includes("/touxiang/20.png"));
   assert.equal(safePocketAvatar("/xiaohongshu/avatar-game.jpg"), DEFAULT_POCKET_AVATAR);
   assert.equal(safePocketAvatar("/touxiang/17.png", "female"), DEFAULT_POCKET_AVATAR);

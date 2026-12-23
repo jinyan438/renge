@@ -102,7 +102,12 @@ export type PocketGenerationMode = "reply" | "continue" | "proactive";
 export type PocketRequestMessage = Pick<PocketMessage, "role" | "content"> | { role: "system"; content: string };
 
 export const POCKET_FEMALE_AVATARS = [...Array.from({ length: 16 }, (_, index) => `/touxiang/${index + 1}.png`), "/touxiang/20.png"];
-export const POCKET_MALE_AVATARS = ["/touxiang/17.png", "/touxiang/18.png", "/touxiang/19.png"];
+export const POCKET_MALE_AVATARS = [
+  "/touxiang/17.png",
+  "/touxiang/18.png",
+  "/touxiang/19.png",
+  ...Array.from({ length: 12 }, (_, index) => `/touxiang/male-${index + 1}.jpg`),
+];
 export const POCKET_AVATARS = [...POCKET_FEMALE_AVATARS, ...POCKET_MALE_AVATARS];
 export const DEFAULT_POCKET_FEMALE_AVATAR = POCKET_FEMALE_AVATARS[0];
 export const DEFAULT_POCKET_MALE_AVATAR = POCKET_MALE_AVATARS[0];
