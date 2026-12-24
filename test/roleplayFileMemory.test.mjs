@@ -611,3 +611,21 @@ test("filesystem initialization lists names and tool reads load only requested M
     assert.equal(await access.read(`${roleplayMemoryRoot("session-a")}/人物/守门人.md`), "本轮修改");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("memory agent is not stopped by a tool round limit", async () => {
+  const memory = fresh();
+  let round = 0;
+  await runMemoryAgent({
+    executeCodingTool, memory, writable: true, reference: "批量更新", signal,
+    request: async () => {
+      round++;
+      if (round <= 30) {
+        return reply([call("write", { path: `记录/${round}.md`, content: `事实 ${round}` })]);
+      }
+      return reply([], "DONE");
+    },
+  });
+  assert.equal(round, 31);
+  assert.equal(Object.keys(memory.files).length, 30);
+  assert.equal(memory.files["记录/30.md"].content, "事实 30");
+});

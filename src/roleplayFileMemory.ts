@@ -387,7 +387,7 @@ export async function runMemoryAgent(options: {
   const failureMessage = () => [...failures.values()].map(failure => failure.message).join("；");
   let repairAttempts = 0;
   let reminded = false;
-  for (let round = 0; round < 24; round++) {
+  while (true) {
     options.signal.throwIfAborted();
     const result = await options.request(messages, tools.definitions);
     options.signal.throwIfAborted();
@@ -455,5 +455,4 @@ export async function runMemoryAgent(options: {
       messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(value) });
     }
   }
-  throw new Error(`文件记忆更新超过工具轮数${failures.size ? `：${failureMessage()}` : ""}，原有文件已保留。`);
 }
