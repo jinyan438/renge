@@ -259,3 +259,27 @@ test("Android timer shim stays disabled without the native bridge", () => {
   assert.equal(installAndroidBackgroundTimerShim(host), false);
   assert.equal(host.__rengeAndroidBackgroundTimersInstalled, undefined);
 });
+
+test("Android file-tool write contract and HTTP error handling match the desktop contract", async () => {
+  const [serverSource, fileToolSource] = await Promise.all([
+    readFile(serverSourceUrl, "utf8"),
+    readFile(new URL("../renge_android/app/src/main/java/com/renge/agentlab/PiFileToolSnapshot.java", import.meta.url), "utf8"),
+  ]);
+
+  // PiFileToolSnapshot must support optional mode (default overwrite) and optional expected_bytes.
+  assert.doesNotMatch(fileToolSource, /args\.getString\("operation"\)/);
+  assert.doesNotMatch(fileToolSource, /args\.getDouble\("expected_bytes"\)/);
+  assert.match(fileToolSource, /args\.opt\("mode"\)/);
+  assert.match(fileToolSource, /args\.opt\("expected_bytes"\)/);
+  assert.match(fileToolSource, /return "overwrite";/);
+
+  // LocalWebServer.handleSocket must send 500 JSON errors inside the try-with-resources socket block.
+  assert.match(
+    serverSource,
+    /try \(Socket closeableSocket = socket\) \{[\s\S]*if \(!output\.hasWritten\(\)\) \{[\s\S]*sendJson\(rawOutput, 500, jsonError\(error\.getMessage\(\)\)\);[\s\S]*rawOutput\.flush\(\);/,
+  );
+
+  // LocalWebServer.handleTemporaryWorkspaceFiles must support deleteDirectory.
+  assert.match(serverSource, /"deleteDirectory"\.equals\(operation\)/);
+  assert.match(serverSource, /deleteRecursively\(target\)/);
+});

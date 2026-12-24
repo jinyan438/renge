@@ -162,54 +162,61 @@ public class LocalWebServer {
     private void handleSocket(Socket socket) {
         boolean generationRequest = false;
         try (Socket closeableSocket = socket) {
-            closeableSocket.setSoTimeout(30000);
-            BufferedInputStream input = new BufferedInputStream(closeableSocket.getInputStream());
-            Request request = readRequestHeaders(input);
-            if (request == null) return;
-
-            generationRequest = isGenerationRequest(request);
-            if (generationRequest) requestLifecycleListener.onGenerationRequestStarted();
-
-            OutputStream output = closeableSocket.getOutputStream();
-            String requestHost = request.headers.getOrDefault("host", "")
-                    .toLowerCase(Locale.US)
-                    .replaceFirst(":\\d+$", "");
-            if ("preview.localhost".equals(requestHost) && (request.path.startsWith("/api/") || request.path.startsWith("/user/files/") || isTavernStorageModule(request.path))) {
-                sendJson(output, 404, jsonError("Not found"));
-                output.flush();
-                return;
-            }
-            if ("/api/app-data/import-complete".equals(request.path)) {
-                closeableSocket.setSoTimeout(120000);
-                handleCompleteBackupImport(request, input, output);
-                output.flush();
-                return;
-            }
-
-            request = request.withBody(readRequestBody(input, request.contentLength));
-            if (generationRequest) {
-                closeableSocket.setSoTimeout(0);
-                closeableSocket.setTcpNoDelay(true);
-                closeableSocket.setKeepAlive(true);
-            }
-            if ("/html-preview-image".equals(request.path)) {
-                serveHtmlPreviewImage(request, output);
-            } else if (isTavernStorageModule(request.path)) {
-                sendAsset(output, "tavern-storage-compat.js");
-            } else if (request.path.startsWith("/user/files/")) {
-                serveTavernFile(request, output);
-            } else if (request.path.startsWith("/api/")) {
-                handleApi(request, output);
-            } else {
-                serveStatic(request.path, output);
-            }
-            output.flush();
-        } catch (SocketTimeoutException ignored) {
-        } catch (Exception error) {
+            OutputStream rawOutput = closeableSocket.getOutputStream();
+            TrackingOutputStream output = new TrackingOutputStream(rawOutput);
             try {
-                sendJson(socket.getOutputStream(), 500, jsonError(error.getMessage()));
-            } catch (IOException ignored) {
+                closeableSocket.setSoTimeout(30000);
+                BufferedInputStream input = new BufferedInputStream(closeableSocket.getInputStream());
+                Request request = readRequestHeaders(input);
+                if (request == null) return;
+
+                generationRequest = isGenerationRequest(request);
+                if (generationRequest) requestLifecycleListener.onGenerationRequestStarted();
+
+                String requestHost = request.headers.getOrDefault("host", "")
+                        .toLowerCase(Locale.US)
+                        .replaceFirst(":\\d+$", "");
+                if ("preview.localhost".equals(requestHost) && (request.path.startsWith("/api/") || request.path.startsWith("/user/files/") || isTavernStorageModule(request.path))) {
+                    sendJson(output, 404, jsonError("Not found"));
+                    output.flush();
+                    return;
+                }
+                if ("/api/app-data/import-complete".equals(request.path)) {
+                    closeableSocket.setSoTimeout(120000);
+                    handleCompleteBackupImport(request, input, output);
+                    output.flush();
+                    return;
+                }
+
+                request = request.withBody(readRequestBody(input, request.contentLength));
+                if (generationRequest) {
+                    closeableSocket.setSoTimeout(0);
+                    closeableSocket.setTcpNoDelay(true);
+                    closeableSocket.setKeepAlive(true);
+                }
+                if ("/html-preview-image".equals(request.path)) {
+                    serveHtmlPreviewImage(request, output);
+                } else if (isTavernStorageModule(request.path)) {
+                    sendAsset(output, "tavern-storage-compat.js");
+                } else if (request.path.startsWith("/user/files/")) {
+                    serveTavernFile(request, output);
+                } else if (request.path.startsWith("/api/")) {
+                    handleApi(request, output);
+                } else {
+                    serveStatic(request.path, output);
+                }
+                output.flush();
+            } catch (SocketTimeoutException ignored) {
+            } catch (Exception error) {
+                if (!output.hasWritten()) {
+                    try {
+                        sendJson(rawOutput, 500, jsonError(error.getMessage()));
+                        rawOutput.flush();
+                    } catch (IOException ignored) {
+                    }
+                }
             }
+        } catch (IOException ignored) {
         } finally {
             if (generationRequest) requestLifecycleListener.onGenerationRequestFinished();
         }
@@ -1480,6 +1487,9 @@ public class LocalWebServer {
             if (target.equals(root)) throw new IOException("操作必须指向子目录或文件。");
             if ("mkdir".equals(operation)) {
                 if (!target.isDirectory() && !target.mkdirs()) throw new IOException("无法创建目录。");
+            } else if ("deleteDirectory".equals(operation)) {
+                if (target.exists() && !target.isDirectory()) throw new IOException("删除目标必须是目录。");
+                if (target.isDirectory()) deleteRecursively(target);
             } else if ("pruneDirectory".equals(operation)) {
                 // File.delete only removes empty directories; preserve shared parents.
                 if (target.exists() && !target.isDirectory()) throw new IOException("目标不是目录。");
@@ -2383,6 +2393,41 @@ public class LocalWebServer {
             output.write(buffer, 0, count);
         }
         return output.toByteArray();
+    }
+
+    private static final class TrackingOutputStream extends OutputStream {
+        private final OutputStream delegate;
+        private boolean written;
+
+        TrackingOutputStream(OutputStream delegate) {
+            this.delegate = delegate;
+        }
+
+        boolean hasWritten() {
+            return written;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            written = true;
+            delegate.write(b);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            if (len > 0) written = true;
+            delegate.write(b, off, len);
+        }
+
+        @Override
+        public void flush() throws IOException {
+            delegate.flush();
+        }
+
+        @Override
+        public void close() throws IOException {
+            delegate.close();
+        }
     }
 
     private static final class Request {
