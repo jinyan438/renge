@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createElement, isValidElement } from "react";
 import { startRengeServer } from "../server.mjs";
 import { alignRewrittenToOriginalUnits } from "../rewrite/alignment.mjs";
+import { createJevManager, isModelDownloaded } from "../rewrite/jevManager.mjs";
 import {
   classifyScoreTier,
   DEFAULT_PARTIAL_REWRITE3_INSTRUCTION,
@@ -1104,4 +1105,149 @@ test("applyScoreHighlightsToReactNode is pure across double renders, tolerates 3
   );
   assert.deepEqual(part0Marks.map((m) => m.index), [3]);
   assert.deepEqual(part2Marks.map((m) => m.index), [4, 5]);
+});
+
+test("isModelDownloaded and createJevManager use JEVnovel 4 BF16 defaults and whole-passage cache", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "renge-jev4-manager-"));
+  const modelDir = join(tempDir, "models", "jev-novel-4-bf16");
+  const mockScriptPath = join(tempDir, "mock_serve_jev.py");
+  const logPath = join(tempDir, "requests.jsonl");
+  try {
+    const defaultManager = createJevManager({ dataDir: tempDir });
+    assert.equal(defaultManager.modelDir, modelDir);
+    assert.equal(defaultManager.repoId, "beileng/jev-novel-4-bf16");
+    assert.equal(defaultManager.device, "cpu");
+    assert.equal(defaultManager.cpuThreads, 6);
+
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(modelDir, { recursive: true });
+    assert.equal(isModelDownloaded(modelDir), false);
+
+    const requiredFiles = [
+      "infer.py",
+      "config.json",
+      "model.safetensors",
+      "tokenizer.json",
+      "tokenizer_config.json",
+    ];
+    for (let i = 0; i < requiredFiles.length; i += 1) {
+      await writeFile(join(modelDir, requiredFiles[i]), "stub", "utf8");
+      assert.equal(isModelDownloaded(modelDir), i === requiredFiles.length - 1);
+    }
+
+    const mockScript = `
+import argparse, json, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--model-dir", required=True)
+parser.add_argument("--host", default="127.0.0.1")
+parser.add_argument("--port", type=int, default=0)
+parser.add_argument("--device", default="cpu")
+parser.add_argument("--cpu-threads", type=int, default=6)
+parser.add_argument("--repo-id", default="")
+parser.add_argument("--no-auto-download", action="store_true")
+args = parser.parse_args()
+
+log_file = ${JSON.stringify(logPath)}
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *a): pass
+    def _send(self, code, obj):
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+    def do_GET(self):
+        if self.path == "/health":
+            self._send(200, {
+                "ok": True,
+                "status": "ready",
+                "device": args.device,
+                "cpu_threads": args.cpu_threads,
+                "repo_id": args.repo_id,
+            })
+        else:
+            self._send(404, {"error": "not found"})
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        units = body.get("units") or []
+        with open(log_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "units": units,
+                "device": args.device,
+                "cpu_threads": args.cpu_threads,
+                "repo_id": args.repo_id,
+            }, ensure_ascii=False) + "\\n")
+        items = [{"i": i, "t": u, "bad": round(0.1 * (i + 1), 4)} for i, u in enumerate(units)]
+        self._send(200, {"items": items, "sentences": items})
+
+server = ThreadingHTTPServer((args.host, args.port), Handler)
+print(json.dumps({"event": "listening", "host": args.host, "port": server.server_address[1]}), flush=True)
+server.serve_forever()
+`;
+    await writeFile(mockScriptPath, mockScript, "utf8");
+
+    const manager = createJevManager({
+      dataDir: tempDir,
+      scriptPath: mockScriptPath,
+      pythonPath: "python",
+    });
+
+    try {
+      const passage1 = ["甲。", "乙。", "甲。"];
+      const res1 = await manager.scoreUnitsDetailed(passage1);
+      assert.deepEqual(res1.scores, [0.1, 0.2, 0.3]);
+      assert.equal(res1.reusedCount, 0);
+      assert.equal(res1.computedCount, 3);
+      assert.deepEqual(res1.reusedFlags, [false, false, false]);
+
+      // Identical passage hits whole-passage cache without another HTTP request
+      const res2 = await manager.scoreUnitsDetailed(passage1);
+      assert.deepEqual(res2.scores, [0.1, 0.2, 0.3]);
+      assert.equal(res2.reusedCount, 3);
+      assert.equal(res2.computedCount, 0);
+      assert.deepEqual(res2.reusedFlags, [true, true, true]);
+
+      // Changed middle sentence invalidates passage cache and sends all 3 units in order
+      const passage2 = ["甲。", "丙。", "甲。"];
+      const res3 = await manager.scoreUnitsDetailed(passage2);
+      assert.deepEqual(res3.scores, [0.1, 0.2, 0.3]);
+      assert.equal(res3.reusedCount, 0);
+      assert.equal(res3.computedCount, 3);
+
+      const { readFile } = await import("node:fs/promises");
+      const lines = (await readFile(logPath, "utf8"))
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => JSON.parse(line));
+      assert.equal(lines.length, 2);
+      assert.deepEqual(lines[0].units, passage1);
+      assert.equal(lines[0].device, "cpu");
+      assert.equal(lines[0].cpu_threads, 6);
+      assert.equal(lines[0].repo_id, "beileng/jev-novel-4-bf16");
+      assert.deepEqual(lines[1].units, passage2);
+
+      const stopped = await manager.stop();
+      assert.equal(stopped.status, "stopped");
+      assert.equal(stopped.downloaded, true);
+
+      // stop() clears cache so repeating passage1 sends a new request
+      const res4 = await manager.scoreUnitsDetailed(passage1);
+      assert.equal(res4.reusedCount, 0);
+      assert.equal(res4.computedCount, 3);
+      const linesAfterStop = (await readFile(logPath, "utf8"))
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => JSON.parse(line));
+      assert.equal(linesAfterStop.length, 3);
+    } finally {
+      await manager.dispose();
+    }
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
 });

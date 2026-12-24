@@ -6,14 +6,15 @@ import { fileURLToPath } from "node:url";
 const REQUIRED_MODEL_FILES = [
   "infer.py",
   "config.json",
-  "inference_config.json",
   "model.safetensors",
-  "head.safetensors",
   "tokenizer.json",
+  "tokenizer_config.json",
 ];
 
 const DEFAULT_SCRIPT_PATH = fileURLToPath(new URL("./serve_jev.py", import.meta.url));
-const DEFAULT_REPO_ID = "beileng/jev-novel-3-0.8b-fp8";
+const DEFAULT_REPO_ID = "beileng/jev-novel-4-bf16";
+const DEFAULT_MODEL_DIR_NAME = "jev-novel-4-bf16";
+const DEFAULT_CPU_THREADS = 6;
 
 export function isModelDownloaded(modelDir) {
   if (!modelDir) return false;
@@ -89,8 +90,13 @@ export function createJevManager(options = {}) {
   const scriptPath = options.scriptPath || DEFAULT_SCRIPT_PATH;
   const modelDir = options.modelDir
     || process.env.RENGE_JEV_MODEL_DIR
-    || (dataDir ? join(dataDir, "models", "jev-novel-3-0.8b-fp8") : "");
-  const device = options.device || process.env.RENGE_JEV_DEVICE || "cuda:0";
+    || (dataDir ? join(dataDir, "models", DEFAULT_MODEL_DIR_NAME) : "");
+  const device = options.device || process.env.RENGE_JEV_DEVICE || "cpu";
+  const rawCpuThreads = options.cpuThreads ?? process.env.RENGE_JEV_CPU_THREADS;
+  const parsedCpuThreads = Number.parseInt(String(rawCpuThreads ?? ""), 10);
+  const cpuThreads = Number.isInteger(parsedCpuThreads) && parsedCpuThreads > 0
+    ? parsedCpuThreads
+    : DEFAULT_CPU_THREADS;
   const repoId = options.repoId || DEFAULT_REPO_ID;
   const explicitPythonPath = options.pythonPath || process.env.RENGE_JEV_PYTHON || "";
 
@@ -103,16 +109,16 @@ export function createJevManager(options = {}) {
   let stderrTail = "";
   let startPromise = null;
   let stdoutBuffer = "";
-  const MAX_SCORE_CACHE = 4096;
-  const scoreCache = new Map();
+  const MAX_PASSAGE_CACHE = 256;
+  const passageCache = new Map();
 
-  function setCachedScore(key, value) {
-    if (typeof value !== "number" || !Number.isFinite(value)) return;
-    if (scoreCache.has(key)) scoreCache.delete(key);
-    scoreCache.set(key, value);
-    if (scoreCache.size > MAX_SCORE_CACHE) {
-      const oldestKey = scoreCache.keys().next().value;
-      if (oldestKey !== undefined) scoreCache.delete(oldestKey);
+  function setCachedPassage(key, values) {
+    if (!Array.isArray(values)) return;
+    if (passageCache.has(key)) passageCache.delete(key);
+    passageCache.set(key, [...values]);
+    if (passageCache.size > MAX_PASSAGE_CACHE) {
+      const oldestKey = passageCache.keys().next().value;
+      if (oldestKey !== undefined) passageCache.delete(oldestKey);
     }
   }
 
@@ -127,7 +133,7 @@ export function createJevManager(options = {}) {
       : ["python3", "python"];
     for (const cmd of candidates) {
       try {
-        const probe = spawnSync(cmd, ["-c", "import torch, transformers, safetensors"], {
+        const probe = spawnSync(cmd, ["-c", "import torch, transformers, safetensors; from transformers import ModernBertModel"], {
           timeout: 15_000,
           stdio: "ignore",
           windowsHide: true,
@@ -175,7 +181,9 @@ export function createJevManager(options = {}) {
       status,
       downloaded: isModelDownloaded(modelDir),
       modelDir,
+      repoId,
       device,
+      cpuThreads,
       port,
       pythonPath: cachedPython || "",
       error: lastError,
@@ -227,7 +235,7 @@ export function createJevManager(options = {}) {
     const pythonCmd = resolvePythonExecutable();
     if (!pythonCmd) {
       status = "error";
-      lastError = "未找到包含 torch/transformers/safetensors 的 Python 环境";
+      lastError = "未找到包含 torch/transformers(>=4.48)/safetensors 的 Python 环境";
       throw new Error(lastError);
     }
 
@@ -244,6 +252,7 @@ export function createJevManager(options = {}) {
       "--host", "127.0.0.1",
       "--port", "0",
       "--device", device,
+      "--cpu-threads", String(cpuThreads),
       "--repo-id", repoId,
     ];
     if (options.noAutoDownload) {
@@ -354,89 +363,77 @@ export function createJevManager(options = {}) {
     return getStatus();
   }
 
-  async function scoreUnitsDetailed(units, { batchSize = 120, timeoutMs = 180_000, signal } = {}) {
+  async function scoreUnitsDetailed(units, { timeoutMs = 180_000, signal } = {}) {
     if (!Array.isArray(units) || units.length === 0) {
       return { scores: [], reusedCount: 0, computedCount: 0, reusedFlags: [] };
     }
     const normalized = units.map((unit) => String(unit ?? ""));
-    const scores = new Array(normalized.length).fill(null);
-    const reusedFlags = new Array(normalized.length).fill(false);
-    const toCompute = [];
-    const pendingIndicesByText = new Map();
-    let reusedCount = 0;
-
-    for (let i = 0; i < normalized.length; i += 1) {
-      const text = normalized[i];
-      if (scoreCache.has(text)) {
-        const cached = scoreCache.get(text);
-        scoreCache.delete(text);
-        scoreCache.set(text, cached);
-        scores[i] = cached;
-        reusedFlags[i] = true;
-        reusedCount += 1;
-        continue;
-      }
-      if (pendingIndicesByText.has(text)) {
-        pendingIndicesByText.get(text).push(i);
-        reusedFlags[i] = true;
-        reusedCount += 1;
-        continue;
-      }
-      pendingIndicesByText.set(text, [i]);
-      toCompute.push(text);
+    const cacheKey = JSON.stringify(normalized);
+    if (passageCache.has(cacheKey)) {
+      const cached = passageCache.get(cacheKey);
+      passageCache.delete(cacheKey);
+      passageCache.set(cacheKey, cached);
+      return {
+        scores: [...cached],
+        reusedCount: normalized.length,
+        computedCount: 0,
+        reusedFlags: normalized.map(() => true),
+      };
     }
 
+    await start({ waitReady: true, timeoutMs: 600_000, signal });
+    if (signal?.aborted) throw createAbortError();
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref?.();
+    const onOuterAbort = () => controller.abort();
+    signal?.addEventListener("abort", onOuterAbort, { once: true });
+
+    const scores = new Array(normalized.length).fill(null);
     let computedCount = 0;
-    if (toCompute.length > 0) {
-      await start({ waitReady: true, timeoutMs: 600_000, signal });
-      const safeBatch = Math.max(1, batchSize);
-      for (let i = 0; i < toCompute.length; i += safeBatch) {
-        if (signal?.aborted) throw createAbortError();
-        const slice = toCompute.slice(i, i + safeBatch);
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        timer.unref?.();
-        const onOuterAbort = () => controller.abort();
-        signal?.addEventListener("abort", onOuterAbort, { once: true });
-        try {
-          const response = await fetch(`http://127.0.0.1:${port}/v1/score_units`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ units: slice }),
-            signal: controller.signal,
-          });
-          if (!response.ok) {
-            const text = await response.text().catch(() => "");
-            throw new Error(`jevnovel HTTP ${response.status}: ${text.slice(0, 200)}`);
-          }
-          const payload = await response.json();
-          const items = Array.isArray(payload?.items)
-            ? payload.items
-            : Array.isArray(payload?.sentences)
-              ? payload.sentences
-              : [];
-          for (let j = 0; j < slice.length; j += 1) {
-            const item = items[j];
-            const val = item?.bad;
-            const valid = typeof val === "number" && Number.isFinite(val) ? val : null;
-            const unitText = slice[j];
-            if (valid !== null) {
-              setCachedScore(unitText, valid);
-              computedCount += 1;
-            }
-            const indices = pendingIndicesByText.get(unitText) || [];
-            for (const idx of indices) {
-              scores[idx] = valid;
-            }
-          }
-        } finally {
-          clearTimeout(timer);
-          signal?.removeEventListener("abort", onOuterAbort);
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/v1/score_units`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ units: normalized }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        throw new Error(`jevnovel HTTP ${response.status}: ${text.slice(0, 200)}`);
+      }
+      const payload = await response.json();
+      const items = Array.isArray(payload?.items)
+        ? payload.items
+        : Array.isArray(payload?.sentences)
+          ? payload.sentences
+          : [];
+      for (let i = 0; i < normalized.length; i += 1) {
+        const item = items[i];
+        const val = item?.bad;
+        const valid = typeof val === "number" && Number.isFinite(val) ? val : null;
+        scores[i] = valid;
+        if (valid !== null) {
+          computedCount += 1;
         }
       }
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onOuterAbort);
     }
 
-    return { scores, reusedCount, computedCount, reusedFlags };
+    const allNonEmptyScored = normalized.every((text, i) => !text.trim() || scores[i] !== null);
+    if (computedCount > 0 && allNonEmptyScored) {
+      setCachedPassage(cacheKey, scores);
+    }
+
+    return {
+      scores,
+      reusedCount: 0,
+      computedCount,
+      reusedFlags: normalized.map(() => false),
+    };
   }
 
   async function scoreUnits(units, opts = {}) {
@@ -451,7 +448,7 @@ export function createJevManager(options = {}) {
     port = null;
     startedAt = 0;
     child = null;
-    scoreCache.clear();
+    passageCache.clear();
     if (proc) {
       await killProcessTree(proc);
     }
@@ -470,6 +467,8 @@ export function createJevManager(options = {}) {
     scoreUnits,
     scoreUnitsDetailed,
     modelDir,
+    repoId,
     device,
+    cpuThreads,
   };
 }
