@@ -1,0 +1,355 @@
+import { requestPocketReply, type PocketProvider } from "./pocketPhoneChat";
+import {
+  extractPocketJsonCandidates,
+  parsePocketHormoneFields,
+  parsePocketSemanticEmotionDelta,
+  pocketHormoneUpdatePrompt,
+  PocketWechatFormatError,
+  type PocketInnerState,
+  type PocketSemanticEmotionDelta,
+} from "./pocketPhoneInner";
+import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
+import type { PocketGender, PocketRequestMessage } from "./pocketPhoneState";
+import { formatPocketWechatTime } from "./pocketWechatClock";
+import { formatPocketCallDuration, type PocketCallTranscriptEntry } from "./pocketWechatMedia";
+
+export type PocketVoiceCallPhase = "dialing" | "connected" | "ended";
+export type PocketVoiceCallTurnMode = "pickup" | "reply" | "silence";
+
+export type PocketVoiceCallTurn = {
+  speech: string;
+  hangUp: boolean;
+  innerState: PocketInnerState;
+  emotionUpdate?: PocketSemanticEmotionDelta;
+};
+
+export type PocketVoiceCallState = {
+  callId: string;
+  contactId: string;
+  ownerId: string;
+  phase: PocketVoiceCallPhase;
+  startedAt: string;
+  connectedAt?: number;
+  durationSeconds: number;
+  muted: boolean;
+  speaker: boolean;
+  ttsEnabled: boolean;
+  minimized: boolean;
+  busy: boolean;
+  error: string;
+  endedReason?: "user" | "peer" | "cancelled";
+  transcript: Array<PocketCallTranscriptEntry & { id: string }>;
+  pendingMode?: PocketVoiceCallTurnMode;
+};
+
+export type PocketVoiceCallPromptOptions = {
+  userName: string;
+  charName: string;
+  mode: PocketVoiceCallTurnMode;
+  durationSeconds: number;
+  nowIso: string;
+  previousInnerState?: PocketInnerState;
+  prompts?: PocketPromptOverrides;
+};
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+function voiceCallPhaseRule(mode: PocketVoiceCallTurnMode, userName: string, durationSeconds: number): string {
+  if (mode === "pickup") {
+    return `【当前通话阶段：刚接通】「${userName}」刚给你打来微信语音电话，铃声刚停，你刚刚按下接听。像现实里接起电话那样自然开口（比如先应一声“喂？”、问怎么了或接上之前的事）。`;
+  }
+  if (mode === "silence") {
+    return `【当前通话阶段：对方沉默】已经通话 ${formatPocketCallDuration(durationSeconds)}，「${userName}」刚才有几秒钟没说话。像现实里打电话那样自然反应（比如轻轻喂一声确认信号、打趣、关心或顺着刚才的话题补一句）。`;
+  }
+  return `【当前通话阶段：通话进行中】已经通话 ${formatPocketCallDuration(durationSeconds)}。请直接回应「${userName}」刚才在电话里说的最后一句话。`;
+}
+
+export function buildPocketVoiceCallTaskPrompt(options: PocketVoiceCallPromptOptions): string {
+  const { userName, charName, mode, durationSeconds, nowIso, previousInnerState, prompts } = options;
+  return renderPocketPrompt("wechat.voiceCall", prompts, {
+    user: userName,
+    char: charName,
+    time: formatPocketWechatTime(nowIso),
+    phaseRule: voiceCallPhaseRule(mode, userName, durationSeconds),
+    hormones: pocketHormoneUpdatePrompt(previousInnerState, prompts),
+  });
+}
+
+export function buildPocketVoiceCallMessages(
+  baseMessages: PocketRequestMessage[],
+  transcript: PocketCallTranscriptEntry[],
+  taskOptions: PocketVoiceCallPromptOptions,
+): PocketRequestMessage[] {
+  const callMessages: PocketRequestMessage[] = transcript.map((entry, index) => ({
+    role: entry.role,
+    content: index === 0 ? `[当前微信语音通话实况]\n${entry.text}` : entry.text,
+  }));
+  return [
+    ...baseMessages,
+    ...callMessages,
+    { role: "user", content: buildPocketVoiceCallTaskPrompt(taskOptions) },
+  ];
+}
+
+function parseVoiceCallPayload(value: unknown, previous?: PocketInnerState): PocketVoiceCallTurn {
+  if (!isObject(value)) {
+    throw new PocketWechatFormatError("语音通话回复格式有误，请重试。");
+  }
+  const inner = isObject(value.innerState) ? value.innerState : {};
+  const rawSpeech = value.speech ?? value.text ?? value.reply ?? value["台词"] ?? value["说话内容"];
+  const fallbackTexts = Array.isArray(value.texts)
+    ? value.texts.filter((item): item is string => typeof item === "string" && !!item.trim()).join(" ")
+    : "";
+  const speech = (typeof rawSpeech === "string" && rawSpeech.trim() ? rawSpeech : fallbackTexts).trim();
+  if (!speech) {
+    throw new PocketWechatFormatError("这次没有生成通话台词，请重试。");
+  }
+  const rawMonologue = value.innerMonologue ?? value.inner_monologue ?? value.monologue ?? value["内心独白"] ?? inner.monologue;
+  const rawHormones = value.hormones ?? value.hormoneLevels ?? value.hormone_levels ?? value.hormoneState ?? value.hormone_state ?? value["激素状态"] ?? inner.hormones;
+  const hormones = parsePocketHormoneFields(rawHormones);
+  if (!hormones || typeof rawMonologue !== "string" || !rawMonologue.trim()) {
+    throw new PocketWechatFormatError("这次缺少内心独白或完整的 9 项激素状态，请重试。");
+  }
+  const emotionUpdate = parsePocketSemanticEmotionDelta(value);
+  return {
+    speech: speech.slice(0, 2000),
+    hangUp: value.hangUp === true || value.hang_up === true,
+    innerState: {
+      monologue: rawMonologue.trim().slice(0, 1600),
+      hormones,
+      updatedAt: new Date().toISOString(),
+      ...(previous?.monologue ? { previousHormones: previous.hormones } : {}),
+    },
+    ...(emotionUpdate ? { emotionUpdate } : {}),
+  };
+}
+
+export function parsePocketVoiceCallTurn(raw: string, previous?: PocketInnerState): PocketVoiceCallTurn {
+  const candidates = extractPocketJsonCandidates(raw);
+  let error = new PocketWechatFormatError("语音通话回复格式有误，请重试。");
+  for (const candidate of candidates) {
+    try {
+      return parseVoiceCallPayload(candidate, previous);
+    } catch (cause) {
+      if (cause instanceof PocketWechatFormatError) error = cause;
+      else throw cause;
+    }
+  }
+  throw error;
+}
+
+export async function requestPocketVoiceCallTurn(
+  provider: PocketProvider | undefined,
+  modelId: string,
+  messages: PocketRequestMessage[],
+  signal: AbortSignal,
+  previous?: PocketInnerState,
+  prompts?: PocketPromptOverrides,
+): Promise<PocketVoiceCallTurn> {
+  const raw = await requestPocketReply(provider, modelId, messages, signal, 4096);
+  try {
+    return parsePocketVoiceCallTurn(raw, previous);
+  } catch (error) {
+    if (!(error instanceof PocketWechatFormatError)) throw error;
+    signal.throwIfAborted();
+    const hormoneUpdate = pocketHormoneUpdatePrompt(previous, prompts);
+    const repairPrompt = [
+      "【微信语音通话格式补全任务：应用指令，不是用户说话】",
+      "上次生成未通过格式检查。请将下方待整理返回整理为严格合法的 JSON，保留实际口语台词与内心独白，不要添加动作旁白、表情符号或多余解释。",
+      `待整理返回：${JSON.stringify(raw)}`,
+      hormoneUpdate,
+      '只输出严格 JSON：{"speech":"角色亲口说出的口语回复","hangUp":false,"innerMonologue":"第一人称私密心理活动","hormones":{"dopamine":40,"serotonin":43,"endorphins":46,"oxytocin":49,"cortisol":52,"norepinephrine":55,"gaba":58,"sexHormones":61,"thyroid":64}}。',
+    ].join("\n");
+    const repaired = await requestPocketReply(
+      provider,
+      modelId,
+      [...messages, { role: "user", content: repairPrompt }],
+      signal,
+      4096,
+    );
+    return parsePocketVoiceCallTurn(repaired, previous);
+  }
+}
+
+export type PocketCallAudioController = {
+  startRingback: (speaker: boolean) => void;
+  setSpeaker: (speaker: boolean) => void;
+  stopRingback: () => void;
+  playConnectTone: (speaker: boolean) => void;
+  playHangupTone: (speaker: boolean) => void;
+  speak: (text: string, gender: PocketGender) => void;
+  stopSpeech: () => void;
+  dispose: () => void;
+};
+
+type AudioContextCtor = typeof AudioContext;
+
+export function createPocketCallAudio(): PocketCallAudioController {
+  let ctx: AudioContext | null = null;
+  let ringTimer: ReturnType<typeof setInterval> | null = null;
+  let activeGain: GainNode | null = null;
+  let activeOsc: OscillatorNode | null = null;
+  let activeToneTimer: ReturnType<typeof setTimeout> | null = null;
+  let currentSpeaker = false;
+
+  const ensureContext = (): AudioContext | null => {
+    if (typeof window === "undefined") return null;
+    try {
+      if (!ctx) {
+        const Ctor = (window.AudioContext || (window as unknown as { webkitAudioContext?: AudioContextCtor }).webkitAudioContext);
+        if (!Ctor) return null;
+        ctx = new Ctor();
+      }
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => {});
+      }
+      return ctx;
+    } catch {
+      return null;
+    }
+  };
+
+  const volumeFor = (speaker: boolean) => (speaker ? 0.068 : 0.032);
+
+  const stopActiveOsc = () => {
+    if (activeToneTimer) {
+      clearTimeout(activeToneTimer);
+      activeToneTimer = null;
+    }
+    const osc = activeOsc;
+    const gain = activeGain;
+    activeOsc = null;
+    activeGain = null;
+    if (gain && ctx) {
+      try {
+        const now = ctx.currentTime;
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setTargetAtTime(0.0001, now, 0.025);
+      } catch { /* Ignore closed context */ }
+    }
+    if (osc) {
+      try {
+        osc.stop((ctx?.currentTime ?? 0) + 0.08);
+      } catch { /* Already stopped */ }
+    }
+  };
+
+  const playSoftTone = (freq: number, durationMs: number, peak: number, startOffsetSec = 0) => {
+    const audio = ensureContext();
+    if (!audio) return;
+    try {
+      const now = audio.currentTime + startOffsetSec;
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), now + 0.03);
+      gain.gain.setValueAtTime(Math.max(0.0002, peak), now + durationMs / 1000 - 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + durationMs / 1000);
+      osc.connect(gain);
+      gain.connect(audio.destination);
+      osc.start(now);
+      osc.stop(now + durationMs / 1000 + 0.02);
+    } catch { /* Audio blocked or unsupported */ }
+  };
+
+  const ringOnce = () => {
+    const audio = ensureContext();
+    if (!audio) return;
+    stopActiveOsc();
+    try {
+      const now = audio.currentTime;
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      const peak = volumeFor(currentSpeaker);
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(450, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(peak, now + 0.04);
+      gain.gain.setValueAtTime(peak, now + 0.92);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.0);
+      osc.connect(gain);
+      gain.connect(audio.destination);
+      osc.start(now);
+      osc.stop(now + 1.04);
+      activeOsc = osc;
+      activeGain = gain;
+      activeToneTimer = setTimeout(() => {
+        if (activeOsc === osc) {
+          activeOsc = null;
+          activeGain = null;
+        }
+        activeToneTimer = null;
+      }, 1060);
+    } catch { /* Ignore */ }
+  };
+
+  const stopRingback = () => {
+    if (ringTimer) {
+      clearInterval(ringTimer);
+      ringTimer = null;
+    }
+    stopActiveOsc();
+  };
+
+  const stopSpeech = () => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+    } catch { /* Ignore */ }
+  };
+
+  return {
+    startRingback(speaker) {
+      currentSpeaker = speaker;
+      stopRingback();
+      ringOnce();
+      ringTimer = setInterval(ringOnce, 3600);
+    },
+    setSpeaker(speaker) {
+      currentSpeaker = speaker;
+      if (activeGain && ctx) {
+        try {
+          activeGain.gain.setTargetAtTime(volumeFor(speaker), ctx.currentTime, 0.04);
+        } catch { /* Ignore */ }
+      }
+    },
+    stopRingback,
+    playConnectTone(speaker) {
+      const peak = volumeFor(speaker) * 0.95;
+      playSoftTone(523.25, 110, peak, 0);
+      playSoftTone(659.25, 150, peak, 0.11);
+    },
+    playHangupTone(speaker) {
+      const peak = volumeFor(speaker) * 0.8;
+      playSoftTone(450, 120, peak, 0);
+      playSoftTone(450, 140, peak, 0.22);
+    },
+    speak(text, gender) {
+      if (typeof window === "undefined" || !("speechSynthesis" in window) || !text.trim()) return;
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = "zh-CN";
+        utterance.rate = 1.03;
+        utterance.pitch = gender === "male" ? 0.9 : 1.06;
+        const voices = window.speechSynthesis.getVoices?.() || [];
+        const zhVoice = voices.find(v => /^zh[-_]CN/i.test(v.lang)) || voices.find(v => /^zh/i.test(v.lang));
+        if (zhVoice) utterance.voice = zhVoice;
+        window.speechSynthesis.speak(utterance);
+      } catch { /* Ignore TTS errors */ }
+    },
+    stopSpeech,
+    dispose() {
+      stopRingback();
+      stopSpeech();
+      if (ctx) {
+        const old = ctx;
+        ctx = null;
+        try { void old.close().catch(() => {}); } catch { /* Ignore */ }
+      }
+    },
+  };
+}

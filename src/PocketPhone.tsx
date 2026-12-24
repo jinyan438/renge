@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useDesktopWindow } from "./NativeDesktopWindow";
-import { ArrowLeft, BatteryFull, CalendarDays, Check, ChevronRight, Compass, Globe, Heart, Image as ImageIcon, MapPin, MessageCircle, Mic, MoreHorizontal, Plus, Search, Send, Settings, Signal, Sparkles, Square, UserRound, UserRoundPlus, Users, Wallet, Wifi, X } from "lucide-react";
+import { ArrowLeft, BatteryFull, CalendarDays, Check, ChevronRight, Compass, Globe, Heart, Image as ImageIcon, MapPin, MessageCircle, Mic, MoreHorizontal, Phone, Plus, Search, Send, Settings, Signal, Sparkles, Square, UserRound, UserRoundPlus, Users, Wallet, Wifi, X } from "lucide-react";
 import type { CharacterCard } from "./characterCardUtils";
 import { PocketFriendPicker, type PocketFriendMode } from "./PocketFriendPicker";
 import { availablePocketFriends, pocketFriendName, type PocketFriendContextBuilder, type PocketFriendProfile } from "./pocketFriendGeneration";
@@ -19,15 +19,17 @@ import { getRedRoles } from "./pocketXiaohongshuGeneration";
 import type { RedActor, RedNote } from "./pocketXiaohongshuState";
 import { redContextConversation } from "./pocketXiaohongshuContext";
 import { addRedWechatFriend, syncRedWechatNicknames } from "./pocketXiaohongshuFriend";
-import { computePocketEmotionSnapshot, effectiveEmotionProfileForGender, normalizePocketEmotionProfile, randomPocketCycleStart } from "./pocketEmotionEngine";
+import { computePocketEmotionSnapshot, effectiveEmotionProfileForGender, finalizePocketEmotionTurn, normalizePocketEmotionProfile, randomPocketCycleStart } from "./pocketEmotionEngine";
 import { schedulePocketProactive, startPocketReply, withWechatTime as addWechatTime } from "./pocketWechatDelivery";
+import { PocketWechatCallOverlay, PocketWechatCallPill } from "./PocketWechatCallView";
+import { buildPocketVoiceCallMessages, createPocketCallAudio, requestPocketVoiceCallTurn, type PocketCallAudioController, type PocketVoiceCallState, type PocketVoiceCallTurnMode } from "./pocketWechatCall";
+import { appendPocketAttachment, editPocketBalance, pocketAttachmentContent, pocketMessagePreview, settlePocketTransfer, type PocketAttachment, type PocketCallTranscriptEntry } from "./pocketWechatMedia";
 import { changePocketBubble, describePocketBubble, pocketLastRound, readPocketChat, type PocketBubble } from "./pocketWechatActions";
 import { PocketBubbleContent, PocketBubbleMenu } from "./PocketBubbleMenu";
 import { PocketWechatIsland, UnreadBadge } from "./PocketWechatIsland";
 import { PocketPhoneInner } from "./PocketInnerDialog";
 import { PocketWechatWallet, type PocketWalletPage } from "./PocketWechatWallet";
 import { PocketWechatAttachDialog, PocketWechatMessage } from "./PocketWechatAttachments";
-import { appendPocketAttachment, editPocketBalance, pocketMessagePreview, settlePocketTransfer, type PocketAttachment } from "./pocketWechatMedia";
 import { ensurePocketWechatClock, pocketWechatMessageTime, pocketWechatNow, stampPocketWechatTimes } from "./pocketWechatClock";
 import { subscribePocketWechatClock } from "./pocketWechatClockSync";
 import { PocketCalendar } from "./PocketCalendar";
@@ -105,8 +107,24 @@ export function PocketPhone(props: PocketPhoneProps) {
   const [contactId, setContactId] = useState("");
   const [mePage, setMePage] = useState<PocketWalletPage>("me");
   const [attachOpen, setAttachOpen] = useState(false);
-  const [attachmentKind, setAttachmentKind] = useState<Exclude<PocketAttachment["kind"], "red_note"> | null>(null);
+  const [attachmentKind, setAttachmentKind] = useState<Exclude<PocketAttachment["kind"], "red_note" | "call"> | null>(null);
   const closeAttachment = useCallback(() => setAttachmentKind(null), []);
+  const [activeCall, setActiveCall] = useState<PocketVoiceCallState | null>(null);
+  const activeCallRef = useRef<PocketVoiceCallState | null>(null);
+  activeCallRef.current = activeCall;
+  const callAudioRef = useRef<PocketCallAudioController | null>(null);
+  const savedCallIdsRef = useRef<Set<string>>(new Set());
+  const getCallAudio = () => {
+    if (!callAudioRef.current) callAudioRef.current = createPocketCallAudio();
+    return callAudioRef.current;
+  };
+  const patchCall = (callId: string, patch: Partial<PocketVoiceCallState> | ((prev: PocketVoiceCallState) => PocketVoiceCallState)) => {
+    const prev = activeCallRef.current;
+    if (!prev || prev.callId !== callId) return;
+    const next = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
+    activeCallRef.current = next;
+    setActiveCall(next);
+  };
   const [redInitialNoteId, setRedInitialNoteId] = useState("");
   const clearRedInitialNote = useCallback(() => setRedInitialNoteId(""), []);
   const [query, setQuery] = useState("");
@@ -147,7 +165,18 @@ export function PocketPhone(props: PocketPhoneProps) {
   const setError = (key: string, message: string) => setPocketRuntimeError(props.sessionId, key, message);
   const setMomentFeedback = (message: string) => setPocketRuntimeMomentFeedback(props.sessionId, message);
   const innerPerson = state.contacts.find(person => person.id === innerPersonId) || (activeContact && isPocketGroup(activeContact) ? activeContact.members.find(person => person.id === innerPersonId) : undefined);
-  const modalOpen = !!(editor || groupEditor || confirmation || innerPerson || attachmentKind || bubble);
+  const callContact = activeCall ? state.contacts.find(person => person.id === activeCall.contactId) : undefined;
+  const callMood = callContact && !callContact.syncedOwnerId && callContact.innerState?.hormones
+    ? computePocketEmotionSnapshot(
+      callContact.innerState.hormones,
+      callContact.innerState.emotion,
+      effectiveEmotionProfileForGender(callContact.emotionProfile, resolvePocketGender(callContact.gender, callContact.personality, callContact.avatar)),
+      wechatNow.toISOString(),
+      callContact.personality,
+      callContact.innerState.emotion?.lastAt || callContact.innerState.updatedAt,
+    )
+    : undefined;
+  const modalOpen = !!(editor || groupEditor || confirmation || innerPerson || attachmentKind || bubble || (activeCall && !activeCall.minimized));
   const activeContactMood = activeContact && !isPocketGroup(activeContact) && !activeContact.syncedOwnerId && activeContact.innerState?.hormones
     ? computePocketEmotionSnapshot(
       activeContact.innerState.hormones,
@@ -231,6 +260,13 @@ export function PocketPhone(props: PocketPhoneProps) {
     setApp("profile");
   }
   function switchOwner(id: string) {
+    if (activeCallRef.current) {
+      abortPocketTask(props.sessionId, `call:${activeCallRef.current.contactId}`);
+      callAudioRef.current?.stopRingback();
+      callAudioRef.current?.stopSpeech();
+      activeCallRef.current = null;
+      setActiveCall(null);
+    }
     abortPocketTasksForOwnerSwitch(props.sessionId);
     for (const key of Object.keys(runtime.errors)) setError(key, "");
     setMomentFeedback("");
@@ -280,6 +316,23 @@ export function PocketPhone(props: PocketPhoneProps) {
     };
   }, [runtime, app, contactId, ownerId, modalOpen, phoneDocument]);
   useEffect(() => { const timer = setInterval(() => setNow(new Date()), 15000); return () => clearInterval(timer); }, []);
+  useEffect(() => {
+    if (!activeCall || activeCall.phase !== "connected" || !activeCall.connectedAt) return;
+    const connectedAt = activeCall.connectedAt;
+    const callId = activeCall.callId;
+    const timer = setInterval(() => {
+      patchCall(callId, { durationSeconds: Math.max(0, Math.floor((Date.now() - connectedAt) / 1000)) });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [activeCall?.callId, activeCall?.phase, activeCall?.connectedAt]);
+  useEffect(() => {
+    return () => {
+      const current = activeCallRef.current;
+      if (current) abortPocketTask(props.sessionId, `call:${current.contactId}`);
+      callAudioRef.current?.dispose();
+      callAudioRef.current = null;
+    };
+  }, [props.sessionId]);
   useEffect(() => subscribePocketRuntime(props.sessionId, () => setRuntimeTick(tick => tick + 1)), [props.sessionId]);
   useEffect(() => subscribePocketStorageUpdates(detail => {
     if (detail.kind !== "phone" || detail.sessionId !== props.sessionId || detail.state === rootRef.current) return;
@@ -654,6 +707,285 @@ export function PocketPhone(props: PocketPhoneProps) {
     if (contact) startPocketReply(props, contact, { ownerId, prompts: promptsRef.current, regenerate });
   }
 
+  function persistCallRecord(
+    call: PocketVoiceCallState,
+    status: "completed" | "cancelled" | "ended_by_peer",
+    durationSeconds: number,
+    transcript: PocketCallTranscriptEntry[],
+  ) {
+    if (savedCallIdsRef.current.has(call.callId)) return;
+    savedCallIdsRef.current.add(call.callId);
+    const contact = stateRef.current.contacts.find(item => item.id === call.contactId);
+    if (!contact) return;
+    const id = pocketId();
+    const attachment: Extract<PocketAttachment, { kind: "call" }> = {
+      kind: "call",
+      status,
+      durationSeconds: Math.max(0, Math.floor(durationSeconds)),
+      callerName: nickname,
+      calleeName: pocketDisplayName(contact),
+      transcript: transcript.map(({ role, text, createdAt }) => ({ role, text, createdAt })),
+    };
+    const message: PocketMessage = {
+      id,
+      role: "user",
+      content: pocketAttachmentContent(attachment, id),
+      attachment,
+      createdAt: new Date().toISOString(),
+    };
+    commitPocketRootState(props.sessionId, view => ({
+      ...view,
+      contacts: view.contacts.map(item => item.id === call.contactId ? { ...item, messages: [...item.messages, message] } : item),
+    }), { ownerId: call.ownerId, userProfile: props.userProfile });
+  }
+
+  function runVoiceCallTurn(callId: string, mode: PocketVoiceCallTurnMode, transcriptSnapshot: PocketCallTranscriptEntry[]) {
+    const call = activeCallRef.current;
+    if (!call || call.callId !== callId) return;
+    const contact = stateRef.current.contacts.find(item => item.id === call.contactId);
+    if (!contact) return;
+    const activeOwnerId = call.ownerId;
+    const activeUserProfile = props.userProfile;
+    const activePrompts = promptsRef.current;
+    const activeProvider = selection.provider;
+    const activeModelId = selection.modelId;
+    const startedMs = Date.now();
+    const taskKey = `call:${contact.id}`;
+    const durationSeconds = call.connectedAt ? Math.max(0, Math.floor((Date.now() - call.connectedAt) / 1000)) : 0;
+
+    if (!activeProvider?.apiBaseUrl.trim() || !activeModelId.trim()) {
+      getCallAudio().stopRingback();
+      patchCall(callId, { busy: false, error: "先到手机设置选择聊天模型，就可以给 TA 打电话啦。", pendingMode: mode });
+      return;
+    }
+
+    patchCall(callId, { busy: true, error: "", pendingMode: mode });
+    abortPocketTask(props.sessionId, taskKey);
+
+    const userPub = rootRef.current.settings.userProfile;
+    const userPromptInfo = owner ? {
+      nickname: pocketDisplayName(owner),
+      bio: owner.personality,
+      uid: resolvePocketUid(owner.id, owner.uid),
+      gender: resolvePocketGender(owner.gender, owner.personality, owner.avatar),
+      age: owner.age,
+      birthday: owner.birthday,
+      zodiac: owner.zodiac ?? owner.emotionProfile?.zodiac,
+      signature: owner.signature,
+    } : {
+      nickname: rootRef.current.settings.nickname.trim() || activeUserProfile.nickname.trim() || "小小的我",
+      bio: activeUserProfile.bio,
+      sendAppBio: activeUserProfile.sendToAi,
+      uid: resolvePocketUid("pocket:real-user", userPub?.uid),
+      gender: userPub?.gender,
+      age: userPub?.age,
+      birthday: userPub?.birthday,
+      zodiac: userPub?.zodiac ?? zodiacFromBirthday(userPub?.birthday),
+      signature: userPub?.signature,
+    };
+
+    const nowIso = pocketWechatNow(rootRef.current.wechatClock!);
+    const baseMessages = withWechatTime(buildConversation(props.sessionId, contact, userPromptInfo, "continue"));
+    const requestMessages = buildPocketVoiceCallMessages(baseMessages, transcriptSnapshot, {
+      userName: userPromptInfo.nickname,
+      charName: pocketDisplayName(contact),
+      mode,
+      durationSeconds,
+      nowIso,
+      previousInnerState: contact.innerState,
+      prompts: activePrompts,
+    });
+
+    runPocketTask(props.sessionId, taskKey, { ownerId: activeOwnerId }, async ({ signal }) => {
+      const timeout = setTimeout(() => abortPocketTask(props.sessionId, taskKey, new Error("对方暂时没接通，请重试。")), 120000);
+      try {
+        const turn = await requestPocketVoiceCallTurn(activeProvider, activeModelId, requestMessages, signal, contact.innerState, activePrompts);
+        if (signal.aborted || activeCallRef.current?.callId !== callId) return;
+
+        if (mode === "pickup") {
+          const waitMs = Math.max(0, 650 - (Date.now() - startedMs));
+          if (waitMs > 0) {
+            await new Promise<void>(resolve => {
+              const t = setTimeout(resolve, waitMs);
+              signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
+            });
+          }
+          if (signal.aborted || activeCallRef.current?.callId !== callId) return;
+        }
+
+        const nowTime = new Date().toISOString();
+        const actorGender = resolvePocketGender(contact.gender, contact.personality, contact.avatar);
+        const latestNowIso = pocketWechatNow(rootRef.current.wechatClock!);
+        const updatedInnerState = {
+          ...turn.innerState,
+          emotion: finalizePocketEmotionTurn(contact.innerState?.emotion, turn.innerState.hormones, {
+            nowIso: latestNowIso,
+            profile: effectiveEmotionProfileForGender(contact.emotionProfile, actorGender),
+            personalityText: contact.personality,
+            previousHormones: contact.innerState?.monologue ? contact.innerState.hormones : undefined,
+            relationDelta: turn.emotionUpdate?.relationDelta,
+            bodyDelta: turn.emotionUpdate?.bodyDelta,
+            fear: turn.emotionUpdate?.fear,
+            trigger: turn.emotionUpdate?.trigger,
+          }),
+        };
+
+        commitPocketRootState(props.sessionId, view => ({
+          ...view,
+          contacts: view.contacts.map(item => item.id === contact.id ? {
+            ...item,
+            innerState: updatedInnerState,
+            innerHistory: [
+              ...(item.innerHistory || []),
+              {
+                id: pocketId(),
+                content: updatedInnerState.monologue,
+                createdAt: updatedInnerState.updatedAt,
+                wechatTime: latestNowIso,
+                speaker: { id: item.id, name: pocketDisplayName(item), avatar: item.avatar },
+              },
+            ],
+          } : item),
+        }), { ownerId: activeOwnerId, userProfile: activeUserProfile });
+
+        const latestCall = activeCallRef.current;
+        if (!latestCall || latestCall.callId !== callId) return;
+        const audio = getCallAudio();
+        const nextTranscript = [...latestCall.transcript, { id: pocketId(), role: "assistant" as const, text: turn.speech, createdAt: nowTime }];
+        const connectedAt = latestCall.connectedAt ?? Date.now();
+        const nextDuration = Math.max(0, Math.floor((Date.now() - connectedAt) / 1000));
+
+        if (mode === "pickup") {
+          audio.stopRingback();
+          audio.playConnectTone(latestCall.speaker);
+        }
+        if (latestCall.ttsEnabled) {
+          audio.speak(turn.speech, actorGender);
+        }
+
+        if (turn.hangUp) {
+          audio.playHangupTone(latestCall.speaker);
+          patchCall(callId, {
+            phase: "ended",
+            endedReason: "peer",
+            busy: false,
+            error: "",
+            connectedAt,
+            durationSeconds: nextDuration,
+            transcript: nextTranscript,
+            pendingMode: undefined,
+          });
+          persistCallRecord(latestCall, "ended_by_peer", nextDuration, nextTranscript);
+        } else {
+          patchCall(callId, {
+            phase: "connected",
+            busy: false,
+            error: "",
+            connectedAt,
+            durationSeconds: nextDuration,
+            transcript: nextTranscript,
+            pendingMode: undefined,
+          });
+        }
+      } catch (error) {
+        if (activeCallRef.current?.callId !== callId) return;
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        if (!signal.aborted || signal.reason instanceof Error && signal.reason.name !== "AbortError") {
+          getCallAudio().stopRingback();
+          patchCall(callId, {
+            busy: false,
+            error: error instanceof Error ? error.message : "暂时没有接通，请重试。",
+          });
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    });
+  }
+
+  function startVoiceCall(contact: PocketContact) {
+    if (activeCallRef.current && activeCallRef.current.contactId === contact.id && activeCallRef.current.phase !== "ended") {
+      patchCall(activeCallRef.current.callId, { minimized: false });
+      return;
+    }
+    if (activeCallRef.current) {
+      hangUpVoiceCall();
+    }
+    abortPocketTask(props.sessionId, contact.id);
+    const callId = pocketId();
+    const call: PocketVoiceCallState = {
+      callId,
+      contactId: contact.id,
+      ownerId,
+      phase: "dialing",
+      startedAt: new Date().toISOString(),
+      durationSeconds: 0,
+      muted: false,
+      speaker: false,
+      ttsEnabled: false,
+      minimized: false,
+      busy: true,
+      error: "",
+      transcript: [],
+      pendingMode: "pickup",
+    };
+    activeCallRef.current = call;
+    setActiveCall(call);
+    if (canChat) getCallAudio().startRingback(false);
+    runVoiceCallTurn(callId, "pickup", []);
+  }
+
+  function sendVoiceCallUtterance(text: string) {
+    const call = activeCallRef.current;
+    if (!call || call.phase !== "connected" || call.busy) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const entry = { id: pocketId(), role: "user" as const, text: trimmed, createdAt: new Date().toISOString() };
+    const nextTranscript = [...call.transcript, entry];
+    patchCall(call.callId, { muted: false, transcript: nextTranscript, error: "" });
+    runVoiceCallTurn(call.callId, "reply", nextTranscript);
+  }
+
+  function nudgeVoiceCallSilence() {
+    const call = activeCallRef.current;
+    if (!call || call.phase !== "connected" || call.busy) return;
+    runVoiceCallTurn(call.callId, "silence", call.transcript);
+  }
+
+  function stopVoiceCallTurn() {
+    const call = activeCallRef.current;
+    if (!call) return;
+    abortPocketTask(props.sessionId, `call:${call.contactId}`);
+    getCallAudio().stopRingback();
+    getCallAudio().stopSpeech();
+    patchCall(call.callId, { busy: false });
+  }
+
+  function retryVoiceCallTurn() {
+    const call = activeCallRef.current;
+    if (!call || call.phase === "ended") return;
+    const mode = call.pendingMode || (call.phase === "dialing" ? "pickup" : call.transcript.at(-1)?.role === "user" ? "reply" : "silence");
+    if (mode === "pickup" && canChat) getCallAudio().startRingback(call.speaker);
+    runVoiceCallTurn(call.callId, mode, call.transcript);
+  }
+
+  function hangUpVoiceCall() {
+    const call = activeCallRef.current;
+    if (!call) return;
+    abortPocketTask(props.sessionId, `call:${call.contactId}`);
+    const audio = getCallAudio();
+    audio.stopRingback();
+    audio.stopSpeech();
+    if (call.phase !== "ended") {
+      audio.playHangupTone(call.speaker);
+      const isCancelled = call.phase === "dialing";
+      const duration = isCancelled || !call.connectedAt ? 0 : Math.max(0, Math.floor((Date.now() - call.connectedAt) / 1000));
+      persistCallRecord(call, isCancelled ? "cancelled" : "completed", duration, call.transcript);
+    }
+    activeCallRef.current = null;
+    setActiveCall(null);
+  }
+
   function settleTransfer(messageId: string, action: "received" | "returned") {
     try {
       updateState(previous => settlePocketTransfer(previous, contactId, messageId, action, "user"));
@@ -731,7 +1063,7 @@ export function PocketPhone(props: PocketPhoneProps) {
     <div className="pocket-stage">
       <div className={`pocket-device theme-${state.settings.theme}${state.settings.largeText ? " large-text" : ""}`} style={{ "--pocket-swatch": currentTheme.color } as CSSProperties}>
         <div className="pocket-side-button" aria-hidden="true" />
-        <div className={`pocket-screen app-${app}`}>
+        <div className={`pocket-screen app-${app}${activeCall && !activeCall.minimized ? " has-voice-call" : ""}`}>
           <div className="pocket-status"><span>{formatTime(wechatNow.toISOString())}</span><PocketWechatIsland chats={conversations} unread={modalOpen ? 0 : unread} onOpen={openContact} /><span aria-label="信号良好，电量充足"><Signal size={12} /><Wifi size={12} /><BatteryFull size={17} /></span></div>
           {(storageWarning || promptSettings.storageWarning || friendLibrary.storageWarning) && <div className="pocket-storage-warning" role="alert">{[storageWarning, promptSettings.storageWarning, friendLibrary.storageWarning].filter(Boolean).join(" ")}</div>}
           <div className="pocket-content" key={app} inert={modalOpen}>
@@ -796,6 +1128,7 @@ export function PocketPhone(props: PocketPhoneProps) {
                   <button type="button" disabled={isContactPending(`generate:${owner.id}`)} aria-label="生成聊天记录" title={isContactPending(`generate:${owner.id}`) ? "正在生成…" : "生成私聊和群聊记录"} aria-busy={isContactPending(`generate:${owner.id}`)} onClick={() => void generateCharacterWechat()}><Sparkles size={20} /></button>
                 </>}
                 {!activeContact && tab !== "discover" && <button type="button" onClick={() => editGroup()} aria-label="发起群聊" title="发起群聊"><Users size={20} /></button>}
+                {activeContact && !isPocketGroup(activeContact) && <button type="button" className="pocket-wechat-call-btn" onClick={() => startVoiceCall(activeContact)} aria-label="语音通话" title="语音通话"><Phone size={18} /></button>}
                 {(activeContact || tab !== "discover") && <button type="button" onClick={() => activeContact ? isPocketGroup(activeContact) ? editGroup(activeContact) : editContact(activeContact) : addContact()} disabled={!!activeContact && !isPocketGroup(activeContact) && !!activeContact.syncedOwnerId} title={activeContact && !isPocketGroup(activeContact) && activeContact.syncedOwnerId ? "用户资料与聊天跟随你的手机同步" : undefined} aria-label={activeContact ? isPocketGroup(activeContact) ? "群聊设置" : "编辑联系人" : "添加联系人"}>{activeContact ? <MoreHorizontal size={22} /> : <Plus size={22} />}</button>}
               </header>}
               {owner && !activeContact && tab !== "me" && errors.generation && <p className="pocket-generation-error" role="alert">{errors.generation}</p>}
@@ -889,7 +1222,7 @@ export function PocketPhone(props: PocketPhoneProps) {
             <button type="submit" className="pocket-primary"><Heart size={16} />{editor.id ? "保存小档案" : "添加到通讯录"}</button>
             </>}
             {editorError && <p className="pocket-editor-error" role="alert">{editorError}</p>}
-            {editor.id && <div className="pocket-contact-actions"><button type="button" disabled={isContactPending(editor.id)} onClick={() => { const id = editor.id!; setConfirmation({ title: "清空这段聊天？", description: "联系人会保留，微信及当前会话中的对应记录将清空，无法恢复。", action: () => { updateContact(id, contact => resetPocketContactChat(contact, nickname)); setError(id, ""); setEditor(null); } }); }}>清空聊天</button><button type="button" disabled={isContactPending(editor.id)} onClick={() => { const id = editor.id!; setConfirmation({ title: "删除这位联系人？", description: "这位朋友和你们的聊天记录将从手机及当前会话中删除。", action: () => { updateState(previous => ({ ...previous, contacts: previous.contacts.filter(contact => contact.id !== id) })); setContactId(""); setEditor(null); } }); }}>删除联系人</button></div>}
+            {editor.id && <div className="pocket-contact-actions"><button type="button" disabled={isContactPending(editor.id)} onClick={() => { const id = editor.id!; setConfirmation({ title: "清空这段聊天？", description: "联系人会保留，微信及当前会话中的对应记录将清空，无法恢复。", action: () => { updateContact(id, contact => resetPocketContactChat(contact, nickname)); setError(id, ""); setEditor(null); } }); }}>清空聊天</button><button type="button" disabled={isContactPending(editor.id)} onClick={() => { const id = editor.id!; setConfirmation({ title: "删除这位联系人？", description: "这位朋友和你们的聊天记录将从手机及当前会话中删除。", action: () => { if (activeCallRef.current?.contactId === id) { abortPocketTask(props.sessionId, `call:${id}`); callAudioRef.current?.stopRingback(); callAudioRef.current?.stopSpeech(); activeCallRef.current = null; setActiveCall(null); } updateState(previous => ({ ...previous, contacts: previous.contacts.filter(contact => contact.id !== id) })); setContactId(""); setEditor(null); } }); }}>删除联系人</button></div>}
           </form></div>}
           {groupEditor && <div className="pocket-sheet-backdrop"><form ref={editorRef} className="pocket-sheet pocket-scroll" inert={confirmation ? true : undefined} role="dialog" aria-modal="true" aria-labelledby="pocket-group-title" onSubmit={saveGroup}>
             <header><h3 id="pocket-group-title">{groupEditor.id ? "群聊设置" : "发起群聊"}</h3><button type="button" aria-label="关闭群聊设置" onClick={() => setGroupEditor(null)}><X size={18} /></button></header>
@@ -919,6 +1252,47 @@ export function PocketPhone(props: PocketPhoneProps) {
               setBubble(null);
             }}
           />}
+          {activeCall && callContact && activeCall.minimized && (
+            <PocketWechatCallPill
+              call={activeCall}
+              contactName={pocketDisplayName(callContact)}
+              contactAvatar={callContact.avatar}
+              onRestore={() => patchCall(activeCall.callId, { minimized: false })}
+            />
+          )}
+          {activeCall && callContact && !activeCall.minimized && (
+            <PocketWechatCallOverlay
+              call={activeCall}
+              contactName={pocketDisplayName(callContact)}
+              contactAvatar={callContact.avatar}
+              moodLabel={callMood?.outer}
+              moodTone={callMood?.tone}
+              canChat={canChat}
+              onMinimize={() => patchCall(activeCall.callId, { minimized: true })}
+              onToggleMute={() => patchCall(activeCall.callId, prev => ({ ...prev, muted: !prev.muted }))}
+              onToggleSpeaker={() => {
+                const next = !activeCall.speaker;
+                getCallAudio().setSpeaker(next);
+                patchCall(activeCall.callId, { speaker: next });
+              }}
+              onToggleTts={() => {
+                const next = !activeCall.ttsEnabled;
+                if (!next) getCallAudio().stopSpeech();
+                patchCall(activeCall.callId, { ttsEnabled: next });
+              }}
+              onHangUp={hangUpVoiceCall}
+              onSend={sendVoiceCallUtterance}
+              onNudgeSilence={nudgeVoiceCallSilence}
+              onStopTurn={stopVoiceCallTurn}
+              onRetry={retryVoiceCallTurn}
+              onOpenSettings={() => {
+                patchCall(activeCall.callId, { minimized: true });
+                setApp("settings");
+              }}
+              onInspectInner={() => setInnerPersonId(callContact.id)}
+              onCloseEnded={hangUpVoiceCall}
+            />
+          )}
           {innerPerson && <PocketPhoneInner
             person={innerPerson}
             history={[...state.contacts, ...state.groups].flatMap(chat => (chat.innerHistory || [])

@@ -5,6 +5,7 @@ import { isPocketGroup, pocketDisplayName, type PocketConversation, type PocketM
 import { persistPocketPhotoDataUrl } from "./pocketPhoneStorage";
 import { PocketWechatVoiceGlyph } from "./PocketWechatVoiceGlyph";
 import { PocketWechatLocation } from "./PocketWechatLocation";
+import { PocketWechatCallBubble } from "./PocketWechatCallView";
 
 export function PocketWechatMessage({ message, onVoice, onTransfer, onOpenRedNote }: { message: PocketMessage; onVoice: () => void; onTransfer: (action: "received" | "returned") => void; onOpenRedNote?: (noteId: string) => void }) {
   const attachment = message.attachment;
@@ -18,6 +19,7 @@ export function PocketWechatMessage({ message, onVoice, onTransfer, onOpenRedNot
   }, [zoomed]);
   if (!attachment) return <div className="pocket-message-bubble">{message.content}</div>;
   if (attachment.kind === "location") return <PocketWechatLocation location={attachment} />;
+  if (attachment.kind === "call") return <PocketWechatCallBubble attachment={attachment} outgoing={message.role === "user"} />;
   if (attachment.kind === "red_note") {
     const clickable = Boolean(onOpenRedNote && attachment.noteId);
     const body = (
@@ -60,7 +62,7 @@ export async function readPocketPhoto(file: File): Promise<string> {
   } finally { bitmap.close(); }
 }
 
-export function PocketWechatAttachDialog({ kind, conversation, balance, onSend, onClose }: { kind: Exclude<PocketAttachment["kind"], "red_note">; conversation: PocketConversation; balance: number; onSend: (attachment: PocketAttachment) => void; onClose: () => void }) {
+export function PocketWechatAttachDialog({ kind, conversation, balance, onSend, onClose }: { kind: Exclude<PocketAttachment["kind"], "red_note" | "call">; conversation: PocketConversation; balance: number; onSend: (attachment: PocketAttachment) => void; onClose: () => void }) {
   const [amount, setAmount] = useState(""); const [text, setText] = useState(""); const [seconds, setSeconds] = useState("2");
   const [locationName, setLocationName] = useState("");
   const [recipientId, setRecipientId] = useState(isPocketGroup(conversation) ? conversation.members[0]?.id || "" : conversation.id);

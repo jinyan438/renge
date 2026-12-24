@@ -69,7 +69,7 @@ export function PocketBubbleMenu({ message, content, busy, favorite, onFavorite,
           <button type="button" onClick={onFavorite}><Star fill={favorite ? "currentColor" : "none"} />{favorite ? "取消收藏" : "加入收藏"}</button>
           {!message.attachment && !transfer && <button type="button" disabled={busy} onClick={() => setEditing(true)}><Pencil />编辑文本</button>}
           {onRegenerate && <button type="button" disabled={busy} onClick={onRegenerate}><RefreshCw />重说</button>}
-          {message.role === "user" && !transfer && <button type="button" disabled={busy} onClick={() => onChange({ kind: "recall" })}><Undo2 />撤回</button>}
+          {message.role === "user" && !transfer && message.attachment?.kind !== "call" && <button type="button" disabled={busy} onClick={() => onChange({ kind: "recall" })}><Undo2 />撤回</button>}
         </>}
         <button type="button" className="is-danger" disabled={busy || pending} title={pending ? "待处理的转账不能删除" : undefined} onClick={() => onChange({ kind: "delete" })}><Trash2 />删除</button>
       </div>}

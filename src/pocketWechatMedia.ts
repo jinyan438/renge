@@ -3,12 +3,23 @@ import { pocketWechatNow } from "./pocketWechatClock.ts";
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
 import type { PocketConversation, PocketGroupMember, PocketMessage, PocketState } from "./pocketPhoneState";
 
+export type PocketCallTranscriptEntry = { role: "user" | "assistant"; text: string; createdAt: string };
 export type PocketAttachment =
   | { kind: "transfer"; amount: number; note: string; status: "pending" | "received" | "returned"; recipientId?: string; recipientName?: string }
   | { kind: "image"; description: string; url?: string }
   | { kind: "location"; name: string; address: string }
   | { kind: "voice"; text: string; seconds: number; shown?: boolean }
-  | { kind: "red_note"; noteId: string; title: string; author: string; excerpt: string; coverUrl?: string };
+  | { kind: "red_note"; noteId: string; title: string; author: string; excerpt: string; coverUrl?: string }
+  | { kind: "call"; status: "completed" | "cancelled" | "ended_by_peer"; durationSeconds: number; callerName?: string; calleeName?: string; transcript: PocketCallTranscriptEntry[] };
+export function formatPocketCallDuration(seconds: number): string {
+  const total = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const hours = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const mm = String(mins).padStart(2, "0");
+  const ss = String(secs).padStart(2, "0");
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
 export type PocketWalletEntry = { id: string; kind: "edit" | "send" | "receive" | "refund"; amount: number; balance: number; title: string; createdAt: string; wechatTime?: string };
 export type PocketWallet = { balance: number; bills: PocketWalletEntry[] };
 const MAX_MONEY = 999999999.99;
@@ -57,6 +68,27 @@ export function normalizePocketAttachment(value: unknown): PocketAttachment | un
     excerpt: typeof value.excerpt === "string" ? value.excerpt.trim().slice(0, 400) : "",
     ...(safePocketImageUrl(value.coverUrl) ? { coverUrl: safePocketImageUrl(value.coverUrl) } : {}),
   };
+  if (value.kind === "call" && ["completed", "cancelled", "ended_by_peer"].includes(String(value.status)) && typeof value.durationSeconds === "number" && Number.isFinite(value.durationSeconds)) {
+    const durationSeconds = Math.max(0, Math.min(86400, Math.floor(value.durationSeconds)));
+    const transcript: PocketCallTranscriptEntry[] = (Array.isArray(value.transcript) ? value.transcript : []).slice(0, 200).flatMap(entry => {
+      if (!object(entry) || !["user", "assistant"].includes(String(entry.role)) || typeof entry.text !== "string" || !entry.text.trim()) return [];
+      return [{
+        role: entry.role as "user" | "assistant",
+        text: entry.text.trim().slice(0, 2000),
+        createdAt: typeof entry.createdAt === "string" ? entry.createdAt : "",
+      }];
+    });
+    const callerName = typeof value.callerName === "string" && value.callerName.trim() ? value.callerName.trim().slice(0, 30) : undefined;
+    const calleeName = typeof value.calleeName === "string" && value.calleeName.trim() ? value.calleeName.trim().slice(0, 30) : undefined;
+    return {
+      kind: "call",
+      status: value.status as "completed" | "cancelled" | "ended_by_peer",
+      durationSeconds,
+      ...(callerName ? { callerName } : {}),
+      ...(calleeName ? { calleeName } : {}),
+      transcript,
+    };
+  }
 }
 
 export function pocketAttachmentContent(attachment: PocketAttachment, id: string) {
@@ -64,12 +96,20 @@ export function pocketAttachmentContent(attachment: PocketAttachment, id: string
   if (attachment.kind === "voice") return `[语音 ${attachment.seconds}秒：${attachment.text}]`;
   if (attachment.kind === "location") return `[位置：${attachment.name}${attachment.address ? ` · ${attachment.address}` : ""}]`;
   if (attachment.kind === "red_note") return `[小红书分享：《${attachment.title}》 · 作者：${attachment.author}${attachment.excerpt ? ` · ${attachment.excerpt}` : ""}]`;
+  if (attachment.kind === "call") {
+    if (attachment.status === "cancelled") return "[微信语音通话 · 已取消]";
+    const header = `[微信语音通话 · 时长 ${formatPocketCallDuration(attachment.durationSeconds)}${attachment.status === "ended_by_peer" ? " · 对方已挂断" : ""}]`;
+    if (!attachment.transcript.length) return header;
+    const lines = attachment.transcript.map(entry => `${entry.role === "user" ? (attachment.callerName || "我") : (attachment.calleeName || "对方")}：${entry.text}`);
+    return `${header}\n${lines.join("\n")}`;
+  }
   return `[微信转账 ¥${formatPocketMoney(attachment.amount)}${attachment.note ? ` · ${attachment.note}` : ""}${attachment.recipientName ? ` · 收款人：${attachment.recipientName}` : ""} · ${attachment.status === "received" ? "已收款" : attachment.status === "returned" ? "已退还" : "待收款"} · 编号：${id}]`;
 }
 export function pocketMessagePreview(message: PocketMessage) {
   if (!message.attachment) return message.content;
   if (message.attachment.kind === "location") return `[位置] ${message.attachment.name}`;
   if (message.attachment.kind === "red_note") return `[小红书] ${message.attachment.title}`;
+  if (message.attachment.kind === "call") return message.attachment.status === "cancelled" ? "[语音通话] 已取消" : `[语音通话] ${formatPocketCallDuration(message.attachment.durationSeconds)}`;
   return message.attachment.kind === "transfer" ? `[转账] ¥${formatPocketMoney(message.attachment.amount)}` : message.attachment.kind === "image" ? "[图片]" : `[语音] ${message.attachment.seconds}秒`;
 }
 

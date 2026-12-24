@@ -10,7 +10,21 @@ const identity = (name: string) => name.normalize("NFKC").trim().toLocaleLowerCa
 
 // The user conversation is a view of the original messages, never a second log.
 export function reversePocketMessage(message: PocketMessage): PocketMessage {
-  return { ...message, role: message.role === "user" ? "assistant" : "user" };
+  const flippedRole = message.role === "user" ? "assistant" : "user";
+  if (message.attachment?.kind === "call") {
+    return {
+      ...message,
+      role: flippedRole,
+      attachment: {
+        ...message.attachment,
+        transcript: message.attachment.transcript.map(entry => ({
+          ...entry,
+          role: entry.role === "user" ? "assistant" : "user",
+        })),
+      },
+    };
+  }
+  return { ...message, role: flippedRole };
 }
 
 export function characterPhoneView(root: PocketState, ownerId: string, user: PocketPhoneUser): PocketState {

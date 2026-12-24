@@ -27,7 +27,7 @@ export function changePocketBubble(state: PocketState, chatId: string, bubble: P
   const message = chat?.messages.find(item => item.id === bubble.message.id);
   if (!chat || !message || message.content !== bubble.message.content) return state;
   if (message.attachment?.kind === "transfer" && message.attachment.status === "pending") return state;
-  if (change.kind === "recall" && (message.role !== "user" || message.recalled || isTransferRecord(message))) return state;
+  if (change.kind === "recall" && (message.role !== "user" || message.recalled || isTransferRecord(message) || message.attachment?.kind === "call")) return state;
   if (change.kind === "edit" && (!change.text.trim() || message.attachment || message.recalled || isTransferRecord(message))) return state;
 
   const parts = getPocketConversationBubbles(chat, message);

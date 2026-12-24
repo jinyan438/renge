@@ -8,6 +8,7 @@ import { pocketNotesConversation, pocketNotesGenerationPrompt } from "../src/poc
 import { pocketBrowserConversation, pocketBrowserGenerationPrompt } from "../src/pocketBrowserState.ts";
 import { pocketMomentsGenerationPrompt, pocketMomentsTask, makePocketMoment } from "../src/pocketMomentsState.ts";
 import { pocketWechatTimePrompt, createPocketWechatClock } from "../src/pocketWechatClock.ts";
+import { buildPocketVoiceCallTaskPrompt } from "../src/pocketWechatCall.ts";
 import { buildRedTaskContact } from "../src/pocketXiaohongshuGeneration.ts";
 import { emptyRedState } from "../src/pocketXiaohongshuState.ts";
 import { requestPocketWechatTurn } from "../src/pocketPhoneChat.ts";
@@ -115,6 +116,7 @@ test("every editable application template reaches the matching generation contex
     { content: pocketBrowserGenerationPrompt(owner, [], user, prompts) },
     ...[false, true].flatMap(self => [undefined, post].flatMap(target => [false, true].map(reply => ({ content: pocketMomentsGenerationPrompt(viewer, [friend], [], self, target, reply, prompts) })))),
     { content: pocketWechatTimePrompt(createPocketWechatClock(), Date.now(), prompts) },
+    { content: buildPocketVoiceCallTaskPrompt({ userName: user.nickname, charName: owner.name, mode: "pickup", durationSeconds: 0, nowIso: new Date().toISOString(), prompts }) },
     ...[{ kind: "feed" }, { kind: "reply", noteId: "note", commentId: "comment" }].flatMap(task => buildSharedPocketConversation(buildRedTaskContact(red, user.nickname, roles, task, roles, prompts), user, [], [], [], "proactive", undefined, prompts)),
   ];
   for (const prompt of POCKET_PROMPTS.filter(p => !["wechat.task", "wechat.repair"].includes(p.id))) {
