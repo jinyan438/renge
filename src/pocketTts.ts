@@ -1,5 +1,6 @@
 import { dispatchPocketStorageUpdate, isPocketPersistentStoreReady, markPocketGlobalPending } from "./pocketPhoneStorage.ts";
 
+export type PocketTtsProvider = "gptsovits" | "indextts";
 export type PocketGptSovitsLang = "zh" | "en" | "ja";
 
 export type PocketGptSovitsVoice = {
@@ -12,11 +13,21 @@ export type PocketGptSovitsVoice = {
   promptLang: PocketGptSovitsLang;
 };
 
+export type PocketIndexTtsVoice = {
+  id: string;
+  name: string;
+  presetName: string;
+};
+
 export type PocketTtsSettings = {
   enabled: boolean;
+  provider: PocketTtsProvider;
   apiUrl: string;
   voices: PocketGptSovitsVoice[];
   activeVoiceId: string;
+  indexTtsApiUrl: string;
+  indexTtsVoices: PocketIndexTtsVoice[];
+  indexTtsActiveVoiceId: string;
   speedFactor: number;
   topK: number;
   topP: number;
@@ -40,9 +51,13 @@ let loadedVoiceSignature = "";
 export function defaultPocketTtsSettings(): PocketTtsSettings {
   return {
     enabled: false,
+    provider: "gptsovits",
     apiUrl: "",
     voices: [],
     activeVoiceId: "",
+    indexTtsApiUrl: "",
+    indexTtsVoices: [],
+    indexTtsActiveVoiceId: "",
     speedFactor: 1.0,
     topK: 5,
     topP: 1.0,
@@ -50,11 +65,13 @@ export function defaultPocketTtsSettings(): PocketTtsSettings {
   };
 }
 
-export function normalizeGptSovitsApiUrl(value: unknown): string {
-  let url = String(value ?? "").trim().replace(/\/+$/, "").replace(/\/(?:tts|voices|docs)$/i, "");
+export function normalizeTtsApiUrl(value: unknown): string {
+  let url = String(value ?? "").trim().replace(/\/+$/, "").replace(/\/(?:tts|voices|presets|docs|health)$/i, "");
   if (url && !/^[a-z][a-z\d+.-]*:\/\//i.test(url)) url = `http://${url}`;
   return url;
 }
+
+export const normalizeGptSovitsApiUrl = normalizeTtsApiUrl;
 
 function clampRounded(value: unknown, min: number, max: number, fallback: number, decimals: number): number {
   const num = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
@@ -70,6 +87,33 @@ function normalizeLang(value: unknown): PocketGptSovitsLang {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function normalizeIndexTtsVoiceList(value: unknown): PocketIndexTtsVoice[] {
+  if (!Array.isArray(value)) return [];
+  const seenIds = new Set<string>();
+  const result: PocketIndexTtsVoice[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    const rawId = typeof item.id === "string" ? item.id.trim() : "";
+    const rawName = typeof item.name === "string" ? item.name.trim() : "";
+    const rawPreset = typeof item.presetName === "string"
+      ? item.presetName.trim()
+      : typeof item.preset_name === "string"
+        ? item.preset_name.trim()
+        : "";
+    const id = rawId || rawName || rawPreset;
+    const name = rawName || rawId || rawPreset;
+    const presetName = rawPreset || rawName || rawId;
+    if (!id || !name || seenIds.has(id)) continue;
+    seenIds.add(id);
+    result.push({
+      id,
+      name: name.slice(0, 64),
+      presetName: presetName.slice(0, 64),
+    });
+  }
+  return result;
 }
 
 export function normalizePocketTtsSettings(value: unknown): PocketTtsSettings {
@@ -102,11 +146,21 @@ export function normalizePocketTtsSettings(value: unknown): PocketTtsSettings {
     ? rawActiveId
     : (voices[0]?.id ?? "");
 
+  const indexTtsVoices = normalizeIndexTtsVoiceList(value.indexTtsVoices);
+  const rawIndexActiveId = typeof value.indexTtsActiveVoiceId === "string" ? value.indexTtsActiveVoiceId.trim() : "";
+  const indexTtsActiveVoiceId = rawIndexActiveId && indexTtsVoices.some(voice => voice.id === rawIndexActiveId)
+    ? rawIndexActiveId
+    : (indexTtsVoices[0]?.id ?? "");
+
   return {
     enabled: value.enabled === true,
-    apiUrl: normalizeGptSovitsApiUrl(value.apiUrl),
+    provider: value.provider === "indextts" ? "indextts" : "gptsovits",
+    apiUrl: normalizeTtsApiUrl(value.apiUrl),
     voices,
     activeVoiceId,
+    indexTtsApiUrl: normalizeTtsApiUrl(value.indexTtsApiUrl),
+    indexTtsVoices,
+    indexTtsActiveVoiceId,
     speedFactor: clampRounded(value.speedFactor, 0.5, 2.0, defaults.speedFactor, 1),
     topK: clampRounded(value.topK, 1, 20, defaults.topK, 0),
     topP: clampRounded(value.topP, 0.5, 1.0, defaults.topP, 2),
@@ -127,6 +181,19 @@ export function resolvePocketTtsVoice(settings: PocketTtsSettings, preferredVoic
   return settings.voices[0] ?? null;
 }
 
+export function resolvePocketIndexTtsVoice(settings: PocketTtsSettings, preferredVoiceId?: string): PocketIndexTtsVoice | null {
+  if (!settings.indexTtsVoices.length) return null;
+  if (preferredVoiceId) {
+    const preferred = settings.indexTtsVoices.find(voice => voice.id === preferredVoiceId);
+    if (preferred) return preferred;
+  }
+  if (settings.indexTtsActiveVoiceId) {
+    const active = settings.indexTtsVoices.find(voice => voice.id === settings.indexTtsActiveVoiceId);
+    if (active) return active;
+  }
+  return settings.indexTtsVoices[0] ?? null;
+}
+
 export function isPocketGptSovitsVoiceValid(voice: PocketGptSovitsVoice | null | undefined): voice is PocketGptSovitsVoice {
   return Boolean(voice && voice.gptPath.trim() && voice.sovitsPath.trim() && voice.refAudioPath.trim());
 }
@@ -134,9 +201,17 @@ export function isPocketGptSovitsVoiceValid(voice: PocketGptSovitsVoice | null |
 export function isPocketGptSovitsReady(settings: PocketTtsSettings, preferredVoiceId?: string): boolean {
   return (
     settings.enabled &&
-    Boolean(normalizeGptSovitsApiUrl(settings.apiUrl)) &&
+    Boolean(normalizeTtsApiUrl(settings.apiUrl)) &&
     isPocketGptSovitsVoiceValid(resolvePocketTtsVoice(settings, preferredVoiceId))
   );
+}
+
+export function isPocketTtsReady(settings: PocketTtsSettings, preferredVoiceId?: string): boolean {
+  if (!settings.enabled) return false;
+  if (settings.provider === "indextts") {
+    return Boolean(normalizeTtsApiUrl(settings.indexTtsApiUrl)) && Boolean(resolvePocketIndexTtsVoice(settings, preferredVoiceId));
+  }
+  return isPocketGptSovitsReady(settings, preferredVoiceId);
 }
 
 export function buildGptSovitsTtsPayload(
@@ -156,6 +231,13 @@ export function buildGptSovitsTtsPayload(
     speed_factor: settings.speedFactor,
     media_type: "wav",
     streaming_mode: false,
+  };
+}
+
+export function buildIndexTtsPayload(text: string, voice: PocketIndexTtsVoice) {
+  return {
+    text: text.trim(),
+    preset_name: voice.presetName || voice.name || voice.id,
   };
 }
 
@@ -312,18 +394,40 @@ async function postPocketTtsProxy(
 async function readProxyError(response: Response): Promise<string> {
   try {
     const text = await response.text();
-    if (!text) return `GPT-SoVITS 请求失败（HTTP ${response.status}）`;
+    if (!text) return `TTS 请求失败（HTTP ${response.status}）`;
     try {
       const parsed = JSON.parse(text);
       if (parsed && typeof parsed.error === "string" && parsed.error.trim()) {
         return parsed.error.trim();
       }
+      if (parsed && typeof parsed.detail === "string" && parsed.detail.trim()) {
+        return parsed.detail.trim();
+      }
     } catch {
       // Plain text error body.
     }
-    return `GPT-SoVITS HTTP ${response.status}: ${text.slice(0, 300)}`;
+    return `TTS HTTP ${response.status}: ${text.slice(0, 300)}`;
   } catch {
-    return `GPT-SoVITS 请求失败（HTTP ${response.status}）`;
+    return `TTS 请求失败（HTTP ${response.status}）`;
+  }
+}
+
+export async function fetchIndexTtsVoices(apiUrl: string, signal?: AbortSignal): Promise<PocketIndexTtsVoice[]> {
+  const normalizedUrl = normalizeTtsApiUrl(apiUrl);
+  if (!normalizedUrl) throw new Error("请先填写 IndexTTS API 基地址。");
+  const { response, cleanup } = await postPocketTtsProxy(
+    { apiUrl: normalizedUrl, action: "voices" },
+    signal,
+    "application/json",
+    30000,
+  );
+  try {
+    if (!response.ok) throw new Error(await readProxyError(response));
+    const data = await response.json();
+    const list = Array.isArray(data) ? data : (isRecord(data) && Array.isArray(data.voices) ? data.voices : []);
+    return normalizeIndexTtsVoiceList(list);
+  } finally {
+    cleanup();
   }
 }
 
@@ -418,4 +522,61 @@ export async function synthesizeGptSovitsSpeech(
   } finally {
     cleanup();
   }
+}
+
+export async function synthesizeIndexTtsSpeech(
+  text: string,
+  settings: PocketTtsSettings,
+  voice: PocketIndexTtsVoice,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const trimmed = text.trim();
+  if (!trimmed) throw new Error("没有可合成的语音文本。");
+  const normalizedUrl = normalizeTtsApiUrl(settings.indexTtsApiUrl);
+  if (!normalizedUrl) throw new Error("请先配置 IndexTTS API 基地址。");
+  if (!voice?.presetName?.trim() && !voice?.name?.trim() && !voice?.id?.trim()) {
+    throw new Error("请先选择一个 IndexTTS 预设音色。");
+  }
+
+  const { response, cleanup } = await postPocketTtsProxy(
+    {
+      apiUrl: normalizedUrl,
+      action: "tts",
+      payload: buildIndexTtsPayload(trimmed, voice),
+    },
+    signal,
+    "audio/wav",
+    600000,
+  );
+  try {
+    if (!response.ok) {
+      throw new Error(await readProxyError(response));
+    }
+    const contentType = response.headers.get("content-type") || "audio/wav";
+    if (/json|text\/|html/i.test(contentType)) {
+      const message = (await response.text()).slice(0, 200);
+      throw new Error(`服务端未返回音频：${message}`);
+    }
+    const blob = await response.blob();
+    if (!blob.size) throw new Error("服务端返回了空音频。");
+    return blob;
+  } finally {
+    cleanup();
+  }
+}
+
+export async function synthesizePocketSpeech(
+  text: string,
+  settings: PocketTtsSettings,
+  preferredVoiceId?: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  if (settings.provider === "indextts") {
+    const voice = resolvePocketIndexTtsVoice(settings, preferredVoiceId);
+    if (!voice) throw new Error("请先拉取并选择 IndexTTS 预设音色。");
+    return synthesizeIndexTtsSpeech(text, settings, voice, signal);
+  }
+  const voice = resolvePocketTtsVoice(settings, preferredVoiceId);
+  if (!voice) throw new Error("请先添加并选择 GPT-SoVITS 音色。");
+  return synthesizeGptSovitsSpeech(text, settings, voice, signal);
 }

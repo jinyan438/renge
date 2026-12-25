@@ -81,7 +81,7 @@ export function PocketWechatCallOverlay(props: PocketWechatCallOverlayProps) {
           : "通话已结束"
         : formatPocketCallDuration(call.durationSeconds);
 
-  const isSpeaking = call.phase === "connected" && (call.busy || call.ttsStatus === "playing");
+  const isSpeaking = (call.phase === "connected" && (call.busy || call.ttsStatus === "playing")) || (call.phase === "ended" && call.ttsStatus === "playing");
   const toneClass = moodTone && moodTone !== "calm" ? ` is-tone-${moodTone}` : "";
   const classes = [
     "pocket-call-overlay",
@@ -206,7 +206,7 @@ export function PocketWechatCallOverlay(props: PocketWechatCallOverlayProps) {
             <div>{entry.text}</div>
           </div>
         ))}
-        {isSpeaking && (
+        {call.phase === "connected" && call.busy && (
           <div className="pocket-call-line assistant">
             <div className="pocket-call-speaking-bubble" aria-label="对方正在说话">
               <i />

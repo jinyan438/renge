@@ -43,7 +43,7 @@ import { PocketPhoneSettings } from "./PocketPhoneSettings";
 import { PocketProfileView } from "./PocketProfileView";
 import { loadGlobalPocketPrompts, saveGlobalPocketPrompts, subscribeGlobalPocketPrompts } from "./pocketPhonePromptStorage";
 import type { PocketPromptOverrides } from "./pocketPhonePrompts";
-import { isPocketGptSovitsReady, loadGlobalPocketTts, resolvePocketTtsVoice, saveGlobalPocketTts, subscribeGlobalPocketTts, type PocketTtsSettings } from "./pocketTts";
+import { isPocketTtsReady, loadGlobalPocketTts, saveGlobalPocketTts, subscribeGlobalPocketTts, type PocketTtsSettings } from "./pocketTts";
 import { addPocketMomentComment, applyPocketMomentFeedback, applyPocketMomentsGeneration, applyPocketMomentsInteraction, canSeePocketMoment, makePocketMoment, normalizePocketMoments, pocketMomentActors, pocketMomentsGenerationPrompt, pocketMomentsTask, POCKET_MOMENTS_ID, POCKET_MOMENTS_USER_ID, togglePocketMomentLike, visiblePocketMoments, type MomentDraft, type PocketMoment } from "./pocketMomentsState";
 import { readPocketSessionState, readRedSessionState, subscribePocketStorageUpdates, writePocketSessionState } from "./pocketPhoneStorage";
 import { abortAllPocketTasks, abortPocketTask, abortPocketTasksForOwnerSwitch, commitPocketRootState, getPocketSessionRuntime, runPocketTask, setPocketGroupRoundProgress, setPocketRuntimeDraft, setPocketRuntimeError, setPocketRuntimeMomentFeedback, subscribePocketRuntime } from "./pocketPhoneRuntime";
@@ -59,7 +59,7 @@ type PocketPhoneProps = {
 type PhoneApp = "home" | "wechat" | "xiaohongshu" | "settings" | "character" | "calendar" | "notes" | "browser" | "moments" | "profile";
 type ProfileTarget = { kind: "self" } | { kind: "contact"; id: string } | { kind: "member"; member: PocketGroupMember };
 type WechatTab = "chats" | "contacts" | "discover" | "me";
-type ContactDraft = Pick<PocketContact, "uid" | "name" | "nickname" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId" | "age" | "birthday" | "zodiac" | "signature" | "ttsVoiceId"> & { gender: PocketGender };
+type ContactDraft = Pick<PocketContact, "uid" | "name" | "nickname" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId" | "age" | "birthday" | "zodiac" | "signature" | "ttsVoiceId" | "indexTtsVoiceId"> & { gender: PocketGender };
 type Confirmation = { title: string; description: string; action: () => void };
 
 function Avatar({ avatar, name, self = false, onClick }: { avatar: string; name: string; self?: boolean; onClick?: () => void }) {
@@ -293,7 +293,7 @@ export function PocketPhone(props: PocketPhoneProps) {
   function editContact(contact: PocketContact) {
     setEditorError("");
     const gender = resolvePocketGender(contact.gender, contact.personality, contact.avatar);
-    setEditor({ id: contact.id, draft: { uid: contact.uid, name: contact.name, nickname: contact.nickname, gender, age: contact.age, birthday: contact.birthday, zodiac: contact.zodiac ?? contact.emotionProfile?.zodiac, signature: contact.signature, ttsVoiceId: contact.ttsVoiceId, avatar: safePocketAvatar(contact.avatar, gender), personality: contact.personality, greeting: contact.greeting, sourceLabel: contact.sourceLabel, sourceCharacterCardId: contact.sourceCharacterCardId } });
+    setEditor({ id: contact.id, draft: { uid: contact.uid, name: contact.name, nickname: contact.nickname, gender, age: contact.age, birthday: contact.birthday, zodiac: contact.zodiac ?? contact.emotionProfile?.zodiac, signature: contact.signature, ttsVoiceId: contact.ttsVoiceId, indexTtsVoiceId: contact.indexTtsVoiceId, avatar: safePocketAvatar(contact.avatar, gender), personality: contact.personality, greeting: contact.greeting, sourceLabel: contact.sourceLabel, sourceCharacterCardId: contact.sourceCharacterCardId } });
   }
   function editGroup(group?: PocketGroup) {
     setEditorError(""); setEditor(null);
@@ -476,11 +476,12 @@ export function PocketPhone(props: PocketPhoneProps) {
           const age = normalizePocketAge(editor.draft.age);
           const signature = normalizePocketSignature(editor.draft.signature);
           const ttsVoiceId = editor.draft.ttsVoiceId?.trim() || undefined;
+          const indexTtsVoiceId = editor.draft.indexTtsVoiceId?.trim() || undefined;
           return {
             ...contact, ...editor.draft,
             uid: contact.uid || validated.uid,
             name: validated.name, nickname: validated.nickname, gender: validated.gender,
-            age, birthday, zodiac, signature, ttsVoiceId,
+            age, birthday, zodiac, signature, ttsVoiceId, indexTtsVoiceId,
             personality: validated.personality, avatar: validated.avatar, greeting: validated.greeting, emotionProfile,
           };
         });
@@ -815,6 +816,7 @@ export function PocketPhone(props: PocketPhoneProps) {
       const timeout = setTimeout(() => abortPocketTask(props.sessionId, taskKey, new Error("对方暂时没接通，请重试。")), 120000);
       try {
         const turn = await requestPocketVoiceCallTurn(activeProvider, activeModelId, requestMessages, signal, contact.innerState, activePrompts);
+        clearTimeout(timeout);
         if (signal.aborted || activeCallRef.current?.callId !== callId) return;
 
         if (mode === "pickup") {
@@ -866,41 +868,84 @@ export function PocketPhone(props: PocketPhoneProps) {
         const latestCall = activeCallRef.current;
         if (!latestCall || latestCall.callId !== callId) return;
         const audio = getCallAudio();
-        const nextTranscript = [...latestCall.transcript, { id: pocketId(), role: "assistant" as const, text: turn.speech, createdAt: nowTime }];
-        const connectedAt = latestCall.connectedAt ?? Date.now();
-        const nextDuration = Math.max(0, Math.floor((Date.now() - connectedAt) / 1000));
+        const entryId = pocketId();
+        let peerCommitted = false;
 
-        if (mode === "pickup") {
-          audio.stopRingback();
-          audio.playConnectTone(latestCall.speaker);
-        }
-        if (latestCall.ttsEnabled) {
-          speakVoiceCallText(callId, turn.speech, contact, actorGender);
+        const commitPeerTurn = (extraPatch?: Partial<PocketVoiceCallState>, playHangupNow = true) => {
+          if (peerCommitted) return;
+          const current = activeCallRef.current;
+          if (!current || current.callId !== callId) return;
+          peerCommitted = true;
+          const nextTranscript = [...current.transcript, { id: entryId, role: "assistant" as const, text: turn.speech, createdAt: nowTime }];
+          const connectedAt = current.connectedAt ?? Date.now();
+          const nextDuration = Math.max(0, Math.floor((Date.now() - connectedAt) / 1000));
+          if (mode === "pickup") {
+            audio.stopRingback();
+            audio.playConnectTone(current.speaker);
+          }
+          if (turn.hangUp) {
+            if (playHangupNow) audio.playHangupTone(current.speaker);
+            patchCall(callId, {
+              ...extraPatch,
+              phase: "ended",
+              endedReason: "peer",
+              busy: false,
+              error: "",
+              connectedAt,
+              durationSeconds: nextDuration,
+              transcript: nextTranscript,
+              pendingMode: undefined,
+            });
+            persistCallRecord(current, "ended_by_peer", nextDuration, nextTranscript);
+          } else {
+            patchCall(callId, {
+              ...extraPatch,
+              phase: "connected",
+              busy: false,
+              error: "",
+              connectedAt,
+              durationSeconds: nextDuration,
+              transcript: nextTranscript,
+              pendingMode: undefined,
+            });
+          }
+        };
+
+        const currentTts = ttsRef.current;
+        const preferredVoiceId = contactTtsVoiceId(contact, currentTts);
+        const waitForTts = latestCall.ttsEnabled && isPocketTtsReady(currentTts, preferredVoiceId);
+
+        if (!waitForTts) {
+          commitPeerTurn();
+          if (latestCall.ttsEnabled) {
+            audio.speak(turn.speech, actorGender);
+          }
+          return;
         }
 
-        if (turn.hangUp) {
-          audio.playHangupTone(latestCall.speaker);
-          patchCall(callId, {
-            phase: "ended",
-            endedReason: "peer",
-            busy: false,
-            error: "",
-            connectedAt,
-            durationSeconds: nextDuration,
-            transcript: nextTranscript,
-            pendingMode: undefined,
-          });
-          persistCallRecord(latestCall, "ended_by_peer", nextDuration, nextTranscript);
-        } else {
-          patchCall(callId, {
-            phase: "connected",
-            busy: false,
-            error: "",
-            connectedAt,
-            durationSeconds: nextDuration,
-            transcript: nextTranscript,
-            pendingMode: undefined,
-          });
+        patchCall(callId, { ttsStatus: "loading", ttsError: "" });
+        const result = await audio.speakTts(turn.speech, currentTts, preferredVoiceId, {
+          signal,
+          onStatus(status, error) {
+            patchCall(callId, {
+              ttsStatus: status,
+              ttsError: status === "error" ? (error || "语音合成失败。") : "",
+            });
+          },
+          onPlayStart() {
+            commitPeerTurn({ ttsStatus: "playing", ttsError: "" }, false);
+          },
+          onPlayEnd() {
+            if (turn.hangUp) {
+              const latest = activeCallRef.current;
+              if (latest && latest.callId === callId) audio.playHangupTone(latest.speaker);
+            }
+          },
+        });
+        if (result === "error") {
+          commitPeerTurn();
+        } else if (result === "aborted" && !signal.aborted && activeCallRef.current?.callId === callId && !activeCallRef.current.ttsEnabled) {
+          commitPeerTurn({ ttsStatus: "idle", ttsError: "" });
         }
       } catch (error) {
         if (activeCallRef.current?.callId !== callId) return;
@@ -918,12 +963,16 @@ export function PocketPhone(props: PocketPhoneProps) {
     });
   }
 
+  function contactTtsVoiceId(contact: Pick<PocketContact, "ttsVoiceId" | "indexTtsVoiceId">, tts = ttsRef.current) {
+    return tts.provider === "indextts" ? contact.indexTtsVoiceId : contact.ttsVoiceId;
+  }
+
   function speakVoiceCallText(callId: string, text: string, contact: PocketContact, actorGender: PocketGender) {
     const audio = getCallAudio();
     const currentTts = ttsRef.current;
-    const voice = resolvePocketTtsVoice(currentTts, contact.ttsVoiceId);
-    if (isPocketGptSovitsReady(currentTts, contact.ttsVoiceId) && voice) {
-      audio.speakGptSovits(text, currentTts, voice, {
+    const preferredVoiceId = contactTtsVoiceId(contact, currentTts);
+    if (isPocketTtsReady(currentTts, preferredVoiceId)) {
+      void audio.speakTts(text, currentTts, preferredVoiceId, {
         onStatus(status, error) {
           patchCall(callId, {
             ttsStatus: status,
@@ -947,7 +996,7 @@ export function PocketPhone(props: PocketPhoneProps) {
     }
     abortPocketTask(props.sessionId, contact.id);
     const callId = pocketId();
-    const autoTts = isPocketGptSovitsReady(ttsRef.current, contact.ttsVoiceId);
+    const autoTts = isPocketTtsReady(ttsRef.current, contactTtsVoiceId(contact));
     const call: PocketVoiceCallState = {
       callId,
       contactId: contact.id,
@@ -1255,11 +1304,18 @@ export function PocketPhone(props: PocketPhoneProps) {
             </div>
             <label className="pocket-field">星座<select value={editor.draft.zodiac || ""} onChange={event => patchDraft({ zodiac: (event.target.value || undefined) as PocketZodiac | undefined })}><option value="">自动/未设</option>{POCKET_ZODIACS.map(sign => <option key={sign} value={sign}>{sign}</option>)}</select></label>
             <label className="pocket-field">个性简介 <span>公开显示</span><textarea rows={2} maxLength={200} placeholder="角色想公开的个性简介或签名" value={editor.draft.signature || ""} onChange={event => patchDraft({ signature: event.target.value || undefined })} /></label>
-            {ttsStore.settings.voices.length > 0 && (
+            {(ttsStore.settings.provider === "indextts" ? ttsStore.settings.indexTtsVoices : ttsStore.settings.voices).length > 0 && (
               <label className="pocket-field">语音音色
-                <select value={editor.draft.ttsVoiceId || ""} onChange={event => patchDraft({ ttsVoiceId: event.target.value || undefined })}>
+                <select
+                  value={(ttsStore.settings.provider === "indextts" ? editor.draft.indexTtsVoiceId : editor.draft.ttsVoiceId) || ""}
+                  onChange={event => patchDraft(ttsStore.settings.provider === "indextts"
+                    ? { indexTtsVoiceId: event.target.value || undefined }
+                    : { ttsVoiceId: event.target.value || undefined })}
+                >
                   <option value="">跟随默认音色</option>
-                  {ttsStore.settings.voices.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)}
+                  {(ttsStore.settings.provider === "indextts" ? ttsStore.settings.indexTtsVoices : ttsStore.settings.voices).map(voice => (
+                    <option key={voice.id} value={voice.id}>{voice.name}</option>
+                  ))}
                 </select>
               </label>
             )}

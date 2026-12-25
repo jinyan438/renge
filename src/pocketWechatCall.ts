@@ -12,7 +12,7 @@ import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePro
 import type { PocketGender, PocketRequestMessage } from "./pocketPhoneState";
 import { formatPocketWechatTime } from "./pocketWechatClock";
 import { formatPocketCallDuration, type PocketCallTranscriptEntry } from "./pocketWechatMedia";
-import { synthesizeGptSovitsSpeech, type PocketGptSovitsVoice, type PocketTtsSettings } from "./pocketTts";
+import { synthesizePocketSpeech, type PocketTtsSettings } from "./pocketTts";
 
 export type PocketVoiceCallPhase = "dialing" | "connected" | "ended";
 export type PocketVoiceCallTurnMode = "pickup" | "reply" | "silence";
@@ -183,12 +183,18 @@ export type PocketCallAudioController = {
   playConnectTone: (speaker: boolean) => void;
   playHangupTone: (speaker: boolean) => void;
   speak: (text: string, gender: PocketGender) => void;
-  speakGptSovits: (
+  speakGptSovits?: never;
+  speakTts: (
     text: string,
     settings: PocketTtsSettings,
-    voice: PocketGptSovitsVoice,
-    callbacks?: { onStatus?: (status: PocketVoiceCallTtsStatus, error?: string) => void },
-  ) => void;
+    preferredVoiceId: string | undefined,
+    callbacks?: {
+      signal?: AbortSignal;
+      onStatus?: (status: PocketVoiceCallTtsStatus, error?: string) => void;
+      onPlayStart?: () => void;
+      onPlayEnd?: () => void;
+    },
+  ) => Promise<"played" | "aborted" | "error">;
   stopSpeech: () => void;
   dispose: () => void;
 };
@@ -387,43 +393,63 @@ export function createPocketCallAudio(): PocketCallAudioController {
         window.speechSynthesis.speak(utterance);
       } catch { /* Ignore TTS errors */ }
     },
-    speakGptSovits(text, settings, voice, callbacks) {
-      if (!text.trim()) return;
+    async speakTts(text, settings, preferredVoiceId, callbacks) {
+      if (!text.trim()) return "aborted";
       stopSpeech();
       const seq = ++speechSeq;
       const controller = new AbortController();
       speechAbort = controller;
+      const callerSignal = callbacks?.signal;
+      const onCallerAbort = () => controller.abort(callerSignal?.reason);
+      if (callerSignal?.aborted) {
+        controller.abort(callerSignal.reason);
+      } else if (callerSignal) {
+        callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      }
       callbacks?.onStatus?.("loading");
-      void (async () => {
-        try {
-          const blob = await synthesizeGptSovitsSpeech(text, settings, voice, controller.signal);
-          if (disposed || seq !== speechSeq || controller.signal.aborted) return;
-          const blobUrl = URL.createObjectURL(blob);
-          const audio = new Audio(blobUrl);
-          audio.volume = currentSpeaker ? 1 : 0.72;
-          activeAudio = audio;
-          activeAudioUrl = blobUrl;
-          audio.onended = () => {
-            if (seq !== speechSeq) return;
-            cleanupActiveAudio();
-            callbacks?.onStatus?.("idle");
-          };
-          audio.onerror = () => {
-            if (seq !== speechSeq) return;
-            cleanupActiveAudio();
-            callbacks?.onStatus?.("error", "语音播放失败，请检查音频格式。");
-          };
-          callbacks?.onStatus?.("playing");
-          await audio.play();
-        } catch (error) {
-          if (disposed || seq !== speechSeq || controller.signal.aborted) return;
-          if (error instanceof DOMException && error.name === "AbortError") return;
+      try {
+        const blob = await synthesizePocketSpeech(text, settings, preferredVoiceId, controller.signal);
+        if (disposed || seq !== speechSeq || controller.signal.aborted) return "aborted";
+        const blobUrl = URL.createObjectURL(blob);
+        const audio = new Audio(blobUrl);
+        audio.volume = currentSpeaker ? 1 : 0.72;
+        activeAudio = audio;
+        activeAudioUrl = blobUrl;
+        audio.onended = () => {
+          if (seq !== speechSeq) return;
           cleanupActiveAudio();
-          callbacks?.onStatus?.("error", error instanceof Error ? error.message : "语音合成失败。");
-        } finally {
-          if (speechAbort === controller) speechAbort = null;
+          callbacks?.onStatus?.("idle");
+          callbacks?.onPlayEnd?.();
+        };
+        audio.onerror = () => {
+          if (seq !== speechSeq) return;
+          cleanupActiveAudio();
+          callbacks?.onStatus?.("error", "语音播放失败，请检查音频格式。");
+        };
+        await audio.play();
+        if (disposed || seq !== speechSeq || controller.signal.aborted) {
+          cleanupActiveAudio();
+          return "aborted";
         }
-      })();
+        callbacks?.onStatus?.("playing");
+        callbacks?.onPlayStart?.();
+        return "played";
+      } catch (error) {
+        if (disposed || seq !== speechSeq || controller.signal.aborted) {
+          cleanupActiveAudio();
+          return "aborted";
+        }
+        if (error instanceof DOMException && error.name === "AbortError") {
+          cleanupActiveAudio();
+          return "aborted";
+        }
+        cleanupActiveAudio();
+        callbacks?.onStatus?.("error", error instanceof Error ? error.message : "语音合成失败。");
+        return "error";
+      } finally {
+        callerSignal?.removeEventListener("abort", onCallerAbort);
+        if (speechAbort === controller) speechAbort = null;
+      }
     },
     stopSpeech,
     dispose() {

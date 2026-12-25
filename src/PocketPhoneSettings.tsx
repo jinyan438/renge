@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Check, ChevronDown, Link, Palette, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Smartphone, Square, Trash2, Volume2 } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Link, Palette, Pencil, Play, Plus, RefreshCw, RotateCcw, SlidersHorizontal, Smartphone, Square, Trash2, Volume2 } from "lucide-react";
 import { normalizePocketAge, normalizePocketBirthday, POCKET_THEMES, POCKET_ZODIACS, zodiacFromBirthday, type PocketGender, type PocketSettings, type PocketUserProfileSettings, type PocketZodiac } from "./pocketPhoneState";
 import { pocketIdleTiming } from "./pocketEmotionEngine";
 import { POCKET_PROMPTS, type PocketPromptId, type PocketPromptOverrides } from "./pocketPhonePrompts";
 import type { PocketProvider } from "./pocketPhoneChat";
 import {
-  normalizeGptSovitsApiUrl,
+  fetchIndexTtsVoices,
+  normalizeTtsApiUrl,
   resetLoadedGptSovitsVoice,
+  resolvePocketIndexTtsVoice,
   resolvePocketTtsVoice,
-  synthesizeGptSovitsSpeech,
+  synthesizePocketSpeech,
   type PocketGptSovitsLang,
   type PocketGptSovitsVoice,
+  type PocketTtsProvider,
   type PocketTtsSettings,
 } from "./pocketTts";
 
@@ -41,10 +44,14 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
   const [drafts, setDrafts] = useState<PocketPromptOverrides>({});
   const [feedback, setFeedback] = useState<Partial<Record<PocketPromptId, string>>>({});
   const [ttsFeedback, setTtsFeedback] = useState("");
-  const [apiUrlDraft, setApiUrlDraft] = useState(ttsSettings.apiUrl);
+  const isIndexTts = ttsSettings.provider === "indextts";
+  const currentApiUrl = isIndexTts ? ttsSettings.indexTtsApiUrl : ttsSettings.apiUrl;
+  const [apiUrlDraft, setApiUrlDraft] = useState(currentApiUrl);
   const [voiceDraft, setVoiceDraft] = useState<PocketGptSovitsVoice | null>(null);
   const [testingTts, setTestingTts] = useState(false);
+  const [fetchingIndexVoices, setFetchingIndexVoices] = useState(false);
   const testAbortRef = useRef<AbortController | null>(null);
+  const voiceFetchAbortRef = useRef<AbortController | null>(null);
   const testAudioRef = useRef<HTMLAudioElement | null>(null);
   const testUrlRef = useRef<string | null>(null);
   const savedUserProfile = settings.userProfile || {};
@@ -53,8 +60,8 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
     setBirthdayDraft(savedUserProfile.birthday || "");
   }, [savedUserProfile.birthday]);
   useEffect(() => {
-    setApiUrlDraft(ttsSettings.apiUrl);
-  }, [ttsSettings.apiUrl]);
+    setApiUrlDraft(currentApiUrl);
+  }, [currentApiUrl]);
   const stopTtsTest = () => {
     if (testAbortRef.current) {
       testAbortRef.current.abort();
@@ -76,9 +83,45 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
     }
     setTestingTts(false);
   };
-  useEffect(() => () => stopTtsTest(), []);
+  useEffect(() => () => {
+    stopTtsTest();
+    voiceFetchAbortRef.current?.abort();
+  }, []);
   const patchTts = (patch: Partial<PocketTtsSettings>) => {
     return onTtsChange({ ...ttsSettings, ...patch });
+  };
+  const refreshIndexTtsVoices = async (rawUrl = apiUrlDraft, silent = false) => {
+    const normalizedUrl = normalizeTtsApiUrl(rawUrl);
+    if (!normalizedUrl) {
+      if (!silent) setTtsFeedback("请先填写 IndexTTS API 基地址。");
+      return;
+    }
+    voiceFetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    voiceFetchAbortRef.current = controller;
+    setFetchingIndexVoices(true);
+    if (!silent) setTtsFeedback("正在读取预设音色…");
+    try {
+      const voices = await fetchIndexTtsVoices(normalizedUrl, controller.signal);
+      if (controller.signal.aborted) return;
+      const activeId = ttsSettings.indexTtsActiveVoiceId && voices.some(v => v.id === ttsSettings.indexTtsActiveVoiceId)
+        ? ttsSettings.indexTtsActiveVoiceId
+        : (voices[0]?.id ?? "");
+      const warning = patchTts({
+        indexTtsApiUrl: normalizedUrl,
+        indexTtsVoices: voices,
+        indexTtsActiveVoiceId: activeId,
+      });
+      setTtsFeedback(warning || (voices.length ? `已加载 ${voices.length} 个预设音色。` : "未找到已保存的预设音色。"));
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
+      setTtsFeedback(error instanceof Error ? error.message : "读取预设音色失败。");
+    } finally {
+      if (voiceFetchAbortRef.current === controller) {
+        voiceFetchAbortRef.current = null;
+        setFetchingIndexVoices(false);
+      }
+    }
   };
   const saveVoiceDraft = () => {
     if (!voiceDraft) return;
@@ -120,18 +163,29 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
       setTtsFeedback("");
       return;
     }
-    const normalizedUrl = normalizeGptSovitsApiUrl(apiUrlDraft);
-    const voice = resolvePocketTtsVoice(ttsSettings);
+    const normalizedUrl = normalizeTtsApiUrl(apiUrlDraft);
     if (!normalizedUrl) {
-      setTtsFeedback("请先填写 GPT-SoVITS API 基地址。");
+      setTtsFeedback(`请先填写 ${isIndexTts ? "IndexTTS" : "GPT-SoVITS"} API 基地址。`);
       return;
     }
-    if (!voice) {
-      setTtsFeedback("请先添加一个音色。");
+    const nextSettings: PocketTtsSettings = isIndexTts
+      ? { ...ttsSettings, indexTtsApiUrl: normalizedUrl }
+      : { ...ttsSettings, apiUrl: normalizedUrl };
+    const sampleText = isIndexTts
+      ? (() => {
+        const voice = resolvePocketIndexTtsVoice(nextSettings);
+        return voice ? TTS_SAMPLE_TEXT.zh : "";
+      })()
+      : (() => {
+        const voice = resolvePocketTtsVoice(nextSettings);
+        return voice ? TTS_SAMPLE_TEXT[voice.promptLang] : "";
+      })();
+    if (!sampleText) {
+      setTtsFeedback(isIndexTts ? "请先拉取并选择预设音色。" : "请先添加一个音色。");
       return;
     }
-    if (normalizedUrl !== ttsSettings.apiUrl) {
-      patchTts({ apiUrl: normalizedUrl });
+    if (normalizedUrl !== currentApiUrl) {
+      patchTts(isIndexTts ? { indexTtsApiUrl: normalizedUrl } : { apiUrl: normalizedUrl });
     }
     stopTtsTest();
     const controller = new AbortController();
@@ -139,12 +193,7 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
     setTestingTts(true);
     setTtsFeedback("正在合成…");
     try {
-      const blob = await synthesizeGptSovitsSpeech(
-        TTS_SAMPLE_TEXT[voice.promptLang],
-        { ...ttsSettings, apiUrl: normalizedUrl },
-        voice,
-        controller.signal,
-      );
+      const blob = await synthesizePocketSpeech(sampleText, nextSettings, undefined, controller.signal);
       if (controller.signal.aborted) return;
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
@@ -329,12 +378,12 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
         {!canChat && <p role="status">请在模型渠道中配置模型。</p>}
       </div>
     </SettingsCard>
-    <SettingsCard title="语音合成 (GPT-SoVITS)" icon={<Volume2 size={20} />}>
+    <SettingsCard title="语音合成 (TTS)" icon={<Volume2 size={20} />}>
       <button
         className="pocket-setting-toggle"
         type="button"
         role="switch"
-        aria-label="开启 GPT-SoVITS 语音合成"
+        aria-label="开启语音合成"
         aria-checked={ttsSettings.enabled}
         onClick={() => patchTts({ enabled: !ttsSettings.enabled })}
       >
@@ -342,57 +391,102 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
         <i className={ttsSettings.enabled ? "is-on" : ""} />
       </button>
       <div className="pocket-settings-group">
+        <label htmlFor="pocket-tts-provider">语音引擎</label>
+        <select
+          id="pocket-tts-provider"
+          value={ttsSettings.provider}
+          onChange={event => {
+            const nextProvider = event.target.value as PocketTtsProvider;
+            stopTtsTest();
+            voiceFetchAbortRef.current?.abort();
+            setVoiceDraft(null);
+            setTtsFeedback("");
+            setApiUrlDraft(nextProvider === "indextts" ? ttsSettings.indexTtsApiUrl : ttsSettings.apiUrl);
+            patchTts({ provider: nextProvider });
+            if (nextProvider === "indextts" && ttsSettings.indexTtsApiUrl && !ttsSettings.indexTtsVoices.length) {
+              void refreshIndexTtsVoices(ttsSettings.indexTtsApiUrl, true);
+            }
+          }}
+        >
+          <option value="gptsovits">GPT-SoVITS</option>
+          <option value="indextts">IndexTTS</option>
+        </select>
         <label htmlFor="pocket-tts-api-url">API 基地址</label>
         <input
           id="pocket-tts-api-url"
           className="pocket-input"
           type="text"
-          placeholder="http://127.0.0.1:9880"
+          placeholder={isIndexTts ? "http://127.0.0.1:9881" : "http://127.0.0.1:9880"}
           value={apiUrlDraft}
           onChange={event => {
             const raw = event.target.value;
             setApiUrlDraft(raw);
-            patchTts({ apiUrl: raw });
+            patchTts(isIndexTts ? { indexTtsApiUrl: raw } : { apiUrl: raw });
           }}
           onBlur={() => {
-            const normalized = normalizeGptSovitsApiUrl(apiUrlDraft);
+            const normalized = normalizeTtsApiUrl(apiUrlDraft);
             setApiUrlDraft(normalized);
-            if (normalized !== ttsSettings.apiUrl) {
+            if (isIndexTts) {
+              const urlChanged = normalized !== ttsSettings.indexTtsApiUrl;
+              if (urlChanged) patchTts({ indexTtsApiUrl: normalized });
+              if (normalized && (urlChanged || !ttsSettings.indexTtsVoices.length)) {
+                void refreshIndexTtsVoices(normalized, true);
+              }
+            } else if (normalized !== ttsSettings.apiUrl) {
               resetLoadedGptSovitsVoice();
               patchTts({ apiUrl: normalized });
             }
           }}
         />
         <label htmlFor="pocket-tts-active-voice" className="pocket-tts-field-label">默认音色</label>
-        <select
-          id="pocket-tts-active-voice"
-          disabled={!ttsSettings.voices.length}
-          value={ttsSettings.activeVoiceId}
-          onChange={event => {
-            resetLoadedGptSovitsVoice();
-            patchTts({ activeVoiceId: event.target.value });
-          }}
-        >
-          {ttsSettings.voices.length
-            ? ttsSettings.voices.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)
-            : <option value="">暂无音色</option>}
-        </select>
+        {isIndexTts ? (
+          <select
+            id="pocket-tts-active-voice"
+            disabled={!ttsSettings.indexTtsVoices.length}
+            value={ttsSettings.indexTtsActiveVoiceId}
+            onChange={event => patchTts({ indexTtsActiveVoiceId: event.target.value })}
+          >
+            {ttsSettings.indexTtsVoices.length
+              ? ttsSettings.indexTtsVoices.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)
+              : <option value="">暂无预设</option>}
+          </select>
+        ) : (
+          <select
+            id="pocket-tts-active-voice"
+            disabled={!ttsSettings.voices.length}
+            value={ttsSettings.activeVoiceId}
+            onChange={event => {
+              resetLoadedGptSovitsVoice();
+              patchTts({ activeVoiceId: event.target.value });
+            }}
+          >
+            {ttsSettings.voices.length
+              ? ttsSettings.voices.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)
+              : <option value="">暂无音色</option>}
+          </select>
+        )}
         <div className="pocket-tts-actions">
           <button type="button" onClick={() => void toggleTestTts()}>
             {testingTts ? <><Square size={12} fill="currentColor" />停止播放</> : <><Play size={12} fill="currentColor" />测试播放</>}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTtsFeedback("");
-              setVoiceDraft(emptyVoiceDraft());
-            }}
-          >
-            <Plus size={13} />添加音色
-          </button>
+          {isIndexTts ? (
+            <button type="button" disabled={fetchingIndexVoices} onClick={() => void refreshIndexTtsVoices()}>
+              <RefreshCw size={13} />刷新预设
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setTtsFeedback("");
+                setVoiceDraft(emptyVoiceDraft());
+              }}
+            >
+              <Plus size={13} />添加音色
+            </button>
+          )}
         </div>
       </div>
-      {ttsSettings.voices.length > 0 && (
+      {!isIndexTts && ttsSettings.voices.length > 0 && (
         <ul className="pocket-tts-voice-list">
           {ttsSettings.voices.map(voice => (
             <li key={voice.id} className={voice.id === ttsSettings.activeVoiceId ? "is-active" : ""}>
@@ -420,7 +514,7 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
           ))}
         </ul>
       )}
-      {voiceDraft && (
+      {!isIndexTts && voiceDraft && (
         <div className="pocket-tts-voice-editor">
           <label htmlFor="pocket-tts-voice-name">音色名称</label>
           <input
@@ -478,28 +572,30 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
           </div>
         </div>
       )}
-      <div className="pocket-tts-sliders">
-        <label className="pocket-tts-slider-row" htmlFor="pocket-tts-speed">
-          <span>语速</span>
-          <input id="pocket-tts-speed" type="range" min="0.5" max="2.0" step="0.1" value={ttsSettings.speedFactor} onChange={event => patchTts({ speedFactor: Number(event.target.value) })} />
-          <output>{ttsSettings.speedFactor.toFixed(1)}</output>
-        </label>
-        <label className="pocket-tts-slider-row" htmlFor="pocket-tts-top-k">
-          <span>Top_k</span>
-          <input id="pocket-tts-top-k" type="range" min="1" max="20" step="1" value={ttsSettings.topK} onChange={event => patchTts({ topK: Number(event.target.value) })} />
-          <output>{ttsSettings.topK}</output>
-        </label>
-        <label className="pocket-tts-slider-row" htmlFor="pocket-tts-top-p">
-          <span>Top_p</span>
-          <input id="pocket-tts-top-p" type="range" min="0.5" max="1.0" step="0.05" value={ttsSettings.topP} onChange={event => patchTts({ topP: Number(event.target.value) })} />
-          <output>{ttsSettings.topP.toFixed(2)}</output>
-        </label>
-        <label className="pocket-tts-slider-row" htmlFor="pocket-tts-temperature">
-          <span>Temperature</span>
-          <input id="pocket-tts-temperature" type="range" min="0.5" max="1.0" step="0.05" value={ttsSettings.temperature} onChange={event => patchTts({ temperature: Number(event.target.value) })} />
-          <output>{ttsSettings.temperature.toFixed(2)}</output>
-        </label>
-      </div>
+      {!isIndexTts && (
+        <div className="pocket-tts-sliders">
+          <label className="pocket-tts-slider-row" htmlFor="pocket-tts-speed">
+            <span>语速</span>
+            <input id="pocket-tts-speed" type="range" min="0.5" max="2.0" step="0.1" value={ttsSettings.speedFactor} onChange={event => patchTts({ speedFactor: Number(event.target.value) })} />
+            <output>{ttsSettings.speedFactor.toFixed(1)}</output>
+          </label>
+          <label className="pocket-tts-slider-row" htmlFor="pocket-tts-top-k">
+            <span>Top_k</span>
+            <input id="pocket-tts-top-k" type="range" min="1" max="20" step="1" value={ttsSettings.topK} onChange={event => patchTts({ topK: Number(event.target.value) })} />
+            <output>{ttsSettings.topK}</output>
+          </label>
+          <label className="pocket-tts-slider-row" htmlFor="pocket-tts-top-p">
+            <span>Top_p</span>
+            <input id="pocket-tts-top-p" type="range" min="0.5" max="1.0" step="0.05" value={ttsSettings.topP} onChange={event => patchTts({ topP: Number(event.target.value) })} />
+            <output>{ttsSettings.topP.toFixed(2)}</output>
+          </label>
+          <label className="pocket-tts-slider-row" htmlFor="pocket-tts-temperature">
+            <span>Temperature</span>
+            <input id="pocket-tts-temperature" type="range" min="0.5" max="1.0" step="0.05" value={ttsSettings.temperature} onChange={event => patchTts({ temperature: Number(event.target.value) })} />
+            <output>{ttsSettings.temperature.toFixed(2)}</output>
+          </label>
+        </div>
+      )}
       {ttsFeedback && <p className="pocket-tts-feedback" role="status">{ttsFeedback}</p>}
     </SettingsCard>
     <div className="pocket-settings-section-title">生成</div>

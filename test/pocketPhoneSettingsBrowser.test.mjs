@@ -70,7 +70,25 @@ try {
   assert.deepEqual(await readPrompts(), { "wechat.innerPrivacy": legacy, "notes.context": otherLegacy }); assert.equal((await read()).settings.promptOverrides, undefined);
   assert.equal(await phone.locator(".pocket-settings-card").count(), 5);
   assert.equal(await phone.getByLabel("模型渠道", { exact: true }).isVisible(), false);
-  await phone.getByText("语音合成 (GPT-SoVITS)", { exact: true }).click();
+  await page.route("**/api/pocket/tts", async route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "voices") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          provider: "indextts",
+          voices: [
+            { id: "冰糖", name: "冰糖", provider: "indextts" },
+            { id: "沐小语", name: "沐小语", provider: "indextts" },
+          ],
+        }),
+      });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+  });
+  await phone.getByText("语音合成 (TTS)", { exact: true }).click();
   await phone.getByLabel("API 基地址", { exact: true }).fill("127.0.0.1:9880/");
   await phone.getByLabel("API 基地址", { exact: true }).blur();
   await phone.getByRole("button", { name: "添加音色", exact: true }).click();
@@ -80,15 +98,29 @@ try {
   await phone.getByLabel("参考音频路径", { exact: true }).fill("refs/naitang.wav");
   await phone.getByLabel("参考音频文本", { exact: true }).fill("你好呀。");
   await phone.getByRole("button", { name: "保存音色", exact: true }).click();
-  await phone.getByRole("switch", { name: "开启 GPT-SoVITS 语音合成" }).click();
+  await phone.getByRole("switch", { name: "开启语音合成" }).click();
   const savedTts = await readTts();
   assert.equal(savedTts.enabled, true);
+  assert.equal(savedTts.provider, "gptsovits");
   assert.equal(savedTts.apiUrl, "http://127.0.0.1:9880");
   assert.equal(savedTts.voices.length, 1);
   assert.equal(savedTts.voices[0].name, "奶糖音色");
   assert.equal(savedTts.activeVoiceId, savedTts.voices[0].id);
+
+  // Verify switching to IndexTTS loads preset voices without any path inputs.
+  await phone.getByLabel("语音引擎", { exact: true }).selectOption("indextts");
+  assert.equal(await phone.getByLabel("GPT 模型路径 (.ckpt)", { exact: true }).count(), 0);
+  await phone.getByLabel("API 基地址", { exact: true }).fill("http://127.0.0.1:9881");
+  await phone.getByLabel("API 基地址", { exact: true }).blur();
+  await phone.getByText("已加载 2 个预设音色。", { exact: true }).waitFor();
+  assert.equal(await phone.getByLabel("默认音色", { exact: true }).inputValue(), "冰糖");
+  const savedIndexTts = await readTts();
+  assert.equal(savedIndexTts.provider, "indextts");
+  assert.equal(savedIndexTts.indexTtsApiUrl, "http://127.0.0.1:9881");
+  assert.equal(savedIndexTts.indexTtsVoices.length, 2);
   assert.equal(await phone.locator(".pocket-settings").evaluate(node => node.scrollWidth <= node.clientWidth), true);
-  await phone.getByText("语音合成 (GPT-SoVITS)", { exact: true }).click();
+  await phone.getByLabel("语音引擎", { exact: true }).selectOption("gptsovits");
+  await phone.getByText("语音合成 (TTS)", { exact: true }).click();
   await phone.getByText("API（全局共用）", { exact: true }).click();
   await phone.getByLabel("模型渠道", { exact: true }).selectOption("fixture"); await phone.getByLabel("聊天模型", { exact: true }).selectOption("other");
   await phone.getByText("手机主题", { exact: true }).click(); await phone.getByRole("button", { name: "薄荷布丁", exact: true }).click(); await phone.getByRole("switch", { name: "大一点的聊天文字" }).click();

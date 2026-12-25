@@ -7,15 +7,20 @@ import test from "node:test";
 import { startRengeServer } from "../server.mjs";
 import {
   buildGptSovitsTtsPayload,
+  buildIndexTtsPayload,
   defaultPocketTtsSettings,
+  fetchIndexTtsVoices,
   isPocketGptSovitsReady,
+  isPocketTtsReady,
   normalizeGptSovitsApiUrl,
   normalizePocketTtsSettings,
   POCKET_TTS_STORAGE_KEY,
   readPocketTtsSettings,
   resetLoadedGptSovitsVoice,
+  resolvePocketIndexTtsVoice,
   resolvePocketTtsVoice,
   synthesizeGptSovitsSpeech,
+  synthesizePocketSpeech,
   writePocketTtsSettings,
 } from "../src/pocketTts.ts";
 
@@ -234,5 +239,110 @@ test("server /api/pocket/tts proxies GPT-SoVITS weights and audio and caches loa
   });
   assert.equal(errRes.status, 500);
   const errBody = await errRes.json();
-  assert.match(errBody.error, /GPT-SoVITS HTTP 500: boom/);
+  assert.match(errBody.error, /TTS HTTP 500: boom/);
+});
+
+test("IndexTTS normalization, readiness check, preset loading and synthesis proxy work without model paths", async t => {
+  const normalized = normalizePocketTtsSettings({
+    enabled: true,
+    provider: "indextts",
+    indexTtsApiUrl: "127.0.0.1:9881/voices/",
+    indexTtsVoices: [
+      { id: "冰糖", name: "冰糖", provider: "indextts" },
+      { id: "沐小语", name: "沐小语", preset_name: "沐小语" },
+      { id: "冰糖", name: "重复应忽略" },
+    ],
+    indexTtsActiveVoiceId: "missing",
+  });
+
+  assert.equal(normalized.provider, "indextts");
+  assert.equal(normalized.indexTtsApiUrl, "http://127.0.0.1:9881");
+  assert.equal(normalized.indexTtsVoices.length, 2);
+  assert.equal(normalized.indexTtsActiveVoiceId, "冰糖");
+  assert.equal(resolvePocketIndexTtsVoice(normalized, "沐小语")?.presetName, "沐小语");
+  assert.equal(isPocketTtsReady(normalized), true);
+  assert.equal(isPocketTtsReady({ ...normalized, indexTtsVoices: [] }), false);
+  assert.equal(isPocketTtsReady({ ...normalized, enabled: false }), false);
+  assert.deepEqual(buildIndexTtsPayload("  喂？在吗  ", normalized.indexTtsVoices[0]), {
+    text: "喂？在吗",
+    preset_name: "冰糖",
+  });
+
+  const calls = [];
+  const wav = makeSilentWav();
+  let returnError = false;
+  const mockIndexTts = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (returnError) {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: "preset not found: 冰糖" }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/voices") {
+      calls.push({ method: "GET", pathname: "/voices" });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        provider: "indextts",
+        voices: [
+          { id: "冰糖", name: "冰糖", provider: "indextts" },
+          { id: "沐小语", name: "沐小语", provider: "indextts" },
+        ],
+      }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/tts") {
+      const chunks = [];
+      req.on("data", chunk => chunks.push(chunk));
+      req.on("end", () => {
+        calls.push({ method: "POST", pathname: "/tts", payload: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+        res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": wav.length });
+        res.end(wav);
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  await new Promise(resolve => mockIndexTts.listen(0, "127.0.0.1", resolve));
+  const mockUrl = `http://127.0.0.1:${mockIndexTts.address().port}`;
+  const root = await mkdtemp(join(tmpdir(), "renge-pocket-indextts-"));
+  const server = await startRengeServer({ host: "127.0.0.1", port: 0, dataDir: join(root, "data") });
+
+  t.after(async () => {
+    await new Promise(resolve => mockIndexTts.close(resolve));
+    await new Promise(resolve => server.server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const target = typeof input === "string" && input.startsWith("/") ? `${server.url}${input}` : input;
+    return originalFetch(target, init);
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const voices = await fetchIndexTtsVoices(mockUrl);
+  assert.deepEqual(voices, [
+    { id: "冰糖", name: "冰糖", presetName: "冰糖" },
+    { id: "沐小语", name: "沐小语", presetName: "沐小语" },
+  ]);
+
+  const settings = normalizePocketTtsSettings({
+    enabled: true,
+    provider: "indextts",
+    indexTtsApiUrl: mockUrl,
+    indexTtsVoices: voices,
+    indexTtsActiveVoiceId: "冰糖",
+  });
+  const blob = await synthesizePocketSpeech("你好，我是冰糖。", settings, "沐小语");
+  assert.equal(blob.size, wav.length);
+  assert.deepEqual(calls.map(c => c.pathname), ["/voices", "/tts"]);
+  assert.deepEqual(calls[1].payload, { text: "你好，我是冰糖。", preset_name: "沐小语" });
+
+  returnError = true;
+  await assert.rejects(
+    () => synthesizePocketSpeech("测试错误", settings),
+    /TTS HTTP 404: preset not found: 冰糖/,
+  );
 });

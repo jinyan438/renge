@@ -2787,27 +2787,32 @@ function isLocalOrPrivateHostname(hostname) {
 }
 
 async function handlePocketTtsProxy(request, response, body) {
-  let rawUrl = String(body?.apiUrl ?? "").trim().replace(/\/+$/, "").replace(/\/(?:tts|voices|docs)$/i, "");
+  let rawUrl = String(body?.apiUrl ?? "").trim().replace(/\/+$/, "").replace(/\/(?:tts|voices|presets|docs|health)$/i, "");
   if (rawUrl && !/^[a-z][a-z\d+.-]*:\/\//i.test(rawUrl)) rawUrl = `http://${rawUrl}`;
   let parsed;
   try {
     parsed = new URL(rawUrl);
     if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname) throw new Error("invalid");
   } catch {
-    sendJson(response, 400, { error: "GPT-SoVITS API 地址无效。" });
+    sendJson(response, 400, { error: "TTS API 地址无效。" });
     return;
   }
 
   const action = String(body?.action ?? "").trim();
-  if (!["set_gpt_weights", "set_sovits_weights", "tts"].includes(action)) {
+  if (!["set_gpt_weights", "set_sovits_weights", "voices", "tts"].includes(action)) {
     sendJson(response, 400, { error: "不支持的 TTS 操作。" });
     return;
   }
 
   const originPath = rawUrl;
   let targetUrl = "";
+  let timeoutMs = 120000;
   const fetchInit = { method: "GET", headers: {} };
-  if (action === "set_gpt_weights" || action === "set_sovits_weights") {
+  if (action === "voices") {
+    targetUrl = `${originPath}/voices`;
+    fetchInit.headers = { Accept: "application/json" };
+    timeoutMs = 30000;
+  } else if (action === "set_gpt_weights" || action === "set_sovits_weights") {
     const weightsPath = String(body?.weightsPath ?? "").trim();
     if (!weightsPath) {
       sendJson(response, 400, { error: "缺少模型权重路径。" });
@@ -2824,6 +2829,7 @@ async function handlePocketTtsProxy(request, response, body) {
     fetchInit.method = "POST";
     fetchInit.headers = { "Content-Type": "application/json", Accept: "audio/wav" };
     fetchInit.body = JSON.stringify(body.payload);
+    timeoutMs = 600000;
   }
 
   const controller = new AbortController();
@@ -2831,7 +2837,7 @@ async function handlePocketTtsProxy(request, response, body) {
     if (!response.writableEnded) controller.abort();
   };
   response.on("close", onClose);
-  const timer = setTimeout(() => controller.abort(new Error("TTS 请求超时。")), 120000);
+  const timer = setTimeout(() => controller.abort(new Error("TTS 请求超时。")), timeoutMs);
   try {
     const init = {
       ...fetchInit,
@@ -2840,9 +2846,32 @@ async function handlePocketTtsProxy(request, response, body) {
     };
     const upstream = await fetch(targetUrl, init);
     if (!upstream.ok) {
-      const detail = (await upstream.text().catch(() => "")).slice(0, 300);
+      const rawText = (await upstream.text().catch(() => "")).slice(0, 600);
+      let detail = rawText.slice(0, 300);
+      try {
+        const parsedErr = JSON.parse(rawText);
+        if (parsedErr && typeof parsedErr.detail === "string" && parsedErr.detail.trim()) {
+          detail = parsedErr.detail.trim();
+        } else if (parsedErr && typeof parsedErr.error === "string" && parsedErr.error.trim()) {
+          detail = parsedErr.error.trim();
+        }
+      } catch {
+        // Plain text upstream error.
+      }
       if (!response.writableEnded && !response.destroyed) {
-        sendJson(response, upstream.status, { error: `GPT-SoVITS HTTP ${upstream.status}: ${detail}` });
+        sendJson(response, upstream.status, { error: `TTS HTTP ${upstream.status}: ${detail}` });
+      }
+      return;
+    }
+    if (action === "voices") {
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      if (!response.writableEnded && !response.destroyed) {
+        response.writeHead(200, {
+          "Content-Type": "application/json;charset=utf-8",
+          "Content-Length": buf.length,
+          "Cache-Control": "no-store",
+        });
+        response.end(buf);
       }
       return;
     }

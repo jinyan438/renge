@@ -2183,12 +2183,12 @@ public class LocalWebServer {
     }
 
     private void handlePocketTts(OutputStream output, JSONObject body) throws IOException {
-        String apiUrl = body.optString("apiUrl", "").trim().replaceAll("/+$", "").replaceAll("(?i)/(tts|voices|docs)$", "");
+        String apiUrl = body.optString("apiUrl", "").trim().replaceAll("/+$", "").replaceAll("(?i)/(tts|voices|presets|docs|health)$", "");
         if (!apiUrl.isEmpty() && !apiUrl.matches("(?i)^[a-z][a-z0-9+.-]*://.*")) {
             apiUrl = "http://" + apiUrl;
         }
         if (apiUrl.isEmpty() || !apiUrl.matches("(?i)^https?://.+")) {
-            sendJson(output, 400, jsonError("GPT-SoVITS API 地址无效。"));
+            sendJson(output, 400, jsonError("TTS API 地址无效。"));
             return;
         }
 
@@ -2196,8 +2196,14 @@ public class LocalWebServer {
         String targetUrl;
         String method;
         String accept;
+        int readTimeoutMs = 120000;
         byte[] payloadBytes = null;
-        if ("set_gpt_weights".equals(action) || "set_sovits_weights".equals(action)) {
+        if ("voices".equals(action)) {
+            targetUrl = apiUrl + "/voices";
+            method = "GET";
+            accept = "application/json";
+            readTimeoutMs = 30000;
+        } else if ("set_gpt_weights".equals(action) || "set_sovits_weights".equals(action)) {
             String weightsPath = body.optString("weightsPath", "").trim();
             if (weightsPath.isEmpty()) {
                 sendJson(output, 400, jsonError("缺少模型权重路径。"));
@@ -2215,6 +2221,7 @@ public class LocalWebServer {
             targetUrl = apiUrl + "/tts";
             method = "POST";
             accept = "audio/wav";
+            readTimeoutMs = 600000;
             payloadBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
         } else {
             sendJson(output, 400, jsonError("不支持的 TTS 操作。"));
@@ -2222,7 +2229,7 @@ public class LocalWebServer {
         }
 
         HttpURLConnection connection = openConnection(targetUrl, "", accept);
-        connection.setReadTimeout(120000);
+        connection.setReadTimeout(readTimeoutMs);
         connection.setRequestMethod(method);
         if (payloadBytes != null) {
             connection.setDoOutput(true);
@@ -2236,8 +2243,18 @@ public class LocalWebServer {
             byte[] responseBody = readConnectionBody(connection, status);
             if (status < 200 || status >= 300) {
                 String detail = new String(responseBody, StandardCharsets.UTF_8);
-                if (detail.length() > 300) detail = detail.substring(0, 300);
-                sendJson(output, status, jsonError("GPT-SoVITS HTTP " + status + ": " + detail));
+                try {
+                    JSONObject parsedErr = new JSONObject(detail);
+                    String errMsg = parsedErr.optString("detail", parsedErr.optString("error", "")).trim();
+                    if (!errMsg.isEmpty()) detail = errMsg;
+                } catch (JSONException ignored) {
+                    if (detail.length() > 300) detail = detail.substring(0, 300);
+                }
+                sendJson(output, status, jsonError("TTS HTTP " + status + ": " + detail));
+                return;
+            }
+            if ("voices".equals(action)) {
+                sendBytes(output, 200, "application/json;charset=utf-8", responseBody);
                 return;
             }
             if ("tts".equals(action)) {
