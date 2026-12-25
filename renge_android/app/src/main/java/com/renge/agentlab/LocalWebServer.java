@@ -226,7 +226,8 @@ public class LocalWebServer {
         if (!"POST".equals(request.method)) return false;
         return "/api/chat/completions".equals(request.path)
                 || "/api/pi/chat".equals(request.path)
-                || "/api/backends/chat-completions/generate".equals(request.path);
+                || "/api/backends/chat-completions/generate".equals(request.path)
+                || "/api/pocket/tts".equals(request.path);
     }
 
     private Request readRequestHeaders(BufferedInputStream input) throws IOException {

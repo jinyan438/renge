@@ -123,12 +123,15 @@ test("Android generation requests are owned by a foreground runtime service", as
     "/api/chat/completions",
     "/api/pi/chat",
     "/api/backends/chat-completions/generate",
+    "/api/pocket/tts",
   ]) {
     assert.match(
       serverSource,
       new RegExp(`isGenerationRequest[\\s\\S]*${endpoint.replaceAll("/", "\\/")}`),
     );
   }
+  assert.match(activitySource, /setCacheMode\(WebSettings\.LOAD_NO_CACHE\)/);
+  assert.match(activitySource, /webView\.clearCache\(true\)/);
   assert.match(serverSource, /onGenerationRequestStarted\(\)/);
   assert.match(serverSource, /onGenerationRequestFinished\(\)/);
   assert.match(serverSource, /setTcpNoDelay\(true\)/);

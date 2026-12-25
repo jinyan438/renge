@@ -163,6 +163,7 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
@@ -315,7 +316,8 @@ public class MainActivity extends Activity {
     private void loadAppPage(String appUrl) {
         if (appPageLoaded || webView == null) return;
         appPageLoaded = true;
-        webView.loadUrl(appUrl + "?rengePlatform=android");
+        webView.clearCache(true);
+        webView.loadUrl(appUrl + "?rengePlatform=android&boot=" + System.currentTimeMillis());
     }
 
     private void showStartupError(Exception error) {
