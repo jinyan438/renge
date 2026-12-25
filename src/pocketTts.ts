@@ -341,11 +341,15 @@ export function buildIndexTtsPayload(text: string, voice: PocketIndexTtsVoice) {
   };
 }
 
-export function buildBreezeTtsPayload(text: string, voice: PocketBreezeVoice) {
-  return {
+export function buildBreezeTtsPayload(text: string, voice: PocketBreezeVoice, seed?: number) {
+  const payload: { text: string; preset_name: string; seed?: number } = {
     text: text.trim(),
     preset_name: voice.presetName || voice.name || voice.id,
   };
+  if (typeof seed === "number" && Number.isInteger(seed) && seed >= 0 && seed <= 2147483647) {
+    payload.seed = seed;
+  }
+  return payload;
 }
 
 function parseGlobalTtsSettings(raw: string): PocketTtsSettings {
@@ -1048,12 +1052,298 @@ export async function mergeWavBlobsWithPauses(
   return new Blob([out], { type: "audio/wav" });
 }
 
+function countInternalPauseBreaks(text: string): number {
+  const cleaned = stripBreezeVocalTags(text)
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .replace(/(?:……|\.{3,}|…+|——+|—+|[。？！?!；;，,、.\s])+$/g, "");
+  if (!cleaned) return 0;
+  const matches = cleaned.match(/(?:……|\.{3,}|…+|——+|—+|[。？！?!；;，,、]+|\.(?=\s)|[ \t]*\n+)/g);
+  return matches ? matches.length : 0;
+}
+
+export function splitBreezeTtsChunks(text: string, maxChars = 900): PocketTtsSegment[] {
+  let remaining = String(text ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!hasSpokenWords(remaining)) return [];
+  if (remaining.length <= maxChars) {
+    return [{ text: remaining, pauseAfterMs: 0 }];
+  }
+
+  const chunks: PocketTtsSegment[] = [];
+  const minSplit = Math.floor(maxChars / 3);
+  while (remaining) {
+    if (remaining.length <= maxChars) {
+      chunks.push({ text: remaining, pauseAfterMs: 0 });
+      break;
+    }
+
+    let stop = maxChars;
+    for (const chars of ["\n。！？!?…；;", "，、,：:", " \t"]) {
+      let best = -1;
+      for (const ch of chars) {
+        const idx = remaining.lastIndexOf(ch, maxChars - 1);
+        if (idx >= minSplit && idx > best) best = idx;
+      }
+      if (best >= 0) {
+        stop = best + 1;
+        break;
+      }
+    }
+
+    for (const [open, close] of [["[", "]"], ["(", ")"]] as const) {
+      const start = remaining.lastIndexOf(open, stop - 1);
+      const lastClose = remaining.lastIndexOf(close, stop - 1);
+      if (
+        start >= Math.max(1, stop - 30) &&
+        start > lastClose &&
+        remaining.slice(stop, stop + 30).includes(close)
+      ) {
+        stop = start;
+      }
+    }
+
+    const piece = remaining.slice(0, stop).trim();
+    remaining = remaining.slice(stop).trimStart();
+    if (piece) {
+      chunks.push({
+        text: piece,
+        pauseAfterMs: remaining ? pauseForDelimiter(piece.slice(-2)) : 0,
+      });
+    }
+  }
+
+  if (chunks.length > 0) {
+    chunks[chunks.length - 1].pauseAfterMs = 0;
+  }
+  return chunks;
+}
+
+export async function enhanceWavNaturalPauses(
+  blob: Blob,
+  options?: {
+    minValleyMs?: number;
+    targetPauseMs?: number;
+    maxExtendMs?: number;
+    maxPauses?: number;
+  },
+): Promise<Blob> {
+  const minValleyMs = options?.minValleyMs ?? 100;
+  const targetPauseMs = options?.targetPauseMs ?? 380;
+  const maxExtendMs = options?.maxExtendMs ?? 220;
+  const maxPauses = options?.maxPauses ?? 12;
+
+  if (maxPauses <= 0) return blob;
+  const wav = parsePcmWav(await blob.arrayBuffer());
+  if (!wav || wav.audioFormat !== 1 || wav.bitsPerSample !== 16) return blob;
+
+  const { sampleRate, numChannels, blockAlign, data } = wav;
+  const totalFrames = Math.floor(data.length / blockAlign);
+  if (totalFrames < sampleRate * 0.4) return blob;
+
+  const frameSamples = Math.max(1, Math.round(sampleRate * 0.01));
+  const numWindows = Math.floor(totalFrames / frameSamples);
+  if (numWindows < 4) return blob;
+
+  const srcView = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const rms: number[] = new Array(numWindows);
+  for (let w = 0; w < numWindows; w++) {
+    let sumSq = 0;
+    const baseSample = w * frameSamples;
+    for (let s = 0; s < frameSamples; s++) {
+      const sampleOffset = (baseSample + s) * blockAlign;
+      for (let ch = 0; ch < numChannels; ch++) {
+        const sample = srcView.getInt16(sampleOffset + ch * 2, true) / 32768;
+        sumSq += sample * sample;
+      }
+    }
+    rms[w] = Math.sqrt(sumSq / (frameSamples * numChannels));
+  }
+
+  const sortedRms = [...rms].sort((a, b) => a - b);
+  const p90 = sortedRms[Math.min(sortedRms.length - 1, Math.floor(sortedRms.length * 0.9))];
+  if (p90 < 0.015) return blob;
+
+  const quietThreshold = Math.max(0.01, p90 * 0.06);
+  let speechStart = -1;
+  let speechEnd = -1;
+  for (let i = 0; i < numWindows; i++) {
+    if (rms[i] >= quietThreshold) {
+      if (speechStart < 0) speechStart = i;
+      speechEnd = i;
+    }
+  }
+  if (speechStart < 0 || speechEnd <= speechStart + 1) return blob;
+
+  type Valley = {
+    startFrame: number;
+    endFrame: number;
+    durMs: number;
+    minFrame: number;
+    minRms: number;
+  };
+  const candidates: Valley[] = [];
+  let runStart = -1;
+  for (let i = speechStart + 1; i < speechEnd; i++) {
+    if (rms[i] < quietThreshold) {
+      if (runStart < 0) runStart = i;
+    } else if (runStart >= 0) {
+      const len = i - runStart;
+      const durMs = (len * frameSamples * 1000) / sampleRate;
+      if (durMs >= minValleyMs && durMs < targetPauseMs) {
+        const midStart = runStart + Math.floor(len * 0.2);
+        const midEnd = Math.max(midStart + 1, i - Math.floor(len * 0.2));
+        let minFrame = midStart;
+        let minRms = rms[midStart];
+        for (let f = midStart + 1; f < midEnd; f++) {
+          if (rms[f] < minRms) {
+            minRms = rms[f];
+            minFrame = f;
+          }
+        }
+        candidates.push({ startFrame: runStart, endFrame: i, durMs, minFrame, minRms });
+      }
+      runStart = -1;
+    }
+  }
+  if (runStart >= 0) {
+    const len = speechEnd - runStart;
+    const durMs = (len * frameSamples * 1000) / sampleRate;
+    if (durMs >= minValleyMs && durMs < targetPauseMs) {
+      const midStart = runStart + Math.floor(len * 0.2);
+      const midEnd = Math.max(midStart + 1, speechEnd - Math.floor(len * 0.2));
+      let minFrame = midStart;
+      let minRms = rms[midStart];
+      for (let f = midStart + 1; f < midEnd; f++) {
+        if (rms[f] < minRms) {
+          minRms = rms[f];
+          minFrame = f;
+        }
+      }
+      candidates.push({ startFrame: runStart, endFrame: speechEnd, durMs, minFrame, minRms });
+    }
+  }
+
+  if (!candidates.length) return blob;
+
+  const selected = candidates.length > maxPauses
+    ? candidates
+      .sort((a, b) => b.durMs - a.durMs || a.minRms - b.minRms)
+      .slice(0, maxPauses)
+      .sort((a, b) => a.startFrame - b.startFrame)
+    : candidates;
+
+  const splices: Array<{ spliceSample: number; silenceSamples: number }> = [];
+  for (const valley of selected) {
+    const extendMs = Math.min(maxExtendMs, targetPauseMs - valley.durMs);
+    if (extendMs < 20) continue;
+    const spliceSample = Math.min(
+      totalFrames,
+      valley.minFrame * frameSamples + Math.floor(frameSamples / 2),
+    );
+    const silenceSamples = Math.round((sampleRate * extendMs) / 1000);
+    if (silenceSamples > 0) {
+      splices.push({ spliceSample, silenceSamples });
+    }
+  }
+  if (!splices.length) return blob;
+
+  let totalAddedBytes = 0;
+  for (const s of splices) totalAddedBytes += s.silenceSamples * blockAlign;
+  const totalDataBytes = totalFrames * blockAlign + totalAddedBytes;
+  const out = new Uint8Array(44 + totalDataBytes);
+  const outView = new DataView(out.buffer);
+  writeAscii4(out, 0, "RIFF");
+  outView.setUint32(4, 36 + totalDataBytes, true);
+  writeAscii4(out, 8, "WAVE");
+  writeAscii4(out, 12, "fmt ");
+  outView.setUint32(16, 16, true);
+  outView.setUint16(20, 1, true);
+  outView.setUint16(22, numChannels, true);
+  outView.setUint32(24, sampleRate, true);
+  outView.setUint32(28, sampleRate * blockAlign, true);
+  outView.setUint16(32, blockAlign, true);
+  outView.setUint16(34, 16, true);
+  writeAscii4(out, 36, "data");
+  outView.setUint32(40, totalDataBytes, true);
+
+  const maxFadeSamples = Math.round(sampleRate * 0.008);
+  let prevSample = 0;
+  let writeOffset = 44;
+  for (let i = 0; i <= splices.length; i++) {
+    const nextSample = i < splices.length ? splices[i].spliceSample : totalFrames;
+    const sliceFrames = nextSample - prevSample;
+    const sliceStartByte = writeOffset;
+    if (sliceFrames > 0) {
+      out.set(data.subarray(prevSample * blockAlign, nextSample * blockAlign), writeOffset);
+      writeOffset += sliceFrames * blockAlign;
+
+      if (i > 0) {
+        const fadeIn = Math.min(maxFadeSamples, sliceFrames);
+        for (let k = 0; k < fadeIn; k++) {
+          const gain = k / fadeIn;
+          const pos = sliceStartByte + k * blockAlign;
+          for (let ch = 0; ch < numChannels; ch++) {
+            const val = outView.getInt16(pos + ch * 2, true);
+            outView.setInt16(pos + ch * 2, Math.round(val * gain), true);
+          }
+        }
+      }
+      if (i < splices.length) {
+        const fadeOut = Math.min(maxFadeSamples, sliceFrames);
+        const fadeStart = sliceFrames - fadeOut;
+        for (let k = 0; k < fadeOut; k++) {
+          const gain = (fadeOut - 1 - k) / fadeOut;
+          const pos = sliceStartByte + (fadeStart + k) * blockAlign;
+          for (let ch = 0; ch < numChannels; ch++) {
+            const val = outView.getInt16(pos + ch * 2, true);
+            outView.setInt16(pos + ch * 2, Math.round(val * gain), true);
+          }
+        }
+      }
+    }
+
+    if (i < splices.length) {
+      writeOffset += splices[i].silenceSamples * blockAlign;
+    }
+    prevSample = nextSample;
+  }
+
+  return new Blob([out], { type: "audio/wav" });
+}
+
 export async function synthesizePocketSpeechWithPauses(
   text: string,
   settings: PocketTtsSettings,
   preferredVoiceId?: string,
   signal?: AbortSignal,
 ): Promise<SynthesizedPocketTtsResult> {
+  if (settings.provider === "breeze") {
+    const chunks = splitBreezeTtsChunks(text);
+    if (!chunks.length) throw new Error("没有可合成的语音文本。");
+    const voice = resolvePocketBreezeVoice(settings, preferredVoiceId);
+    if (!voice) throw new Error("请先拉取并选择 Breeze TTS 预设音色。");
+
+    if (chunks.length === 1) {
+      const rawBlob = await synthesizeBreezeTtsSpeech(chunks[0].text, settings, voice, signal);
+      const enhancedBlob = await enhanceWavNaturalPauses(rawBlob, {
+        maxPauses: countInternalPauseBreaks(chunks[0].text),
+      });
+      return { mergedBlob: enhancedBlob, segments: [{ blob: enhancedBlob, pauseAfterMs: 0 }] };
+    }
+
+    const synthesized: Array<{ blob: Blob; pauseAfterMs: number }> = [];
+    for (const chunk of chunks) {
+      signal?.throwIfAborted();
+      const rawBlob = await synthesizeBreezeTtsSpeech(chunk.text, settings, voice, signal);
+      const enhancedBlob = await enhanceWavNaturalPauses(rawBlob, {
+        maxPauses: countInternalPauseBreaks(chunk.text),
+      });
+      synthesized.push({ blob: enhancedBlob, pauseAfterMs: chunk.pauseAfterMs });
+    }
+    const mergedBlob = await mergeWavBlobsWithPauses(synthesized);
+    return { mergedBlob, segments: synthesized };
+  }
+
   const parts = splitPocketTtsSegments(text);
   if (!parts.length) throw new Error("没有可合成的语音文本。");
   if (parts.length === 1) {

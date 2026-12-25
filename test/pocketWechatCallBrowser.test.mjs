@@ -349,7 +349,7 @@ try {
   assert.deepEqual(ttsCalls[1].payload, { text: "你好呀，我是冰糖！", preset_name: "冰糖" });
   await overlay.getByRole("button", { name: "挂断", exact: true }).click();
 
-  // 11. Switch to Breeze TTS, verify vocal tag prompt injection and tag-safe paused synthesis.
+  // 11. Switch to Breeze TTS, verify vocal tag prompt injection and single-pass synthesis with vocal tags.
   ttsCalls.length = 0;
   await phone.getByRole("button", { name: "回到手机桌面", exact: true }).click();
   await phone.getByRole("button", { name: "打开手机设置", exact: true }).click();
@@ -373,10 +373,8 @@ try {
   gateTts = false;
   releaseTts?.();
   await overlay.getByText("已经很晚了。[打哈欠] 我先睡了。", { exact: true }).waitFor();
-  await waitTts(3);
-  assert.deepEqual(ttsCalls.map(c => c.action), ["voices", "tts", "tts"]);
-  assert.deepEqual(ttsCalls[1].payload, { text: "已经很晚了。", preset_name: "蓓蓓" });
-  assert.deepEqual(ttsCalls[2].payload, { text: "[打哈欠] 我先睡了。", preset_name: "蓓蓓" });
+  assert.deepEqual(ttsCalls.map(c => c.action), ["voices", "tts"]);
+  assert.deepEqual(ttsCalls[1].payload, { text: "已经很晚了。[打哈欠] 我先睡了。", preset_name: "蓓蓓" });
   await overlay.getByRole("button", { name: "挂断", exact: true }).click();
 
   assert.deepEqual(errors, []);

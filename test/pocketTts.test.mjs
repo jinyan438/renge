@@ -13,6 +13,7 @@ import {
   buildGptSovitsTtsPayload,
   buildIndexTtsPayload,
   defaultPocketTtsSettings,
+  enhanceWavNaturalPauses,
   fetchBreezeTtsVoices,
   fetchIndexTtsVoices,
   isPocketBreezeTtsActive,
@@ -27,6 +28,7 @@ import {
   resolvePocketBreezeVoice,
   resolvePocketIndexTtsVoice,
   resolvePocketTtsVoice,
+  splitBreezeTtsChunks,
   splitPocketTtsSegments,
   stripBreezeVocalTags,
   synthesizeGptSovitsSpeech,
@@ -562,6 +564,15 @@ test("Breeze TTS presets, official vocal tags and tag-safe segmentation work end
     text: "[轻笑] 你好",
     preset_name: "蓓蓓",
   });
+  assert.deepEqual(buildBreezeTtsPayload("  [轻笑] 你好  ", normalized.breezeVoices[0], 42), {
+    text: "[轻笑] 你好",
+    preset_name: "蓓蓓",
+    seed: 42,
+  });
+  assert.deepEqual(buildBreezeTtsPayload("  [轻笑] 你好  ", normalized.breezeVoices[0], -1), {
+    text: "[轻笑] 你好",
+    preset_name: "蓓蓓",
+  });
 
   const calls = [];
   const wav = makeSilentWav();
@@ -628,4 +639,147 @@ test("Breeze TTS presets, official vocal tags and tag-safe segmentation work end
   assert.equal(blob.size, wav.length);
   assert.deepEqual(calls.map(c => c.pathname), ["/voices", "/tts"]);
   assert.deepEqual(calls[1].payload, { text: "已经很晚了。[打哈欠] 我先睡了。", preset_name: "温柔女声" });
+});
+
+function makePcm16WavFromSegments(segments, sampleRate = 8000) {
+  let totalSamples = 0;
+  for (const seg of segments) {
+    totalSamples += Math.round((sampleRate * seg.ms) / 1000);
+  }
+  const dataSize = totalSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataSize, 40);
+
+  let sampleIdx = 0;
+  for (const seg of segments) {
+    const count = Math.round((sampleRate * seg.ms) / 1000);
+    for (let i = 0; i < count; i++) {
+      const value = seg.tone
+        ? Math.round(Math.sin((2 * Math.PI * 440 * (sampleIdx + i)) / sampleRate) * 12000)
+        : 0;
+      buf.writeInt16LE(value, 44 + (sampleIdx + i) * 2);
+    }
+    sampleIdx += count;
+  }
+  return buf;
+}
+
+test("splitBreezeTtsChunks keeps multi-sentence turns in one pass and protects vocal tags", () => {
+  const turn = "喂？刚下班吗？[轻笑] 我刚煮了热牛奶呢，你要不要也倒一杯？";
+  assert.deepEqual(splitBreezeTtsChunks(turn), [{ text: turn, pauseAfterMs: 0 }]);
+  assert.deepEqual(splitBreezeTtsChunks("[轻笑] [叹气]"), []);
+
+  const longPrefix = "今天天气真的特别好，我在阳台晒了一会儿太阳。".repeat(38); // 836 chars
+  const longText = `${longPrefix}哈哈[打哈欠] 已经很晚了，我们明天再聊吧。${"晚安呀，做个好梦。".repeat(12)}`;
+  assert.ok(longText.length > 900);
+  const chunks = splitBreezeTtsChunks(longText, 900);
+  assert.ok(chunks.length >= 2);
+  assert.equal(chunks.at(-1).pauseAfterMs, 0);
+  assert.ok(chunks.slice(0, -1).every(chunk => chunk.pauseAfterMs > 0));
+  for (const chunk of chunks) {
+    assert.ok(chunk.text.length <= 900);
+    const opens = (chunk.text.match(/\[/g) || []).length;
+    const closes = (chunk.text.match(/\]/g) || []).length;
+    assert.equal(opens, closes);
+  }
+});
+
+test("enhanceWavNaturalPauses extends rushed internal pauses and leaves long/outer silence untouched", async () => {
+  const sampleRate = 8000;
+  const srcWav = makePcm16WavFromSegments([
+    { ms: 120, tone: false }, // leading silence (untouched)
+    { ms: 300, tone: true },
+    { ms: 160, tone: false }, // rushed internal valley -> +220ms
+    { ms: 300, tone: true },
+    { ms: 520, tone: false }, // already long enough (untouched)
+    { ms: 300, tone: true },
+    { ms: 150, tone: false }, // trailing silence (untouched)
+  ], sampleRate);
+  const srcBlob = new Blob([srcWav], { type: "audio/wav" });
+
+  const enhancedBlob = await enhanceWavNaturalPauses(srcBlob);
+  // 220ms at 8kHz mono 16-bit = 1760 * 2 = 3520 extra bytes.
+  assert.equal(enhancedBlob.size, srcWav.length + Math.round((sampleRate * 220) / 1000) * 2);
+
+  // maxPauses: 0 leaves the blob unchanged.
+  const untouched = await enhanceWavNaturalPauses(srcBlob, { maxPauses: 0 });
+  assert.equal(untouched, srcBlob);
+
+  // Non-WAV input is returned unchanged.
+  const invalid = new Blob([Buffer.from("not-a-wav")], { type: "audio/wav" });
+  assert.equal(await enhanceWavNaturalPauses(invalid), invalid);
+});
+
+test("synthesizePocketSpeechWithPauses sends Breeze multi-sentence turn in one request with WAV pause enhancement", async t => {
+  const sampleRate = 8000;
+  const mockWav = makePcm16WavFromSegments([
+    { ms: 100, tone: false },
+    { ms: 300, tone: true },
+    { ms: 150, tone: false }, // rushed 150ms internal pause -> +220ms to 370ms
+    { ms: 300, tone: true },
+    { ms: 100, tone: false },
+  ], sampleRate);
+
+  const calls = [];
+  const mockBreeze = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (req.method === "POST" && url.pathname === "/tts") {
+      const chunks = [];
+      req.on("data", c => chunks.push(c));
+      req.on("end", () => {
+        calls.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": mockWav.length });
+        res.end(mockWav);
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise(resolve => mockBreeze.listen(0, "127.0.0.1", resolve));
+  const mockUrl = `http://127.0.0.1:${mockBreeze.address().port}`;
+  const root = await mkdtemp(join(tmpdir(), "renge-pocket-breeze-onepass-"));
+  const server = await startRengeServer({ host: "127.0.0.1", port: 0, dataDir: join(root, "data") });
+
+  t.after(async () => {
+    await new Promise(resolve => mockBreeze.close(resolve));
+    await new Promise(resolve => server.server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const target = typeof input === "string" && input.startsWith("/") ? `${server.url}${input}` : input;
+    return originalFetch(target, init);
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const settings = normalizePocketTtsSettings({
+    enabled: true,
+    provider: "breeze",
+    breezeApiUrl: mockUrl,
+    breezeVoices: [{ id: "蓓蓓", name: "蓓蓓", presetName: "蓓蓓" }],
+    breezeActiveVoiceId: "蓓蓓",
+  });
+
+  const turn = "喂？刚下班吗？[轻笑] 今天累不累呀。";
+  const result = await synthesizePocketSpeechWithPauses(turn, settings);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], { text: turn, preset_name: "蓓蓓" });
+  assert.ok(result.mergedBlob);
+  assert.equal(result.segments.length, 1);
+  assert.equal(result.mergedBlob.size, mockWav.length + Math.round((sampleRate * 220) / 1000) * 2);
 });
