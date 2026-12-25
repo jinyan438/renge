@@ -580,3 +580,312 @@ export async function synthesizePocketSpeech(
   if (!voice) throw new Error("请先添加并选择 GPT-SoVITS 音色。");
   return synthesizeGptSovitsSpeech(text, settings, voice, signal);
 }
+
+export type PocketTtsSegment = {
+  text: string;
+  pauseAfterMs: number;
+};
+
+export type SynthesizedPocketTtsResult = {
+  mergedBlob: Blob | null;
+  segments: Array<{ blob: Blob; pauseAfterMs: number }>;
+};
+
+const MAX_TTS_SEGMENTS = 8;
+const SPEAKABLE_RE = /[\p{L}\p{N}]/gu;
+const HAS_SPEAKABLE_RE = /[\p{L}\p{N}]/u;
+const INTERJECTION_END_RE = /(?:[？?！!…—]|\.{3,})[”’」』）)\]]*$/;
+
+function countSpeakable(text: string): number {
+  return (text.match(SPEAKABLE_RE) || []).length;
+}
+
+function pauseForDelimiter(delim: string): number {
+  let pause = 0;
+  if (/(?:……|\.{3,}|…+|——+|—+)/.test(delim)) pause = Math.max(pause, 600);
+  if (/[？?]/.test(delim)) pause = Math.max(pause, 500);
+  if (/[！!]/.test(delim)) pause = Math.max(pause, 450);
+  if (/[。.]/.test(delim)) pause = Math.max(pause, 480);
+  if (/[；;]/.test(delim)) pause = Math.max(pause, 360);
+  if (delim.includes("\n")) pause = Math.max(pause, 540);
+  return pause || 420;
+}
+
+function splitLongClauseAtComma(text: string, finalPauseMs: number): PocketTtsSegment[] {
+  if (countSpeakable(text) <= 14) {
+    return [{ text, pauseAfterMs: finalPauseMs }];
+  }
+  const mid = text.length / 2;
+  let bestSplit = -1;
+  let bestDist = Infinity;
+  const commaRe = /[，,、][”’」』）)\]]*/g;
+  let match: RegExpExecArray | null;
+  while ((match = commaRe.exec(text))) {
+    const splitPos = match.index + match[0].length;
+    const left = text.slice(0, splitPos).trim();
+    const right = text.slice(splitPos).trim();
+    if (countSpeakable(left) >= 6 && countSpeakable(right) >= 6) {
+      const dist = Math.abs(splitPos - mid);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestSplit = splitPos;
+      }
+    }
+  }
+  if (bestSplit < 0) {
+    return [{ text, pauseAfterMs: finalPauseMs }];
+  }
+  const left = text.slice(0, bestSplit).trim();
+  const right = text.slice(bestSplit).trim();
+  return [
+    ...splitLongClauseAtComma(left, 260),
+    ...splitLongClauseAtComma(right, finalPauseMs),
+  ];
+}
+
+export function splitPocketTtsSegments(text: string): PocketTtsSegment[] {
+  const normalized = String(text ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!HAS_SPEAKABLE_RE.test(normalized)) return [];
+
+  // Primary split on major punctuation, hesitation markers, and newlines.
+  // English periods only split before whitespace or end-of-string so decimals like 0.1.7 stay intact.
+  const delimRe = /(?:……|\.{3,}|…+|——+|—+|[。？！?!；;]+|\.(?=\s|$)|[ \t]*\n+)[”’」』）)\]]*(?:\s*\n+)*/g;
+  const raw: PocketTtsSegment[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = delimRe.exec(normalized))) {
+    const delim = match[0];
+    const end = match.index + delim.length;
+    const body = normalized.slice(cursor, match.index).trim();
+    const trailingPunct = delim.replace(/\n+/g, "").trim();
+    const piece = `${body}${trailingPunct}`.trim();
+    const pauseAfterMs = pauseForDelimiter(delim);
+
+    if (HAS_SPEAKABLE_RE.test(piece)) {
+      raw.push({ text: piece, pauseAfterMs });
+    } else if (raw.length > 0) {
+      if (trailingPunct) raw[raw.length - 1].text += trailingPunct;
+      raw[raw.length - 1].pauseAfterMs = Math.max(raw[raw.length - 1].pauseAfterMs, pauseAfterMs);
+    }
+    cursor = end;
+  }
+
+  const tail = normalized.slice(cursor).trim();
+  if (tail) {
+    if (HAS_SPEAKABLE_RE.test(tail)) {
+      raw.push({ text: tail, pauseAfterMs: 0 });
+    } else if (raw.length > 0) {
+      raw[raw.length - 1].text += tail;
+    }
+  }
+
+  if (!raw.length) return [];
+
+  // Merge non-interjection single-character fragments into a neighbor to avoid TTS glitches.
+  const merged: PocketTtsSegment[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const current = raw[i];
+    const isTinyNonInterjection = countSpeakable(current.text) <= 1 && !INTERJECTION_END_RE.test(current.text);
+    if (isTinyNonInterjection && raw.length > 1) {
+      if (i < raw.length - 1) {
+        raw[i + 1] = {
+          text: `${current.text}${raw[i + 1].text}`,
+          pauseAfterMs: raw[i + 1].pauseAfterMs,
+        };
+      } else if (merged.length > 0) {
+        merged[merged.length - 1].text += current.text;
+        merged[merged.length - 1].pauseAfterMs = current.pauseAfterMs;
+      } else {
+        merged.push(current);
+      }
+    } else {
+      merged.push(current);
+    }
+  }
+
+  // Secondary split for long clauses at internal commas to add natural breath pauses.
+  let segments = merged.flatMap(seg => splitLongClauseAtComma(seg.text, seg.pauseAfterMs));
+
+  // Cap segment count so very long turns don't trigger excessive API round trips.
+  if (segments.length > MAX_TTS_SEGMENTS) {
+    const head = segments.slice(0, MAX_TTS_SEGMENTS - 1);
+    const overflow = segments.slice(MAX_TTS_SEGMENTS - 1);
+    head.push({
+      text: overflow.map(item => item.text).join(""),
+      pauseAfterMs: 0,
+    });
+    segments = head;
+  }
+
+  // Subtle length-aware breath scaling for non-final clauses.
+  for (let i = 0; i < segments.length - 1; i++) {
+    if (countSpeakable(segments[i].text) > 14) {
+      segments[i].pauseAfterMs += 60;
+    }
+  }
+
+  if (segments.length > 0) {
+    segments[segments.length - 1].pauseAfterMs = 0;
+  }
+  return segments;
+}
+
+type ParsedPcmWav = {
+  audioFormat: number;
+  numChannels: number;
+  sampleRate: number;
+  bitsPerSample: number;
+  blockAlign: number;
+  data: Uint8Array;
+};
+
+function readAscii4(bytes: Uint8Array, offset: number): string {
+  return String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+}
+
+function writeAscii4(bytes: Uint8Array, offset: number, value: string): void {
+  for (let i = 0; i < 4; i++) bytes[offset + i] = value.charCodeAt(i);
+}
+
+function parsePcmWav(buffer: ArrayBuffer): ParsedPcmWav | null {
+  if (buffer.byteLength < 44) return null;
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  if (readAscii4(bytes, 0) !== "RIFF" || readAscii4(bytes, 8) !== "WAVE") return null;
+
+  let audioFormat = 0;
+  let numChannels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
+  let blockAlign = 0;
+  let hasFmt = false;
+  let dataSlice: Uint8Array | null = null;
+
+  let offset = 12;
+  while (offset + 8 <= bytes.length) {
+    const chunkId = readAscii4(bytes, offset);
+    const chunkSize = view.getUint32(offset + 4, true);
+    const chunkStart = offset + 8;
+
+    if (chunkId === "fmt ") {
+      if (chunkSize < 16 || chunkStart + 16 > bytes.length) return null;
+      audioFormat = view.getUint16(chunkStart, true);
+      numChannels = view.getUint16(chunkStart + 2, true);
+      sampleRate = view.getUint32(chunkStart + 4, true);
+      blockAlign = view.getUint16(chunkStart + 12, true);
+      bitsPerSample = view.getUint16(chunkStart + 14, true);
+      hasFmt = true;
+    } else if (chunkId === "data") {
+      const clampedEnd = chunkSize === 0xffffffff
+        ? bytes.length
+        : Math.min(bytes.length, chunkStart + chunkSize);
+      if (clampedEnd < chunkStart) return null;
+      dataSlice = bytes.subarray(chunkStart, clampedEnd);
+    }
+
+    if (chunkSize === 0xffffffff) break;
+    offset = chunkStart + chunkSize + (chunkSize % 2);
+  }
+
+  if (!hasFmt || !dataSlice) return null;
+  if ((audioFormat !== 1 && audioFormat !== 3) || bitsPerSample < 16) return null;
+  if (numChannels < 1 || sampleRate < 8000 || blockAlign < 2) return null;
+
+  const alignedLength = dataSlice.length - (dataSlice.length % blockAlign);
+  if (alignedLength <= 0) return null;
+  return {
+    audioFormat,
+    numChannels,
+    sampleRate,
+    bitsPerSample,
+    blockAlign,
+    data: dataSlice.subarray(0, alignedLength),
+  };
+}
+
+export async function mergeWavBlobsWithPauses(
+  items: Array<{ blob: Blob; pauseAfterMs: number }>,
+): Promise<Blob | null> {
+  if (items.length === 0) return null;
+  if (items.length === 1) return items[0].blob;
+
+  const parsed: ParsedPcmWav[] = [];
+  for (const item of items) {
+    const wav = parsePcmWav(await item.blob.arrayBuffer());
+    if (!wav) return null;
+    parsed.push(wav);
+  }
+
+  const fmt = parsed[0];
+  for (let i = 1; i < parsed.length; i++) {
+    const cur = parsed[i];
+    if (
+      cur.audioFormat !== fmt.audioFormat ||
+      cur.numChannels !== fmt.numChannels ||
+      cur.sampleRate !== fmt.sampleRate ||
+      cur.bitsPerSample !== fmt.bitsPerSample ||
+      cur.blockAlign !== fmt.blockAlign
+    ) {
+      return null;
+    }
+  }
+
+  const silenceBytesList = parsed.map((_, index) => {
+    if (index === parsed.length - 1) return 0;
+    const ms = Math.max(0, items[index].pauseAfterMs || 0);
+    return Math.round((fmt.sampleRate * ms) / 1000) * fmt.blockAlign;
+  });
+
+  let totalDataBytes = 0;
+  for (let i = 0; i < parsed.length; i++) {
+    totalDataBytes += parsed[i].data.length + silenceBytesList[i];
+  }
+
+  const out = new Uint8Array(44 + totalDataBytes);
+  const view = new DataView(out.buffer);
+  writeAscii4(out, 0, "RIFF");
+  view.setUint32(4, 36 + totalDataBytes, true);
+  writeAscii4(out, 8, "WAVE");
+  writeAscii4(out, 12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, fmt.audioFormat, true);
+  view.setUint16(22, fmt.numChannels, true);
+  view.setUint32(24, fmt.sampleRate, true);
+  view.setUint32(28, fmt.sampleRate * fmt.blockAlign, true);
+  view.setUint16(32, fmt.blockAlign, true);
+  view.setUint16(34, fmt.bitsPerSample, true);
+  writeAscii4(out, 36, "data");
+  view.setUint32(40, totalDataBytes, true);
+
+  let writeOffset = 44;
+  for (let i = 0; i < parsed.length; i++) {
+    out.set(parsed[i].data, writeOffset);
+    writeOffset += parsed[i].data.length + silenceBytesList[i];
+  }
+
+  return new Blob([out], { type: "audio/wav" });
+}
+
+export async function synthesizePocketSpeechWithPauses(
+  text: string,
+  settings: PocketTtsSettings,
+  preferredVoiceId?: string,
+  signal?: AbortSignal,
+): Promise<SynthesizedPocketTtsResult> {
+  const parts = splitPocketTtsSegments(text);
+  if (!parts.length) throw new Error("没有可合成的语音文本。");
+  if (parts.length === 1) {
+    const blob = await synthesizePocketSpeech(parts[0].text, settings, preferredVoiceId, signal);
+    return { mergedBlob: blob, segments: [{ blob, pauseAfterMs: 0 }] };
+  }
+
+  const synthesized: Array<{ blob: Blob; pauseAfterMs: number }> = [];
+  for (const part of parts) {
+    signal?.throwIfAborted();
+    const blob = await synthesizePocketSpeech(part.text, settings, preferredVoiceId, signal);
+    synthesized.push({ blob, pauseAfterMs: part.pauseAfterMs });
+  }
+  const mergedBlob = await mergeWavBlobsWithPauses(synthesized);
+  return { mergedBlob, segments: synthesized };
+}

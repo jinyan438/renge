@@ -12,6 +12,7 @@ import {
   fetchIndexTtsVoices,
   isPocketGptSovitsReady,
   isPocketTtsReady,
+  mergeWavBlobsWithPauses,
   normalizeGptSovitsApiUrl,
   normalizePocketTtsSettings,
   POCKET_TTS_STORAGE_KEY,
@@ -19,8 +20,10 @@ import {
   resetLoadedGptSovitsVoice,
   resolvePocketIndexTtsVoice,
   resolvePocketTtsVoice,
+  splitPocketTtsSegments,
   synthesizeGptSovitsSpeech,
   synthesizePocketSpeech,
+  synthesizePocketSpeechWithPauses,
   writePocketTtsSettings,
 } from "../src/pocketTts.ts";
 
@@ -345,4 +348,157 @@ test("IndexTTS normalization, readiness check, preset loading and synthesis prox
     () => synthesizePocketSpeech("测试错误", settings),
     /TTS HTTP 404: preset not found: 冰糖/,
   );
+});
+
+function makeWavWithJunkAndTone(samples = 160, sampleRate = 8000, fill = 0x11) {
+  const dataSize = samples * 2;
+  const junkSize = 6;
+  const riffSize = 4 + (8 + 16) + (8 + junkSize) + (8 + dataSize);
+  const buf = Buffer.alloc(8 + riffSize);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(riffSize, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("JUNK", 36);
+  buf.writeUInt32LE(junkSize, 40);
+  buf.fill(0xaa, 44, 44 + junkSize);
+  const dataHeader = 44 + junkSize;
+  buf.write("data", dataHeader);
+  buf.writeUInt32LE(dataSize, dataHeader + 4);
+  buf.fill(fill, dataHeader + 8, dataHeader + 8 + dataSize);
+  return buf;
+}
+
+test("splitPocketTtsSegments inserts human-like pauses without breaking decimals or short lines", () => {
+  assert.deepEqual(splitPocketTtsSegments("喂？听得到吗，我刚坐下来呢。"), [
+    { text: "喂？", pauseAfterMs: 500 },
+    { text: "听得到吗，我刚坐下来呢。", pauseAfterMs: 0 },
+  ]);
+
+  assert.deepEqual(splitPocketTtsSegments("嗯……行吧，那你早点睡啊。"), [
+    { text: "嗯……", pauseAfterMs: 600 },
+    { text: "行吧，那你早点睡啊。", pauseAfterMs: 0 },
+  ]);
+
+  assert.deepEqual(splitPocketTtsSegments("先等我一下啊——我把窗关一下。"), [
+    { text: "先等我一下啊——", pauseAfterMs: 600 },
+    { text: "我把窗关一下。", pauseAfterMs: 0 },
+  ]);
+
+  assert.deepEqual(splitPocketTtsSegments("哎，真巧！我刚煮了热牛奶呢，你要不要也倒一杯？"), [
+    { text: "哎，真巧！", pauseAfterMs: 450 },
+    { text: "我刚煮了热牛奶呢，", pauseAfterMs: 260 },
+    { text: "你要不要也倒一杯？", pauseAfterMs: 0 },
+  ]);
+
+  assert.deepEqual(splitPocketTtsSegments("你好呀，我是冰糖！"), [
+    { text: "你好呀，我是冰糖！", pauseAfterMs: 0 },
+  ]);
+
+  assert.deepEqual(splitPocketTtsSegments("版本号0.1.7已经好了。"), [
+    { text: "版本号0.1.7已经好了。", pauseAfterMs: 0 },
+  ]);
+
+  assert.deepEqual(splitPocketTtsSegments("   ...   "), []);
+});
+
+test("mergeWavBlobsWithPauses inserts exact silence and handles auxiliary chunks and mismatches", async () => {
+  const seg1 = makeWavWithJunkAndTone(160, 8000, 0x11); // 320 PCM bytes
+  const seg2 = makeSilentWav(20, 8000); // 160 samples = 320 PCM bytes
+  const merged = await mergeWavBlobsWithPauses([
+    { blob: new Blob([seg1], { type: "audio/wav" }), pauseAfterMs: 500 },
+    { blob: new Blob([seg2], { type: "audio/wav" }), pauseAfterMs: 0 },
+  ]);
+  assert.ok(merged);
+  const out = Buffer.from(await merged.arrayBuffer());
+  // 500ms at 8kHz mono 16-bit = 4000 * 2 = 8000 bytes of zero silence.
+  assert.equal(out.length, 44 + 320 + 8000 + 320);
+  assert.equal(out.subarray(0, 4).toString("ascii"), "RIFF");
+  assert.equal(out.subarray(8, 12).toString("ascii"), "WAVE");
+  assert.equal(out.subarray(44, 44 + 320).every(b => b === 0x11), true);
+  assert.equal(out.subarray(44 + 320, 44 + 320 + 8000).every(b => b === 0), true);
+
+  const otherRate = makeSilentWav(20, 16000);
+  assert.equal(
+    await mergeWavBlobsWithPauses([
+      { blob: new Blob([seg2], { type: "audio/wav" }), pauseAfterMs: 300 },
+      { blob: new Blob([otherRate], { type: "audio/wav" }), pauseAfterMs: 0 },
+    ]),
+    null,
+  );
+  assert.equal(
+    await mergeWavBlobsWithPauses([
+      { blob: new Blob([seg2], { type: "audio/wav" }), pauseAfterMs: 300 },
+      { blob: new Blob([Buffer.from("not-a-wav")], { type: "audio/wav" }), pauseAfterMs: 0 },
+    ]),
+    null,
+  );
+});
+
+test("synthesizePocketSpeechWithPauses synthesizes segments sequentially and returns paused WAV", async t => {
+  const calls = [];
+  const segWav = makeSilentWav(100, 8000); // 1600 PCM bytes per segment
+  const mockServer = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (req.method === "GET" && (url.pathname === "/set_gpt_weights" || url.pathname === "/set_sovits_weights")) {
+      calls.push({ pathname: url.pathname });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/tts") {
+      const chunks = [];
+      req.on("data", c => chunks.push(c));
+      req.on("end", () => {
+        calls.push({ pathname: url.pathname, text: JSON.parse(Buffer.concat(chunks).toString("utf8")).text });
+        res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": segWav.length });
+        res.end(segWav);
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise(resolve => mockServer.listen(0, "127.0.0.1", resolve));
+  const mockUrl = `http://127.0.0.1:${mockServer.address().port}`;
+  const root = await mkdtemp(join(tmpdir(), "renge-pocket-tts-pauses-"));
+  const server = await startRengeServer({ host: "127.0.0.1", port: 0, dataDir: join(root, "data") });
+
+  t.after(async () => {
+    resetLoadedGptSovitsVoice();
+    await new Promise(resolve => mockServer.close(resolve));
+    await new Promise(resolve => server.server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const target = typeof input === "string" && input.startsWith("/") ? `${server.url}${input}` : input;
+    return originalFetch(target, init);
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  resetLoadedGptSovitsVoice();
+  const settings = normalizePocketTtsSettings({
+    enabled: true,
+    provider: "gptsovits",
+    apiUrl: mockUrl,
+    voices: [sampleVoice({ id: "v-p", name: "奶糖" })],
+    activeVoiceId: "v-p",
+  });
+
+  const result = await synthesizePocketSpeechWithPauses("喂？听得到吗。", settings);
+  assert.deepEqual(calls.map(c => c.pathname), ["/set_gpt_weights", "/set_sovits_weights", "/tts", "/tts"]);
+  assert.deepEqual(calls.slice(2).map(c => c.text), ["喂？", "听得到吗。"]);
+  assert.ok(result.mergedBlob);
+  // 2 * 1600 PCM bytes + 500ms silence (8000 bytes) + 44 header
+  assert.equal(result.mergedBlob.size, 44 + 1600 + 8000 + 1600);
 });

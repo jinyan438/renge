@@ -12,7 +12,7 @@ import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePro
 import type { PocketGender, PocketRequestMessage } from "./pocketPhoneState";
 import { formatPocketWechatTime } from "./pocketWechatClock";
 import { formatPocketCallDuration, type PocketCallTranscriptEntry } from "./pocketWechatMedia";
-import { synthesizePocketSpeech, type PocketTtsSettings } from "./pocketTts";
+import { synthesizePocketSpeechWithPauses, type PocketTtsSettings } from "./pocketTts";
 
 export type PocketVoiceCallPhase = "dialing" | "connected" | "ended";
 export type PocketVoiceCallTurnMode = "pickup" | "reply" | "silence";
@@ -212,6 +212,7 @@ export function createPocketCallAudio(): PocketCallAudioController {
   let speechAbort: AbortController | null = null;
   let activeAudio: HTMLAudioElement | null = null;
   let activeAudioUrl: string | null = null;
+  let pauseTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
 
   const ensureContext = (): AudioContext | null => {
@@ -316,6 +317,10 @@ export function createPocketCallAudio(): PocketCallAudioController {
   };
 
   const cleanupActiveAudio = () => {
+    if (pauseTimer) {
+      clearTimeout(pauseTimer);
+      pauseTimer = null;
+    }
     const audio = activeAudio;
     const url = activeAudioUrl;
     activeAudio = null;
@@ -408,32 +413,78 @@ export function createPocketCallAudio(): PocketCallAudioController {
       }
       callbacks?.onStatus?.("loading");
       try {
-        const blob = await synthesizePocketSpeech(text, settings, preferredVoiceId, controller.signal);
+        const { mergedBlob, segments } = await synthesizePocketSpeechWithPauses(
+          text,
+          settings,
+          preferredVoiceId,
+          controller.signal,
+        );
         if (disposed || seq !== speechSeq || controller.signal.aborted) return "aborted";
-        const blobUrl = URL.createObjectURL(blob);
-        const audio = new Audio(blobUrl);
-        audio.volume = currentSpeaker ? 1 : 0.72;
-        activeAudio = audio;
-        activeAudioUrl = blobUrl;
-        audio.onended = () => {
-          if (seq !== speechSeq) return;
-          cleanupActiveAudio();
-          callbacks?.onStatus?.("idle");
-          callbacks?.onPlayEnd?.();
+
+        const playBlob = async (blob: Blob, isFirst: boolean, onDone: () => void) => {
+          const blobUrl = URL.createObjectURL(blob);
+          const audio = new Audio(blobUrl);
+          audio.volume = currentSpeaker ? 1 : 0.72;
+          activeAudio = audio;
+          activeAudioUrl = blobUrl;
+          audio.onended = () => {
+            if (seq !== speechSeq) return;
+            cleanupActiveAudio();
+            onDone();
+          };
+          audio.onerror = () => {
+            if (seq !== speechSeq) return;
+            cleanupActiveAudio();
+            callbacks?.onStatus?.("error", "语音播放失败，请检查音频格式。");
+          };
+          await audio.play();
+          if (disposed || seq !== speechSeq || controller.signal.aborted) {
+            cleanupActiveAudio();
+            return false;
+          }
+          if (isFirst) {
+            callbacks?.onStatus?.("playing");
+            callbacks?.onPlayStart?.();
+          }
+          return true;
         };
-        audio.onerror = () => {
-          if (seq !== speechSeq) return;
-          cleanupActiveAudio();
-          callbacks?.onStatus?.("error", "语音播放失败，请检查音频格式。");
-        };
-        await audio.play();
-        if (disposed || seq !== speechSeq || controller.signal.aborted) {
-          cleanupActiveAudio();
-          return "aborted";
+
+        if (mergedBlob) {
+          const started = await playBlob(mergedBlob, true, () => {
+            callbacks?.onStatus?.("idle");
+            callbacks?.onPlayEnd?.();
+          });
+          return started ? "played" : "aborted";
         }
-        callbacks?.onStatus?.("playing");
-        callbacks?.onPlayStart?.();
-        return "played";
+
+        const playSegmentAt = (index: number): Promise<boolean> => {
+          const seg = segments[index];
+          if (!seg || disposed || seq !== speechSeq || controller.signal.aborted) {
+            return Promise.resolve(false);
+          }
+          return playBlob(seg.blob, index === 0, () => {
+            const nextIndex = index + 1;
+            if (nextIndex >= segments.length) {
+              callbacks?.onStatus?.("idle");
+              callbacks?.onPlayEnd?.();
+              return;
+            }
+            const delay = Math.max(0, seg.pauseAfterMs || 0);
+            pauseTimer = setTimeout(() => {
+              pauseTimer = null;
+              if (disposed || seq !== speechSeq || controller.signal.aborted) return;
+              void playSegmentAt(nextIndex).catch(err => {
+                if (disposed || seq !== speechSeq || controller.signal.aborted) return;
+                if (err instanceof DOMException && err.name === "AbortError") return;
+                cleanupActiveAudio();
+                callbacks?.onStatus?.("error", err instanceof Error ? err.message : "语音播放失败。");
+              });
+            }, delay);
+          });
+        };
+
+        const started = await playSegmentAt(0);
+        return started ? "played" : "aborted";
       } catch (error) {
         if (disposed || seq !== speechSeq || controller.signal.aborted) {
           cleanupActiveAudio();

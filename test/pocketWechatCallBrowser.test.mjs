@@ -289,28 +289,30 @@ try {
   await overlay.waitFor();
   assert.equal(await overlay.getByRole("button", { name: "关闭语音朗读", exact: true }).getAttribute("aria-pressed"), "true");
   await waitTts(3);
-  // While TTS synthesis is still pending, peer text must stay hidden.
+  // While first TTS segment is still pending, peer text must stay hidden.
   assert.equal(await overlay.getByText("喂？刚看到你的消息呢。", { exact: true }).count(), 0);
+  gateTts = false;
   releaseTts?.();
   await overlay.getByText("喂？刚看到你的消息呢。", { exact: true }).waitFor();
-  assert.deepEqual(ttsCalls.map(c => c.action), ["set_gpt_weights", "set_sovits_weights", "tts"]);
+  await waitTts(4);
+  assert.deepEqual(ttsCalls.map(c => c.action), ["set_gpt_weights", "set_sovits_weights", "tts", "tts"]);
   assert.equal(ttsCalls[0].weightsPath, "gpt/naitang.ckpt");
   assert.equal(ttsCalls[1].weightsPath, "sovits/naitang.pth");
-  assert.equal(ttsCalls[2].payload.text, "喂？刚看到你的消息呢。");
+  assert.equal(ttsCalls[2].payload.text, "喂？");
+  assert.equal(ttsCalls[3].payload.text, "刚看到你的消息呢。");
   assert.equal(ttsCalls[2].payload.ref_audio_path, "refs/naitang.wav");
   assert.equal(ttsCalls[2].payload.prompt_text, "你好呀。");
   assert.equal(ttsCalls[2].payload.media_type, "wav");
   assert.equal(ttsCalls[2].payload.streaming_mode, false);
 
   // Second turn reuses cached weights and calls only tts.
-  gateTts = false;
   nextReply = { speech: "嗯，我一直在听呢。", hangUp: false, delayMs: 40 };
   await overlay.getByLabel("对TA说话", { exact: true }).fill("在忙吗？");
   await overlay.getByRole("button", { name: "发送语音内容", exact: true }).click();
   await overlay.getByText("嗯，我一直在听呢。", { exact: true }).waitFor();
-  await waitTts(4);
-  assert.deepEqual(ttsCalls.map(c => c.action), ["set_gpt_weights", "set_sovits_weights", "tts", "tts"]);
-  assert.equal(ttsCalls[3].payload.text, "嗯，我一直在听呢。");
+  await waitTts(5);
+  assert.deepEqual(ttsCalls.map(c => c.action), ["set_gpt_weights", "set_sovits_weights", "tts", "tts", "tts"]);
+  assert.equal(ttsCalls[4].payload.text, "嗯，我一直在听呢。");
   await overlay.getByRole("button", { name: "挂断", exact: true }).click();
 
   // 10. Switch to IndexTTS preset library and verify text stays hidden until playback starts.
