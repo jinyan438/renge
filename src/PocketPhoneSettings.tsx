@@ -1,9 +1,28 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { ArrowLeft, Check, ChevronDown, Link, Palette, RotateCcw, SlidersHorizontal, Smartphone } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, Check, ChevronDown, Link, Palette, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Smartphone, Square, Trash2, Volume2 } from "lucide-react";
 import { normalizePocketAge, normalizePocketBirthday, POCKET_THEMES, POCKET_ZODIACS, zodiacFromBirthday, type PocketGender, type PocketSettings, type PocketUserProfileSettings, type PocketZodiac } from "./pocketPhoneState";
 import { pocketIdleTiming } from "./pocketEmotionEngine";
 import { POCKET_PROMPTS, type PocketPromptId, type PocketPromptOverrides } from "./pocketPhonePrompts";
 import type { PocketProvider } from "./pocketPhoneChat";
+import {
+  normalizeGptSovitsApiUrl,
+  resetLoadedGptSovitsVoice,
+  resolvePocketTtsVoice,
+  synthesizeGptSovitsSpeech,
+  type PocketGptSovitsLang,
+  type PocketGptSovitsVoice,
+  type PocketTtsSettings,
+} from "./pocketTts";
+
+const TTS_SAMPLE_TEXT: Record<PocketGptSovitsLang, string> = {
+  zh: "你好，语音通话测试成功。",
+  en: "Hello, voice test succeeded.",
+  ja: "こんにちは、音声テスト成功です。",
+};
+
+function emptyVoiceDraft(): PocketGptSovitsVoice {
+  return { id: "", name: "", gptPath: "", sovitsPath: "", refAudioPath: "", promptText: "", promptLang: "zh" };
+}
 
 function SettingsCard({ title, icon, children, open = false }: { title: string; icon: ReactNode; children: ReactNode; open?: boolean }) {
   return <details className="pocket-settings-card" open={open || undefined}>
@@ -12,19 +31,141 @@ function SettingsCard({ title, icon, children, open = false }: { title: string; 
   </details>;
 }
 
-export function PocketPhoneSettings({ settings, promptOverrides, nickname, userUid, owner, providers, provider, modelId, canChat, onChange, onPromptChange, onExit }: {
+export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, nickname, userUid, owner, providers, provider, modelId, canChat, onChange, onPromptChange, onTtsChange, onExit }: {
   settings: PocketSettings; nickname: string; userUid: string; owner: boolean; providers: PocketProvider[];
   provider?: PocketProvider; modelId: string; canChat: boolean;
   promptOverrides: PocketPromptOverrides; onPromptChange: (prompts: PocketPromptOverrides) => string;
+  ttsSettings: PocketTtsSettings; onTtsChange: (next: PocketTtsSettings) => string;
   onChange: (patch: Partial<PocketSettings>) => void; onExit: () => void;
 }) {
   const [drafts, setDrafts] = useState<PocketPromptOverrides>({});
   const [feedback, setFeedback] = useState<Partial<Record<PocketPromptId, string>>>({});
+  const [ttsFeedback, setTtsFeedback] = useState("");
+  const [apiUrlDraft, setApiUrlDraft] = useState(ttsSettings.apiUrl);
+  const [voiceDraft, setVoiceDraft] = useState<PocketGptSovitsVoice | null>(null);
+  const [testingTts, setTestingTts] = useState(false);
+  const testAbortRef = useRef<AbortController | null>(null);
+  const testAudioRef = useRef<HTMLAudioElement | null>(null);
+  const testUrlRef = useRef<string | null>(null);
   const savedUserProfile = settings.userProfile || {};
   const [birthdayDraft, setBirthdayDraft] = useState(savedUserProfile.birthday || "");
   useEffect(() => {
     setBirthdayDraft(savedUserProfile.birthday || "");
   }, [savedUserProfile.birthday]);
+  useEffect(() => {
+    setApiUrlDraft(ttsSettings.apiUrl);
+  }, [ttsSettings.apiUrl]);
+  const stopTtsTest = () => {
+    if (testAbortRef.current) {
+      testAbortRef.current.abort();
+      testAbortRef.current = null;
+    }
+    if (testAudioRef.current) {
+      try {
+        testAudioRef.current.onended = null;
+        testAudioRef.current.onerror = null;
+        testAudioRef.current.pause();
+        testAudioRef.current.removeAttribute("src");
+        testAudioRef.current.load();
+      } catch { /* Ignore cleanup error */ }
+      testAudioRef.current = null;
+    }
+    if (testUrlRef.current) {
+      try { URL.revokeObjectURL(testUrlRef.current); } catch { /* Ignore */ }
+      testUrlRef.current = null;
+    }
+    setTestingTts(false);
+  };
+  useEffect(() => () => stopTtsTest(), []);
+  const patchTts = (patch: Partial<PocketTtsSettings>) => {
+    return onTtsChange({ ...ttsSettings, ...patch });
+  };
+  const saveVoiceDraft = () => {
+    if (!voiceDraft) return;
+    const cleaned: PocketGptSovitsVoice = {
+      id: voiceDraft.id || (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
+      name: voiceDraft.name.trim(),
+      gptPath: voiceDraft.gptPath.trim(),
+      sovitsPath: voiceDraft.sovitsPath.trim(),
+      refAudioPath: voiceDraft.refAudioPath.trim(),
+      promptText: voiceDraft.promptText.trim(),
+      promptLang: voiceDraft.promptLang,
+    };
+    if (!cleaned.name || !cleaned.gptPath || !cleaned.sovitsPath || !cleaned.refAudioPath) {
+      setTtsFeedback("请填写音色名称、GPT/SoVITS 模型路径及参考音频路径。");
+      return;
+    }
+    const existingIndex = ttsSettings.voices.findIndex(voice => voice.id === cleaned.id);
+    const voices = existingIndex >= 0
+      ? ttsSettings.voices.map((voice, index) => index === existingIndex ? cleaned : voice)
+      : [...ttsSettings.voices, cleaned];
+    const activeVoiceId = ttsSettings.activeVoiceId || cleaned.id;
+    resetLoadedGptSovitsVoice();
+    const warning = patchTts({ voices, activeVoiceId });
+    setVoiceDraft(null);
+    setTtsFeedback(warning || `已保存音色「${cleaned.name}」。`);
+  };
+  const deleteVoice = (voiceId: string) => {
+    const target = ttsSettings.voices.find(voice => voice.id === voiceId);
+    const voices = ttsSettings.voices.filter(voice => voice.id !== voiceId);
+    const activeVoiceId = ttsSettings.activeVoiceId === voiceId ? (voices[0]?.id ?? "") : ttsSettings.activeVoiceId;
+    resetLoadedGptSovitsVoice();
+    const warning = patchTts({ voices, activeVoiceId });
+    if (voiceDraft?.id === voiceId) setVoiceDraft(null);
+    setTtsFeedback(warning || (target ? `已删除音色「${target.name}」。` : ""));
+  };
+  const toggleTestTts = async () => {
+    if (testingTts) {
+      stopTtsTest();
+      setTtsFeedback("");
+      return;
+    }
+    const normalizedUrl = normalizeGptSovitsApiUrl(apiUrlDraft);
+    const voice = resolvePocketTtsVoice(ttsSettings);
+    if (!normalizedUrl) {
+      setTtsFeedback("请先填写 GPT-SoVITS API 基地址。");
+      return;
+    }
+    if (!voice) {
+      setTtsFeedback("请先添加一个音色。");
+      return;
+    }
+    if (normalizedUrl !== ttsSettings.apiUrl) {
+      patchTts({ apiUrl: normalizedUrl });
+    }
+    stopTtsTest();
+    const controller = new AbortController();
+    testAbortRef.current = controller;
+    setTestingTts(true);
+    setTtsFeedback("正在合成…");
+    try {
+      const blob = await synthesizeGptSovitsSpeech(
+        TTS_SAMPLE_TEXT[voice.promptLang],
+        { ...ttsSettings, apiUrl: normalizedUrl },
+        voice,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      testUrlRef.current = url;
+      testAudioRef.current = audio;
+      audio.onended = () => {
+        stopTtsTest();
+        setTtsFeedback("测试播放完成。");
+      };
+      audio.onerror = () => {
+        stopTtsTest();
+        setTtsFeedback("音频播放失败。");
+      };
+      setTtsFeedback("正在播放…");
+      await audio.play();
+    } catch (error) {
+      if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
+      stopTtsTest();
+      setTtsFeedback(error instanceof Error ? error.message : "测试播放失败。");
+    }
+  };
   const patchUserProfile = (patch: Partial<PocketUserProfileSettings>) => {
     const next: PocketUserProfileSettings = { ...savedUserProfile, uid: userUid, ...patch };
     onChange({ userProfile: next });
@@ -187,6 +328,179 @@ export function PocketPhoneSettings({ settings, promptOverrides, nickname, userU
         <label htmlFor="pocket-model">聊天模型</label><select id="pocket-model" disabled={!settings.providerId || !provider} value={modelId} onChange={event => onChange({ modelId: event.target.value })}>{Array.from(new Set([modelId, provider?.modelId, ...provider?.models || []].filter((value): value is string => !!value))).map(model => <option key={model} value={model}>{model}</option>)}{!modelId && <option value="">暂无可用模型</option>}</select>
         {!canChat && <p role="status">请在模型渠道中配置模型。</p>}
       </div>
+    </SettingsCard>
+    <SettingsCard title="语音合成 (GPT-SoVITS)" icon={<Volume2 size={20} />}>
+      <button
+        className="pocket-setting-toggle"
+        type="button"
+        role="switch"
+        aria-label="开启 GPT-SoVITS 语音合成"
+        aria-checked={ttsSettings.enabled}
+        onClick={() => patchTts({ enabled: !ttsSettings.enabled })}
+      >
+        <span><strong>语音通话自动播报</strong></span>
+        <i className={ttsSettings.enabled ? "is-on" : ""} />
+      </button>
+      <div className="pocket-settings-group">
+        <label htmlFor="pocket-tts-api-url">API 基地址</label>
+        <input
+          id="pocket-tts-api-url"
+          className="pocket-input"
+          type="text"
+          placeholder="http://127.0.0.1:9880"
+          value={apiUrlDraft}
+          onChange={event => {
+            const raw = event.target.value;
+            setApiUrlDraft(raw);
+            patchTts({ apiUrl: raw });
+          }}
+          onBlur={() => {
+            const normalized = normalizeGptSovitsApiUrl(apiUrlDraft);
+            setApiUrlDraft(normalized);
+            if (normalized !== ttsSettings.apiUrl) {
+              resetLoadedGptSovitsVoice();
+              patchTts({ apiUrl: normalized });
+            }
+          }}
+        />
+        <label htmlFor="pocket-tts-active-voice" className="pocket-tts-field-label">默认音色</label>
+        <select
+          id="pocket-tts-active-voice"
+          disabled={!ttsSettings.voices.length}
+          value={ttsSettings.activeVoiceId}
+          onChange={event => {
+            resetLoadedGptSovitsVoice();
+            patchTts({ activeVoiceId: event.target.value });
+          }}
+        >
+          {ttsSettings.voices.length
+            ? ttsSettings.voices.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)
+            : <option value="">暂无音色</option>}
+        </select>
+        <div className="pocket-tts-actions">
+          <button type="button" onClick={() => void toggleTestTts()}>
+            {testingTts ? <><Square size={12} fill="currentColor" />停止播放</> : <><Play size={12} fill="currentColor" />测试播放</>}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTtsFeedback("");
+              setVoiceDraft(emptyVoiceDraft());
+            }}
+          >
+            <Plus size={13} />添加音色
+          </button>
+        </div>
+      </div>
+      {ttsSettings.voices.length > 0 && (
+        <ul className="pocket-tts-voice-list">
+          {ttsSettings.voices.map(voice => (
+            <li key={voice.id} className={voice.id === ttsSettings.activeVoiceId ? "is-active" : ""}>
+              <span>{voice.name}</span>
+              <div>
+                <button
+                  type="button"
+                  aria-label={`编辑音色 ${voice.name}`}
+                  onClick={() => {
+                    setTtsFeedback("");
+                    setVoiceDraft({ ...voice });
+                  }}
+                >
+                  <Pencil size={13} />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`删除音色 ${voice.name}`}
+                  onClick={() => deleteVoice(voice.id)}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {voiceDraft && (
+        <div className="pocket-tts-voice-editor">
+          <label htmlFor="pocket-tts-voice-name">音色名称</label>
+          <input
+            id="pocket-tts-voice-name"
+            className="pocket-input"
+            placeholder="例如: 派蒙"
+            value={voiceDraft.name}
+            onChange={event => setVoiceDraft(prev => prev ? { ...prev, name: event.target.value } : null)}
+          />
+          <label htmlFor="pocket-tts-gpt-path">GPT 模型路径 (.ckpt)</label>
+          <input
+            id="pocket-tts-gpt-path"
+            className="pocket-input"
+            placeholder="服务端 .ckpt 路径"
+            value={voiceDraft.gptPath}
+            onChange={event => setVoiceDraft(prev => prev ? { ...prev, gptPath: event.target.value } : null)}
+          />
+          <label htmlFor="pocket-tts-sovits-path">SoVITS 模型路径 (.pth)</label>
+          <input
+            id="pocket-tts-sovits-path"
+            className="pocket-input"
+            placeholder="服务端 .pth 路径"
+            value={voiceDraft.sovitsPath}
+            onChange={event => setVoiceDraft(prev => prev ? { ...prev, sovitsPath: event.target.value } : null)}
+          />
+          <label htmlFor="pocket-tts-ref-audio">参考音频路径</label>
+          <input
+            id="pocket-tts-ref-audio"
+            className="pocket-input"
+            placeholder="服务端参考音频路径"
+            value={voiceDraft.refAudioPath}
+            onChange={event => setVoiceDraft(prev => prev ? { ...prev, refAudioPath: event.target.value } : null)}
+          />
+          <label htmlFor="pocket-tts-prompt-text">参考音频文本</label>
+          <textarea
+            id="pocket-tts-prompt-text"
+            className="pocket-input"
+            rows={2}
+            value={voiceDraft.promptText}
+            onChange={event => setVoiceDraft(prev => prev ? { ...prev, promptText: event.target.value } : null)}
+          />
+          <label htmlFor="pocket-tts-prompt-lang">参考音频语言</label>
+          <select
+            id="pocket-tts-prompt-lang"
+            value={voiceDraft.promptLang}
+            onChange={event => setVoiceDraft(prev => prev ? { ...prev, promptLang: event.target.value as PocketGptSovitsLang } : null)}
+          >
+            <option value="zh">中文 (zh)</option>
+            <option value="en">英文 (en)</option>
+            <option value="ja">日文 (ja)</option>
+          </select>
+          <div className="pocket-prompt-actions">
+            <button type="button" className="pocket-primary" onClick={saveVoiceDraft}>保存音色</button>
+            <button type="button" onClick={() => setVoiceDraft(null)}>取消</button>
+          </div>
+        </div>
+      )}
+      <div className="pocket-tts-sliders">
+        <label className="pocket-tts-slider-row" htmlFor="pocket-tts-speed">
+          <span>语速</span>
+          <input id="pocket-tts-speed" type="range" min="0.5" max="2.0" step="0.1" value={ttsSettings.speedFactor} onChange={event => patchTts({ speedFactor: Number(event.target.value) })} />
+          <output>{ttsSettings.speedFactor.toFixed(1)}</output>
+        </label>
+        <label className="pocket-tts-slider-row" htmlFor="pocket-tts-top-k">
+          <span>Top_k</span>
+          <input id="pocket-tts-top-k" type="range" min="1" max="20" step="1" value={ttsSettings.topK} onChange={event => patchTts({ topK: Number(event.target.value) })} />
+          <output>{ttsSettings.topK}</output>
+        </label>
+        <label className="pocket-tts-slider-row" htmlFor="pocket-tts-top-p">
+          <span>Top_p</span>
+          <input id="pocket-tts-top-p" type="range" min="0.5" max="1.0" step="0.05" value={ttsSettings.topP} onChange={event => patchTts({ topP: Number(event.target.value) })} />
+          <output>{ttsSettings.topP.toFixed(2)}</output>
+        </label>
+        <label className="pocket-tts-slider-row" htmlFor="pocket-tts-temperature">
+          <span>Temperature</span>
+          <input id="pocket-tts-temperature" type="range" min="0.5" max="1.0" step="0.05" value={ttsSettings.temperature} onChange={event => patchTts({ temperature: Number(event.target.value) })} />
+          <output>{ttsSettings.temperature.toFixed(2)}</output>
+        </label>
+      </div>
+      {ttsFeedback && <p className="pocket-tts-feedback" role="status">{ttsFeedback}</p>}
     </SettingsCard>
     <div className="pocket-settings-section-title">生成</div>
     <SettingsCard title="提示词修改" icon={<SlidersHorizontal size={20} />}>

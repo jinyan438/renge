@@ -12,9 +12,11 @@ import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePro
 import type { PocketGender, PocketRequestMessage } from "./pocketPhoneState";
 import { formatPocketWechatTime } from "./pocketWechatClock";
 import { formatPocketCallDuration, type PocketCallTranscriptEntry } from "./pocketWechatMedia";
+import { synthesizeGptSovitsSpeech, type PocketGptSovitsVoice, type PocketTtsSettings } from "./pocketTts";
 
 export type PocketVoiceCallPhase = "dialing" | "connected" | "ended";
 export type PocketVoiceCallTurnMode = "pickup" | "reply" | "silence";
+export type PocketVoiceCallTtsStatus = "idle" | "loading" | "playing" | "error";
 
 export type PocketVoiceCallTurn = {
   speech: string;
@@ -34,6 +36,8 @@ export type PocketVoiceCallState = {
   muted: boolean;
   speaker: boolean;
   ttsEnabled: boolean;
+  ttsStatus?: PocketVoiceCallTtsStatus;
+  ttsError?: string;
   minimized: boolean;
   busy: boolean;
   error: string;
@@ -179,6 +183,12 @@ export type PocketCallAudioController = {
   playConnectTone: (speaker: boolean) => void;
   playHangupTone: (speaker: boolean) => void;
   speak: (text: string, gender: PocketGender) => void;
+  speakGptSovits: (
+    text: string,
+    settings: PocketTtsSettings,
+    voice: PocketGptSovitsVoice,
+    callbacks?: { onStatus?: (status: PocketVoiceCallTtsStatus, error?: string) => void },
+  ) => void;
   stopSpeech: () => void;
   dispose: () => void;
 };
@@ -192,6 +202,11 @@ export function createPocketCallAudio(): PocketCallAudioController {
   let activeOsc: OscillatorNode | null = null;
   let activeToneTimer: ReturnType<typeof setTimeout> | null = null;
   let currentSpeaker = false;
+  let speechSeq = 0;
+  let speechAbort: AbortController | null = null;
+  let activeAudio: HTMLAudioElement | null = null;
+  let activeAudioUrl: string | null = null;
+  let disposed = false;
 
   const ensureContext = (): AudioContext | null => {
     if (typeof window === "undefined") return null;
@@ -294,7 +309,33 @@ export function createPocketCallAudio(): PocketCallAudioController {
     stopActiveOsc();
   };
 
+  const cleanupActiveAudio = () => {
+    const audio = activeAudio;
+    const url = activeAudioUrl;
+    activeAudio = null;
+    activeAudioUrl = null;
+    if (audio) {
+      try {
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+      } catch { /* Ignore audio cleanup errors */ }
+    }
+    if (url) {
+      try { URL.revokeObjectURL(url); } catch { /* Ignore */ }
+    }
+  };
+
   const stopSpeech = () => {
+    speechSeq += 1;
+    if (speechAbort) {
+      const controller = speechAbort;
+      speechAbort = null;
+      try { controller.abort(); } catch { /* Ignore */ }
+    }
+    cleanupActiveAudio();
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
     try {
       window.speechSynthesis.cancel();
@@ -310,6 +351,11 @@ export function createPocketCallAudio(): PocketCallAudioController {
     },
     setSpeaker(speaker) {
       currentSpeaker = speaker;
+      if (activeAudio) {
+        try {
+          activeAudio.volume = speaker ? 1 : 0.72;
+        } catch { /* Ignore */ }
+      }
       if (activeGain && ctx) {
         try {
           activeGain.gain.setTargetAtTime(volumeFor(speaker), ctx.currentTime, 0.04);
@@ -330,7 +376,7 @@ export function createPocketCallAudio(): PocketCallAudioController {
     speak(text, gender) {
       if (typeof window === "undefined" || !("speechSynthesis" in window) || !text.trim()) return;
       try {
-        window.speechSynthesis.cancel();
+        stopSpeech();
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.lang = "zh-CN";
         utterance.rate = 1.03;
@@ -341,8 +387,47 @@ export function createPocketCallAudio(): PocketCallAudioController {
         window.speechSynthesis.speak(utterance);
       } catch { /* Ignore TTS errors */ }
     },
+    speakGptSovits(text, settings, voice, callbacks) {
+      if (!text.trim()) return;
+      stopSpeech();
+      const seq = ++speechSeq;
+      const controller = new AbortController();
+      speechAbort = controller;
+      callbacks?.onStatus?.("loading");
+      void (async () => {
+        try {
+          const blob = await synthesizeGptSovitsSpeech(text, settings, voice, controller.signal);
+          if (disposed || seq !== speechSeq || controller.signal.aborted) return;
+          const blobUrl = URL.createObjectURL(blob);
+          const audio = new Audio(blobUrl);
+          audio.volume = currentSpeaker ? 1 : 0.72;
+          activeAudio = audio;
+          activeAudioUrl = blobUrl;
+          audio.onended = () => {
+            if (seq !== speechSeq) return;
+            cleanupActiveAudio();
+            callbacks?.onStatus?.("idle");
+          };
+          audio.onerror = () => {
+            if (seq !== speechSeq) return;
+            cleanupActiveAudio();
+            callbacks?.onStatus?.("error", "语音播放失败，请检查音频格式。");
+          };
+          callbacks?.onStatus?.("playing");
+          await audio.play();
+        } catch (error) {
+          if (disposed || seq !== speechSeq || controller.signal.aborted) return;
+          if (error instanceof DOMException && error.name === "AbortError") return;
+          cleanupActiveAudio();
+          callbacks?.onStatus?.("error", error instanceof Error ? error.message : "语音合成失败。");
+        } finally {
+          if (speechAbort === controller) speechAbort = null;
+        }
+      })();
+    },
     stopSpeech,
     dispose() {
+      disposed = true;
       stopRingback();
       stopSpeech();
       if (ctx) {

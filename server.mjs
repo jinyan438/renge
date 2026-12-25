@@ -2773,6 +2773,113 @@ function registerJevExitCleanup() {
   });
 }
 
+function isLocalOrPrivateHostname(hostname) {
+  const host = String(hostname ?? "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return false;
+  if (host === "localhost" || host === "::1" || host === "0.0.0.0" || host.endsWith(".local")) return true;
+  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)) return true;
+  const match172 = host.match(/^172\.(\d{1,3})\./);
+  if (match172) {
+    const second = Number(match172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+async function handlePocketTtsProxy(request, response, body) {
+  let rawUrl = String(body?.apiUrl ?? "").trim().replace(/\/+$/, "").replace(/\/(?:tts|voices|docs)$/i, "");
+  if (rawUrl && !/^[a-z][a-z\d+.-]*:\/\//i.test(rawUrl)) rawUrl = `http://${rawUrl}`;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+    if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname) throw new Error("invalid");
+  } catch {
+    sendJson(response, 400, { error: "GPT-SoVITS API 地址无效。" });
+    return;
+  }
+
+  const action = String(body?.action ?? "").trim();
+  if (!["set_gpt_weights", "set_sovits_weights", "tts"].includes(action)) {
+    sendJson(response, 400, { error: "不支持的 TTS 操作。" });
+    return;
+  }
+
+  const originPath = rawUrl;
+  let targetUrl = "";
+  const fetchInit = { method: "GET", headers: {} };
+  if (action === "set_gpt_weights" || action === "set_sovits_weights") {
+    const weightsPath = String(body?.weightsPath ?? "").trim();
+    if (!weightsPath) {
+      sendJson(response, 400, { error: "缺少模型权重路径。" });
+      return;
+    }
+    targetUrl = `${originPath}/${action}?weights_path=${encodeURIComponent(weightsPath)}`;
+    fetchInit.headers = { Accept: "application/json, text/plain, */*" };
+  } else {
+    if (!isObjectRecord(body?.payload)) {
+      sendJson(response, 400, { error: "缺少 TTS 合成参数。" });
+      return;
+    }
+    targetUrl = `${originPath}/tts`;
+    fetchInit.method = "POST";
+    fetchInit.headers = { "Content-Type": "application/json", Accept: "audio/wav" };
+    fetchInit.body = JSON.stringify(body.payload);
+  }
+
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!response.writableEnded) controller.abort();
+  };
+  response.on("close", onClose);
+  const timer = setTimeout(() => controller.abort(new Error("TTS 请求超时。")), 120000);
+  try {
+    const init = {
+      ...fetchInit,
+      signal: controller.signal,
+      ...(isLocalOrPrivateHostname(parsed.hostname) ? {} : { dispatcher: getUpstreamDispatcher() }),
+    };
+    const upstream = await fetch(targetUrl, init);
+    if (!upstream.ok) {
+      const detail = (await upstream.text().catch(() => "")).slice(0, 300);
+      if (!response.writableEnded && !response.destroyed) {
+        sendJson(response, upstream.status, { error: `GPT-SoVITS HTTP ${upstream.status}: ${detail}` });
+      }
+      return;
+    }
+    if (action === "tts") {
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      const contentType = upstream.headers.get("content-type") || "audio/wav";
+      if (!buf.length || /json|text\/|html/i.test(contentType)) {
+        const preview = buf.toString("utf8").slice(0, 200);
+        if (!response.writableEnded && !response.destroyed) {
+          sendJson(response, 502, { error: buf.length ? `服务端未返回音频：${preview}` : "服务端返回了空音频。" });
+        }
+        return;
+      }
+      if (!response.writableEnded && !response.destroyed) {
+        response.writeHead(200, {
+          "Content-Type": contentType,
+          "Content-Length": buf.length,
+          "Cache-Control": "no-store",
+        });
+        response.end(buf);
+      }
+      return;
+    }
+    await upstream.arrayBuffer().catch(() => {});
+    if (!response.writableEnded && !response.destroyed) {
+      sendJson(response, 200, { ok: true });
+    }
+  } catch (error) {
+    if (!response.writableEnded && !response.destroyed && error?.name !== "AbortError") {
+      sendJson(response, 502, { error: describeUpstreamNetworkError(error) });
+    }
+  } finally {
+    clearTimeout(timer);
+    response.off("close", onClose);
+  }
+}
+
 async function handleApi(request, response, pathname, dataFilePath, piHost, temporaryFilesRoot, jevManager) {
   try {
     if (pathname === "/api/rewrite/jev/status" && request.method === "GET") {
@@ -3441,6 +3548,11 @@ async function handleApi(request, response, pathname, dataFilePath, piHost, temp
       const args = body.arguments && typeof body.arguments === "object" ? body.arguments : {};
       const result = await callMcpTool(body.servers ?? body.mcpServers ?? {}, toolName, args);
       sendJson(response, 200, result);
+      return;
+    }
+
+    if (pathname === "/api/pocket/tts") {
+      await handlePocketTtsProxy(request, response, body);
       return;
     }
 

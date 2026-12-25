@@ -1271,6 +1271,11 @@ public class LocalWebServer {
             return;
         }
 
+        if ("/api/pocket/tts".equals(request.path)) {
+            handlePocketTts(output, body);
+            return;
+        }
+
         ProviderTarget target = getProviderTarget(body);
 
         if ("/api/providers/models".equals(request.path)) {
@@ -2175,6 +2180,84 @@ public class LocalWebServer {
                 : String.valueOf(payload);
         output.write(("data: " + serialized + "\n\n").getBytes(StandardCharsets.UTF_8));
         output.flush();
+    }
+
+    private void handlePocketTts(OutputStream output, JSONObject body) throws IOException {
+        String apiUrl = body.optString("apiUrl", "").trim().replaceAll("/+$", "").replaceAll("(?i)/(tts|voices|docs)$", "");
+        if (!apiUrl.isEmpty() && !apiUrl.matches("(?i)^[a-z][a-z0-9+.-]*://.*")) {
+            apiUrl = "http://" + apiUrl;
+        }
+        if (apiUrl.isEmpty() || !apiUrl.matches("(?i)^https?://.+")) {
+            sendJson(output, 400, jsonError("GPT-SoVITS API 地址无效。"));
+            return;
+        }
+
+        String action = body.optString("action", "").trim();
+        String targetUrl;
+        String method;
+        String accept;
+        byte[] payloadBytes = null;
+        if ("set_gpt_weights".equals(action) || "set_sovits_weights".equals(action)) {
+            String weightsPath = body.optString("weightsPath", "").trim();
+            if (weightsPath.isEmpty()) {
+                sendJson(output, 400, jsonError("缺少模型权重路径。"));
+                return;
+            }
+            targetUrl = apiUrl + "/" + action + "?weights_path=" + URLEncoder.encode(weightsPath, "UTF-8");
+            method = "GET";
+            accept = "application/json";
+        } else if ("tts".equals(action)) {
+            JSONObject payload = body.optJSONObject("payload");
+            if (payload == null) {
+                sendJson(output, 400, jsonError("缺少 TTS 合成参数。"));
+                return;
+            }
+            targetUrl = apiUrl + "/tts";
+            method = "POST";
+            accept = "audio/wav";
+            payloadBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+        } else {
+            sendJson(output, 400, jsonError("不支持的 TTS 操作。"));
+            return;
+        }
+
+        HttpURLConnection connection = openConnection(targetUrl, "", accept);
+        connection.setReadTimeout(120000);
+        connection.setRequestMethod(method);
+        if (payloadBytes != null) {
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(payloadBytes.length);
+            try (OutputStream upstreamOutput = connection.getOutputStream()) {
+                upstreamOutput.write(payloadBytes);
+            }
+        }
+        try {
+            int status = connection.getResponseCode();
+            byte[] responseBody = readConnectionBody(connection, status);
+            if (status < 200 || status >= 300) {
+                String detail = new String(responseBody, StandardCharsets.UTF_8);
+                if (detail.length() > 300) detail = detail.substring(0, 300);
+                sendJson(output, status, jsonError("GPT-SoVITS HTTP " + status + ": " + detail));
+                return;
+            }
+            if ("tts".equals(action)) {
+                String contentType = connection.getContentType();
+                if (contentType == null || contentType.trim().isEmpty()) contentType = "audio/wav";
+                if (responseBody.length == 0 || contentType.toLowerCase(Locale.ROOT).matches(".*(json|text/|html).*")) {
+                    String preview = new String(responseBody, StandardCharsets.UTF_8);
+                    if (preview.length() > 200) preview = preview.substring(0, 200);
+                    sendJson(output, 502, jsonError(responseBody.length == 0 ? "服务端返回了空音频。" : "服务端未返回音频：" + preview));
+                    return;
+                }
+                sendBytes(output, 200, contentType, responseBody);
+                return;
+            }
+            sendJson(output, 200, new JSONObject().put("ok", true));
+        } catch (JSONException error) {
+            sendJson(output, 500, jsonError(error.getMessage()));
+        } finally {
+            connection.disconnect();
+        }
     }
 
     private void proxyJson(

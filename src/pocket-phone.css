@@ -582,6 +582,28 @@
 .pocket-proactive-quiet input { flex: 1; min-width: 84px; padding: 6px 8px; border: 1px solid #d3dce9; border-radius: 8px; background: #fff; color: var(--pocket-text); font-size: 12px; }
 .pocket-proactive-quiet button { padding: 5px 9px; border-radius: 8px; background: #edf1f7; font-size: 11px; }
 
+/* GPT-SoVITS TTS settings */
+.pocket-tts-field-label { margin-top: 12px; }
+.pocket-tts-actions { display: flex; gap: 8px; margin-top: 10px; }
+.pocket-tts-actions button { flex: 1; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 8px 6px; border-radius: 9px; background: #edf1f7; font-size: 11px; white-space: nowrap; }
+.pocket-tts-actions button:hover { background: #e2e8f2; }
+.pocket-tts-voice-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.pocket-tts-voice-list li { display: flex; align-items: center; gap: 6px; padding: 7px 9px; border: 1px solid #dce3ec80; border-radius: 10px; background: #ffffffa8; }
+.pocket-tts-voice-list li.is-active { border-color: var(--pocket-accent); background: #fff; }
+.pocket-tts-voice-list li span { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pocket-tts-voice-list li > div { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.pocket-tts-voice-list li button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: #edf1f7; }
+.pocket-tts-voice-editor { margin-top: 10px; padding: 10px; border: 1px solid #dce3ec; border-radius: 12px; background: #ffffffb8; display: grid; gap: 7px; }
+.pocket-tts-voice-editor label { display: block; font-size: 11px; }
+.pocket-tts-voice-editor input, .pocket-tts-voice-editor textarea, .pocket-tts-voice-editor select { width: 100%; min-width: 0; box-sizing: border-box; font-size: 11px; }
+.pocket-tts-voice-editor select { border: 1px solid var(--pocket-pale); padding: 7px 6px; border-radius: 9px; color: var(--pocket-text); background: #fffaf7; }
+.pocket-tts-voice-editor .pocket-prompt-actions { margin-top: 4px; }
+.pocket-tts-sliders { margin-top: 12px; padding-top: 10px; border-top: 1px dashed #dce3ec90; display: grid; gap: 9px; }
+.pocket-tts-slider-row { display: grid; grid-template-columns: 74px minmax(0, 1fr) 34px; align-items: center; gap: 8px; font-size: 11px; }
+.pocket-tts-slider-row input[type="range"] { width: 100%; min-width: 0; margin: 0; accent-color: var(--pocket-accent); }
+.pocket-tts-slider-row output { text-align: right; font-variant-numeric: tabular-nums; font-size: 10.5px; opacity: .75; }
+.pocket-tts-feedback { margin: 10px 2px 0; font-size: 10.5px; line-height: 1.5; color: var(--pocket-accent); overflow-wrap: anywhere; }
+
 /* Header clickable nickname & group member pills */
 .pocket-header-name { background: transparent; padding: 0; text-align: left; display: inline-flex; align-items: center; max-width: 100%; min-width: 0; color: inherit; }
 .pocket-header-name strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

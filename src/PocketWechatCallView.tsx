@@ -54,6 +54,7 @@ type PocketWechatCallOverlayProps = {
   onNudgeSilence: () => void;
   onStopTurn: () => void;
   onRetry: () => void;
+  onRetryTts?: () => void;
   onOpenSettings: () => void;
   onInspectInner: () => void;
   onCloseEnded: () => void;
@@ -80,7 +81,7 @@ export function PocketWechatCallOverlay(props: PocketWechatCallOverlayProps) {
           : "通话已结束"
         : formatPocketCallDuration(call.durationSeconds);
 
-  const isSpeaking = call.phase === "connected" && call.busy;
+  const isSpeaking = call.phase === "connected" && (call.busy || call.ttsStatus === "playing");
   const toneClass = moodTone && moodTone !== "calm" ? ` is-tone-${moodTone}` : "";
   const classes = [
     "pocket-call-overlay",
@@ -142,7 +143,7 @@ export function PocketWechatCallOverlay(props: PocketWechatCallOverlayProps) {
         </div>
         <button
           type="button"
-          className={`pocket-call-top-btn${call.ttsEnabled ? " is-active" : ""}`}
+          className={`pocket-call-top-btn${call.ttsEnabled ? " is-active" : ""}${call.ttsStatus === "loading" ? " is-loading" : ""}`}
           aria-label={call.ttsEnabled ? "关闭语音朗读" : "开启语音朗读"}
           aria-pressed={call.ttsEnabled}
           title={call.ttsEnabled ? "关闭语音朗读" : "开启语音朗读"}
@@ -221,6 +222,17 @@ export function PocketWechatCallOverlay(props: PocketWechatCallOverlayProps) {
             <div>
               {canChat && call.phase !== "ended" && (
                 <button type="button" onClick={props.onRetry}>重试</button>
+              )}
+              <button type="button" onClick={props.onOpenSettings}>手机设置</button>
+            </div>
+          </div>
+        )}
+        {!call.error && call.ttsError && (
+          <div className="pocket-call-error" role="alert">
+            <span>{call.ttsError}</span>
+            <div>
+              {props.onRetryTts && (
+                <button type="button" onClick={props.onRetryTts}>重试播报</button>
               )}
               <button type="button" onClick={props.onOpenSettings}>手机设置</button>
             </div>

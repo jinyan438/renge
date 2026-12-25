@@ -43,6 +43,7 @@ import { PocketPhoneSettings } from "./PocketPhoneSettings";
 import { PocketProfileView } from "./PocketProfileView";
 import { loadGlobalPocketPrompts, saveGlobalPocketPrompts, subscribeGlobalPocketPrompts } from "./pocketPhonePromptStorage";
 import type { PocketPromptOverrides } from "./pocketPhonePrompts";
+import { isPocketGptSovitsReady, loadGlobalPocketTts, resolvePocketTtsVoice, saveGlobalPocketTts, subscribeGlobalPocketTts, type PocketTtsSettings } from "./pocketTts";
 import { addPocketMomentComment, applyPocketMomentFeedback, applyPocketMomentsGeneration, applyPocketMomentsInteraction, canSeePocketMoment, makePocketMoment, normalizePocketMoments, pocketMomentActors, pocketMomentsGenerationPrompt, pocketMomentsTask, POCKET_MOMENTS_ID, POCKET_MOMENTS_USER_ID, togglePocketMomentLike, visiblePocketMoments, type MomentDraft, type PocketMoment } from "./pocketMomentsState";
 import { readPocketSessionState, readRedSessionState, subscribePocketStorageUpdates, writePocketSessionState } from "./pocketPhoneStorage";
 import { abortAllPocketTasks, abortPocketTask, abortPocketTasksForOwnerSwitch, commitPocketRootState, getPocketSessionRuntime, runPocketTask, setPocketGroupRoundProgress, setPocketRuntimeDraft, setPocketRuntimeError, setPocketRuntimeMomentFeedback, subscribePocketRuntime } from "./pocketPhoneRuntime";
@@ -58,7 +59,7 @@ type PocketPhoneProps = {
 type PhoneApp = "home" | "wechat" | "xiaohongshu" | "settings" | "character" | "calendar" | "notes" | "browser" | "moments" | "profile";
 type ProfileTarget = { kind: "self" } | { kind: "contact"; id: string } | { kind: "member"; member: PocketGroupMember };
 type WechatTab = "chats" | "contacts" | "discover" | "me";
-type ContactDraft = Pick<PocketContact, "uid" | "name" | "nickname" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId" | "age" | "birthday" | "zodiac" | "signature"> & { gender: PocketGender };
+type ContactDraft = Pick<PocketContact, "uid" | "name" | "nickname" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId" | "age" | "birthday" | "zodiac" | "signature" | "ttsVoiceId"> & { gender: PocketGender };
 type Confirmation = { title: string; description: string; action: () => void };
 
 function Avatar({ avatar, name, self = false, onClick }: { avatar: string; name: string; self?: boolean; onClick?: () => void }) {
@@ -83,6 +84,9 @@ export function PocketPhone(props: PocketPhoneProps) {
   const storageKey = pocketStorageKey(props.sessionId);
   const [promptSettings, setPromptSettings] = useState(() => loadGlobalPocketPrompts(storageKey));
   const promptsRef = useRef(promptSettings.prompts);
+  const [ttsStore, setTtsStore] = useState(() => loadGlobalPocketTts());
+  const ttsRef = useRef(ttsStore.settings);
+  ttsRef.current = ttsStore.settings;
   const [storageWarning, setStorageWarning] = useState("");
   const [rootState, setRootState] = useState<PocketState>(() => {
     const loaded = readPocketSessionState(props.sessionId);
@@ -230,6 +234,12 @@ export function PocketPhone(props: PocketPhoneProps) {
     setPromptSettings(saved);
     return saved.storageWarning;
   }
+  function updateTtsSettings(next: PocketTtsSettings) {
+    const saved = saveGlobalPocketTts(next);
+    ttsRef.current = saved.settings;
+    setTtsStore(saved);
+    return saved.storageWarning;
+  }
   const buildConversation: PocketConversationBuilder = (sessionId, contact, user, mode, speaker, excludedIds) => props.onBuildConversation(sessionId, contact, user, mode, speaker, excludedIds, promptsRef.current, pocketWechatNow(rootRef.current.wechatClock!));
   function updateContact(id: string, change: (contact: PocketContact) => PocketContact) {
     updateState(previous => ({ ...previous, contacts: previous.contacts.map(contact => contact.id === id ? change(contact) : contact) }));
@@ -283,7 +293,7 @@ export function PocketPhone(props: PocketPhoneProps) {
   function editContact(contact: PocketContact) {
     setEditorError("");
     const gender = resolvePocketGender(contact.gender, contact.personality, contact.avatar);
-    setEditor({ id: contact.id, draft: { uid: contact.uid, name: contact.name, nickname: contact.nickname, gender, age: contact.age, birthday: contact.birthday, zodiac: contact.zodiac ?? contact.emotionProfile?.zodiac, signature: contact.signature, avatar: safePocketAvatar(contact.avatar, gender), personality: contact.personality, greeting: contact.greeting, sourceLabel: contact.sourceLabel, sourceCharacterCardId: contact.sourceCharacterCardId } });
+    setEditor({ id: contact.id, draft: { uid: contact.uid, name: contact.name, nickname: contact.nickname, gender, age: contact.age, birthday: contact.birthday, zodiac: contact.zodiac ?? contact.emotionProfile?.zodiac, signature: contact.signature, ttsVoiceId: contact.ttsVoiceId, avatar: safePocketAvatar(contact.avatar, gender), personality: contact.personality, greeting: contact.greeting, sourceLabel: contact.sourceLabel, sourceCharacterCardId: contact.sourceCharacterCardId } });
   }
   function editGroup(group?: PocketGroup) {
     setEditorError(""); setEditor(null);
@@ -349,6 +359,10 @@ export function PocketPhone(props: PocketPhoneProps) {
     promptsRef.current = settings.prompts;
     setPromptSettings(settings);
   }), [props.sessionId]);
+  useEffect(() => subscribeGlobalPocketTts(next => {
+    ttsRef.current = next.settings;
+    setTtsStore(next);
+  }), []);
   useEffect(() => subscribePocketWechatClock(props.sessionId, (clock, warning) => {
     const next = stampPocketWechatTimes({ ...rootRef.current, wechatClock: clock });
     rootRef.current = next;
@@ -461,11 +475,12 @@ export function PocketPhone(props: PocketPhoneProps) {
           else if (zodiac) emotionProfile = { zodiac };
           const age = normalizePocketAge(editor.draft.age);
           const signature = normalizePocketSignature(editor.draft.signature);
+          const ttsVoiceId = editor.draft.ttsVoiceId?.trim() || undefined;
           return {
             ...contact, ...editor.draft,
             uid: contact.uid || validated.uid,
             name: validated.name, nickname: validated.nickname, gender: validated.gender,
-            age, birthday, zodiac, signature,
+            age, birthday, zodiac, signature, ttsVoiceId,
             personality: validated.personality, avatar: validated.avatar, greeting: validated.greeting, emotionProfile,
           };
         });
@@ -860,7 +875,7 @@ export function PocketPhone(props: PocketPhoneProps) {
           audio.playConnectTone(latestCall.speaker);
         }
         if (latestCall.ttsEnabled) {
-          audio.speak(turn.speech, actorGender);
+          speakVoiceCallText(callId, turn.speech, contact, actorGender);
         }
 
         if (turn.hangUp) {
@@ -903,6 +918,25 @@ export function PocketPhone(props: PocketPhoneProps) {
     });
   }
 
+  function speakVoiceCallText(callId: string, text: string, contact: PocketContact, actorGender: PocketGender) {
+    const audio = getCallAudio();
+    const currentTts = ttsRef.current;
+    const voice = resolvePocketTtsVoice(currentTts, contact.ttsVoiceId);
+    if (isPocketGptSovitsReady(currentTts, contact.ttsVoiceId) && voice) {
+      audio.speakGptSovits(text, currentTts, voice, {
+        onStatus(status, error) {
+          patchCall(callId, {
+            ttsStatus: status,
+            ttsError: status === "error" ? (error || "语音合成失败。") : "",
+          });
+        },
+      });
+    } else {
+      patchCall(callId, { ttsStatus: "idle", ttsError: "" });
+      audio.speak(text, actorGender);
+    }
+  }
+
   function startVoiceCall(contact: PocketContact) {
     if (activeCallRef.current && activeCallRef.current.contactId === contact.id && activeCallRef.current.phase !== "ended") {
       patchCall(activeCallRef.current.callId, { minimized: false });
@@ -913,6 +947,7 @@ export function PocketPhone(props: PocketPhoneProps) {
     }
     abortPocketTask(props.sessionId, contact.id);
     const callId = pocketId();
+    const autoTts = isPocketGptSovitsReady(ttsRef.current, contact.ttsVoiceId);
     const call: PocketVoiceCallState = {
       callId,
       contactId: contact.id,
@@ -922,7 +957,9 @@ export function PocketPhone(props: PocketPhoneProps) {
       durationSeconds: 0,
       muted: false,
       speaker: false,
-      ttsEnabled: false,
+      ttsEnabled: autoTts,
+      ttsStatus: "idle",
+      ttsError: "",
       minimized: false,
       busy: true,
       error: "",
@@ -940,9 +977,10 @@ export function PocketPhone(props: PocketPhoneProps) {
     if (!call || call.phase !== "connected" || call.busy) return;
     const trimmed = text.trim();
     if (!trimmed) return;
+    getCallAudio().stopSpeech();
     const entry = { id: pocketId(), role: "user" as const, text: trimmed, createdAt: new Date().toISOString() };
     const nextTranscript = [...call.transcript, entry];
-    patchCall(call.callId, { muted: false, transcript: nextTranscript, error: "" });
+    patchCall(call.callId, { muted: false, transcript: nextTranscript, error: "", ttsStatus: "idle", ttsError: "" });
     runVoiceCallTurn(call.callId, "reply", nextTranscript);
   }
 
@@ -958,7 +996,7 @@ export function PocketPhone(props: PocketPhoneProps) {
     abortPocketTask(props.sessionId, `call:${call.contactId}`);
     getCallAudio().stopRingback();
     getCallAudio().stopSpeech();
-    patchCall(call.callId, { busy: false });
+    patchCall(call.callId, { busy: false, ttsStatus: "idle", ttsError: "" });
   }
 
   function retryVoiceCallTurn() {
@@ -1065,7 +1103,7 @@ export function PocketPhone(props: PocketPhoneProps) {
         <div className="pocket-side-button" aria-hidden="true" />
         <div className={`pocket-screen app-${app}${activeCall && !activeCall.minimized ? " has-voice-call" : ""}`}>
           <div className="pocket-status"><span>{formatTime(wechatNow.toISOString())}</span><PocketWechatIsland chats={conversations} unread={modalOpen ? 0 : unread} onOpen={openContact} /><span aria-label="信号良好，电量充足"><Signal size={12} /><Wifi size={12} /><BatteryFull size={17} /></span></div>
-          {(storageWarning || promptSettings.storageWarning || friendLibrary.storageWarning) && <div className="pocket-storage-warning" role="alert">{[storageWarning, promptSettings.storageWarning, friendLibrary.storageWarning].filter(Boolean).join(" ")}</div>}
+          {(storageWarning || promptSettings.storageWarning || friendLibrary.storageWarning || ttsStore.storageWarning) && <div className="pocket-storage-warning" role="alert">{[storageWarning, promptSettings.storageWarning, friendLibrary.storageWarning, ttsStore.storageWarning].filter(Boolean).join(" ")}</div>}
           <div className="pocket-content" key={app} inert={modalOpen}>
             {app === "home" ? <div className="pocket-home">
               {owner && <button className="pocket-owner-back" type="button" onClick={() => switchOwner("")}><ArrowLeft size={16} />选择其他角色</button>}
@@ -1112,7 +1150,7 @@ export function PocketPhone(props: PocketPhoneProps) {
                 return <button className="pocket-contact-row" type="button" key={contact.id} onClick={() => switchOwner(contact.id)} aria-label={`查看${pocketDisplayName(contact)}的手机`}><Avatar avatar={contact.avatar} name={pocketDisplayName(contact)} /><span><strong>{pocketDisplayName(contact)}</strong>{mood && <small className="pocket-owner-mood">{mood.outer}</small>}</span><ChevronRight size={16} /></button>;
               })}
               {!rootState.contacts.length && <div className="pocket-empty"><p>先在你的微信通讯录添加一位角色。</p><button className="pocket-primary" type="button" onClick={() => { openWechat("contacts"); addContact(); }}>添加手机主人</button></div>}
-            </div> : app === "xiaohongshu" ? <PocketXiaohongshu sessionId={props.sessionId} nickname={nickname} bio={props.userProfile.bio} avatar={userProfile.avatarImage} roles={getRedRoles(state.contacts, props.personas)} provider={selection.provider} modelId={selection.modelId} promptOverrides={promptSettings.prompts} wechatTargets={[...state.contacts.map(item => ({ id: item.id, name: pocketDisplayName(item), avatar: item.avatar })), ...state.groups.map(item => ({ id: item.id, name: item.name, avatar: item.members[0]?.avatar || DEFAULT_POCKET_AVATAR, isGroup: true }))]} initialNoteId={redInitialNoteId} onClearInitialNote={clearRedInitialNote} onForwardToWechat={forwardRedNoteToWechat} onBuildConversation={buildConversation} onSyncContext={props.onSyncContext} onMessage={openRedFriend} onSettings={() => setApp("settings")} onExit={() => setApp("home")} /> : app === "settings" ? <PocketPhoneSettings key={props.sessionId} settings={state.settings} promptOverrides={promptSettings.prompts} nickname={nickname} userUid={currentUserUid} owner={!!owner} providers={props.providers} provider={selection.provider} modelId={selection.modelId} canChat={canChat} onChange={updateSettings} onPromptChange={updatePrompts} onExit={() => setApp("home")} /> : <div className="pocket-wechat">
+            </div> : app === "xiaohongshu" ? <PocketXiaohongshu sessionId={props.sessionId} nickname={nickname} bio={props.userProfile.bio} avatar={userProfile.avatarImage} roles={getRedRoles(state.contacts, props.personas)} provider={selection.provider} modelId={selection.modelId} promptOverrides={promptSettings.prompts} wechatTargets={[...state.contacts.map(item => ({ id: item.id, name: pocketDisplayName(item), avatar: item.avatar })), ...state.groups.map(item => ({ id: item.id, name: item.name, avatar: item.members[0]?.avatar || DEFAULT_POCKET_AVATAR, isGroup: true }))]} initialNoteId={redInitialNoteId} onClearInitialNote={clearRedInitialNote} onForwardToWechat={forwardRedNoteToWechat} onBuildConversation={buildConversation} onSyncContext={props.onSyncContext} onMessage={openRedFriend} onSettings={() => setApp("settings")} onExit={() => setApp("home")} /> : app === "settings" ? <PocketPhoneSettings key={props.sessionId} settings={state.settings} promptOverrides={promptSettings.prompts} ttsSettings={ttsStore.settings} nickname={nickname} userUid={currentUserUid} owner={!!owner} providers={props.providers} provider={selection.provider} modelId={selection.modelId} canChat={canChat} onChange={updateSettings} onPromptChange={updatePrompts} onTtsChange={updateTtsSettings} onExit={() => setApp("home")} /> : <div className="pocket-wechat">
               {(activeContact || tab !== "me") && <header className={`pocket-wechat-header${owner && !activeContact && tab !== "discover" ? " has-character-actions" : ""}`}>
                 <button type="button" onClick={() => activeContact ? setContactId("") : setApp("home")} aria-label={activeContact ? "返回微信列表" : "返回手机桌面"}><ArrowLeft size={19} /></button>
                 {activeContact && !isPocketGroup(activeContact) && <Avatar avatar={activeContact.avatar} name={pocketDisplayName(activeContact)} onClick={() => setInnerPersonId(activeContact.id)} />}
@@ -1217,6 +1255,14 @@ export function PocketPhone(props: PocketPhoneProps) {
             </div>
             <label className="pocket-field">星座<select value={editor.draft.zodiac || ""} onChange={event => patchDraft({ zodiac: (event.target.value || undefined) as PocketZodiac | undefined })}><option value="">自动/未设</option>{POCKET_ZODIACS.map(sign => <option key={sign} value={sign}>{sign}</option>)}</select></label>
             <label className="pocket-field">个性简介 <span>公开显示</span><textarea rows={2} maxLength={200} placeholder="角色想公开的个性简介或签名" value={editor.draft.signature || ""} onChange={event => patchDraft({ signature: event.target.value || undefined })} /></label>
+            {ttsStore.settings.voices.length > 0 && (
+              <label className="pocket-field">语音音色
+                <select value={editor.draft.ttsVoiceId || ""} onChange={event => patchDraft({ ttsVoiceId: event.target.value || undefined })}>
+                  <option value="">跟随默认音色</option>
+                  {ttsStore.settings.voices.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)}
+                </select>
+              </label>
+            )}
             <label className="pocket-field">角色设定 <span>性格、身份，以及你们的关系</span><textarea required rows={4} placeholder="TA 是谁？说话是什么语气？和你有什么关系？越具体，聊天就越有角色的感觉。" value={editor.draft.personality} onChange={event => patchDraft({ personality: event.target.value })} /></label>
             <label className="pocket-field">第一句招呼 <span>可选</span><textarea rows={2} placeholder="嗨，今天有没有想我呀？" value={editor.draft.greeting} onChange={event => patchDraft({ greeting: event.target.value })} /></label>
             <button type="submit" className="pocket-primary"><Heart size={16} />{editor.id ? "保存小档案" : "添加到通讯录"}</button>
@@ -1278,13 +1324,23 @@ export function PocketPhone(props: PocketPhoneProps) {
               onToggleTts={() => {
                 const next = !activeCall.ttsEnabled;
                 if (!next) getCallAudio().stopSpeech();
-                patchCall(activeCall.callId, { ttsEnabled: next });
+                patchCall(activeCall.callId, { ttsEnabled: next, ttsStatus: "idle", ttsError: "" });
               }}
               onHangUp={hangUpVoiceCall}
               onSend={sendVoiceCallUtterance}
               onNudgeSilence={nudgeVoiceCallSilence}
               onStopTurn={stopVoiceCallTurn}
               onRetry={retryVoiceCallTurn}
+              onRetryTts={() => {
+                const lastLine = [...activeCall.transcript].reverse().find(entry => entry.role === "assistant");
+                if (!lastLine) return;
+                speakVoiceCallText(
+                  activeCall.callId,
+                  lastLine.text,
+                  callContact,
+                  resolvePocketGender(callContact.gender, callContact.personality, callContact.avatar),
+                );
+              }}
               onOpenSettings={() => {
                 patchCall(activeCall.callId, { minimized: true });
                 setApp("settings");

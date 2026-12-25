@@ -228,6 +228,7 @@ import { normalizeRedState, type RedState } from "./pocketXiaohongshuState";
 import type { PocketPromptOverrides } from "./pocketPhonePrompts";
 import { hydrateGlobalPocketPrompts, loadGlobalPocketPrompts, POCKET_PROMPTS_STORAGE_KEY } from "./pocketPhonePromptStorage";
 import { hydratePocketFriendLibrary, loadPocketFriendLibrary, POCKET_FRIEND_LIBRARY_KEY, type PocketLibraryCharacter } from "./pocketFriendLibrary";
+import { defaultPocketTtsSettings, hydrateGlobalPocketTts, loadGlobalPocketTts, POCKET_TTS_STORAGE_KEY, type PocketTtsSettings } from "./pocketTts";
 import { capturePocketPendingRevisions, clearPocketPendingRevisions, clearPocketSessionStorage, hasPocketGlobalPending, hasPocketSessionState, hydratePocketSessionStates, readPocketSessionState, subscribePocketStorageUpdates } from "./pocketPhoneStorage";
 import { clearPocketPhoneRuntimeSession, registerPocketRuntimeHost } from "./pocketPhoneRuntime";
 import { pocketCardSources, pocketWorldBookSources, type PocketFriendContextBuilder } from "./pocketFriendGeneration";
@@ -1254,6 +1255,7 @@ type RengeAppData = {
   pcConnection?: PcConnectionData;
   pocketPromptOverrides?: PocketPromptOverrides;
   pocketFriendLibrary?: PocketLibraryCharacter[];
+  pocketTtsSettings?: PocketTtsSettings;
   pocketTimelineDefaultCollapsed?: boolean;
   updatedAt?: string;
 };
@@ -3924,6 +3926,12 @@ function persistAppDataToLocalStores(
     setLocalStorageJsonSafely(POCKET_FRIEND_LIBRARY_KEY, {
       version: 1,
       characters: data.pocketFriendLibrary,
+    });
+  }
+  if (data.pocketTtsSettings !== undefined) {
+    setLocalStorageJsonSafely(POCKET_TTS_STORAGE_KEY, {
+      version: 1,
+      settings: data.pocketTtsSettings,
     });
   }
   return characterCardsStored;
@@ -13973,6 +13981,7 @@ export function App() {
   >({});
   const [pocketPromptOverrides, setPocketPromptOverrides] = useState<PocketPromptOverrides>({});
   const [pocketFriendLibrary, setPocketFriendLibrary] = useState<PocketLibraryCharacter[]>([]);
+  const [pocketTtsSettings, setPocketTtsSettings] = useState<PocketTtsSettings>(() => defaultPocketTtsSettings());
   const [pocketTimelineDefaultCollapsed, setPocketTimelineDefaultCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(POCKET_TIMELINE_COLLAPSED_STORAGE_KEY) === "true";
@@ -15133,6 +15142,10 @@ export function App() {
       }
       if (detail.kind === "library") {
         setPocketFriendLibrary(detail.characters);
+        return;
+      }
+      if (detail.kind === "tts") {
+        setPocketTtsSettings(detail.settings);
         return;
       }
       const nextSessions = chatSessionsRef.current.map((session) => {
@@ -16694,10 +16707,11 @@ export function App() {
       pcConnection: appDataPcConnection,
       pocketPromptOverrides,
       pocketFriendLibrary,
+      pocketTtsSettings,
       pocketTimelineDefaultCollapsed,
       updatedAt: snapshotUpdatedAt,
     };
-  }, [activeCharacterCardId, activeChatPresetId, activePersonaId, activeProviderId, activeSystemPromptId, activeSystemPromptIds, activeWorldBookIds, appDataPcConnection, characterCards, characterTranslationAdditionalPrompt, characterTranslationPromptEnabled, chatChoiceToolsEnabled, chatDialogueRewriteEnabled, chatHeartbeatReminderVisible, chatHtmlRenderEnabled, chatMode, chatMultiBubbleEnabled, chatPersonalization, chatPresetEnabled, chatPresets, chatReasoningVisible, chatRenderedEditingEnabled, chatSender, contextCompressionSettings, extensions, favoriteChatPresetPrompts, fullTextRewriteSettings, llmContextSettings, llmFullAccessEnabled, llmPushNotificationsEnabled, mcpServers, multiAgentAutoStopEnabled, multiAgentModelConfigs, multiAgentPersonaIds, multiAgentPrimaryPersonaId, multiAgentRounds, multiAgentStopCondition, multiAgentSubPersonaIds, multiAgentWorkflow, personas, pocketFriendLibrary, pocketPromptOverrides, pocketTimelineDefaultCollapsed, providers, chatSessions, regexScripts, skills, statusBarPresets, systemPrompts, tavernGlobalVariables, tavernScripts, tavernExtensionSettings, tavernSettingsStore, userProfile, userProfiles, activeUserProfileId, worldBooks]);
+  }, [activeCharacterCardId, activeChatPresetId, activePersonaId, activeProviderId, activeSystemPromptId, activeSystemPromptIds, activeWorldBookIds, appDataPcConnection, characterCards, characterTranslationAdditionalPrompt, characterTranslationPromptEnabled, chatChoiceToolsEnabled, chatDialogueRewriteEnabled, chatHeartbeatReminderVisible, chatHtmlRenderEnabled, chatMode, chatMultiBubbleEnabled, chatPersonalization, chatPresetEnabled, chatPresets, chatReasoningVisible, chatRenderedEditingEnabled, chatSender, contextCompressionSettings, extensions, favoriteChatPresetPrompts, fullTextRewriteSettings, llmContextSettings, llmFullAccessEnabled, llmPushNotificationsEnabled, mcpServers, multiAgentAutoStopEnabled, multiAgentModelConfigs, multiAgentPersonaIds, multiAgentPrimaryPersonaId, multiAgentRounds, multiAgentStopCondition, multiAgentSubPersonaIds, multiAgentWorkflow, personas, pocketFriendLibrary, pocketPromptOverrides, pocketTimelineDefaultCollapsed, pocketTtsSettings, providers, chatSessions, regexScripts, skills, statusBarPresets, systemPrompts, tavernGlobalVariables, tavernScripts, tavernExtensionSettings, tavernSettingsStore, userProfile, userProfiles, activeUserProfileId, worldBooks]);
 
   flushTavernPersistenceRef.current = async () => {
     if (!appDataLoaded || appDataPersistenceSuspendedRef.current) {
@@ -16804,6 +16818,9 @@ export function App() {
       const nextPocketFriendLibrary = !hasPocketGlobalPending("library") && Array.isArray(persistentData?.pocketFriendLibrary)
         ? hydratePocketFriendLibrary(persistentData.pocketFriendLibrary)
         : loadPocketFriendLibrary(pocketStorageKey(restoredSessionId)).characters;
+      const nextPocketTtsSettings = !hasPocketGlobalPending("tts") && persistentData?.pocketTtsSettings !== undefined
+        ? hydrateGlobalPocketTts(persistentData.pocketTtsSettings)
+        : loadGlobalPocketTts().settings;
       const nextPocketTimelineDefaultCollapsed =
         typeof persistentData?.pocketTimelineDefaultCollapsed === "boolean"
           ? persistentData.pocketTimelineDefaultCollapsed
@@ -17251,6 +17268,7 @@ export function App() {
       setExtensions(nextExtensions);
       setPocketPromptOverrides(nextPocketPromptOverrides);
       setPocketFriendLibrary(nextPocketFriendLibrary);
+      setPocketTtsSettings(nextPocketTtsSettings);
       setPocketTimelineDefaultCollapsed(nextPocketTimelineDefaultCollapsed);
       setChatSessions(normalizedChatSessions);
       activeChatSessionIdRef.current = restoredSessionId;

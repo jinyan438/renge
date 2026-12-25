@@ -7,6 +7,7 @@ import { startRengeServer } from "../server.mjs";
 import { emptyPocketState, makePocketContact } from "../src/pocketPhoneState.ts";
 import { POCKET_PROMPTS } from "../src/pocketPhonePrompts.ts";
 import { POCKET_PROMPTS_STORAGE_KEY } from "../src/pocketPhonePromptStorage.ts";
+import { POCKET_TTS_STORAGE_KEY } from "../src/pocketTts.ts";
 import { fixtureWechatTurn } from "./pocketPhoneInnerFixture.mjs";
 
 const root = await mkdtemp(join(tmpdir(), "renge-phone-settings-"));
@@ -46,6 +47,7 @@ try {
   const phone = page.locator(".pocket-panel");
   const read = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
   const readPrompts = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)).prompts, POCKET_PROMPTS_STORAGE_KEY);
+  const readTts = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)).settings, POCKET_TTS_STORAGE_KEY);
   const readOther = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), otherKey);
   async function enter() {
     await page.getByRole("button", { name: "打开Agent Chat", exact: true }).click();
@@ -66,8 +68,27 @@ try {
   }
   await page.goto(server.url); await enter(); await openSettings();
   assert.deepEqual(await readPrompts(), { "wechat.innerPrivacy": legacy, "notes.context": otherLegacy }); assert.equal((await read()).settings.promptOverrides, undefined);
-  assert.equal(await phone.locator(".pocket-settings-card").count(), 4);
+  assert.equal(await phone.locator(".pocket-settings-card").count(), 5);
   assert.equal(await phone.getByLabel("模型渠道", { exact: true }).isVisible(), false);
+  await phone.getByText("语音合成 (GPT-SoVITS)", { exact: true }).click();
+  await phone.getByLabel("API 基地址", { exact: true }).fill("127.0.0.1:9880/");
+  await phone.getByLabel("API 基地址", { exact: true }).blur();
+  await phone.getByRole("button", { name: "添加音色", exact: true }).click();
+  await phone.getByLabel("音色名称", { exact: true }).fill("奶糖音色");
+  await phone.getByLabel("GPT 模型路径 (.ckpt)", { exact: true }).fill("gpt/naitang.ckpt");
+  await phone.getByLabel("SoVITS 模型路径 (.pth)", { exact: true }).fill("sovits/naitang.pth");
+  await phone.getByLabel("参考音频路径", { exact: true }).fill("refs/naitang.wav");
+  await phone.getByLabel("参考音频文本", { exact: true }).fill("你好呀。");
+  await phone.getByRole("button", { name: "保存音色", exact: true }).click();
+  await phone.getByRole("switch", { name: "开启 GPT-SoVITS 语音合成" }).click();
+  const savedTts = await readTts();
+  assert.equal(savedTts.enabled, true);
+  assert.equal(savedTts.apiUrl, "http://127.0.0.1:9880");
+  assert.equal(savedTts.voices.length, 1);
+  assert.equal(savedTts.voices[0].name, "奶糖音色");
+  assert.equal(savedTts.activeVoiceId, savedTts.voices[0].id);
+  assert.equal(await phone.locator(".pocket-settings").evaluate(node => node.scrollWidth <= node.clientWidth), true);
+  await phone.getByText("语音合成 (GPT-SoVITS)", { exact: true }).click();
   await phone.getByText("API（全局共用）", { exact: true }).click();
   await phone.getByLabel("模型渠道", { exact: true }).selectOption("fixture"); await phone.getByLabel("聊天模型", { exact: true }).selectOption("other");
   await phone.getByText("手机主题", { exact: true }).click(); await phone.getByRole("button", { name: "薄荷布丁", exact: true }).click(); await phone.getByRole("switch", { name: "大一点的聊天文字" }).click();
@@ -100,6 +121,10 @@ try {
   const notesEditor = await promptEditor("notes.task"); await notesEditor.locator("textarea").fill(""); await notesEditor.getByRole("button", { name: "保存提示词", exact: true }).click(); await notesEditor.getByText("提示词不能为空。", { exact: true }).waitFor();
   assert.match((await readPrompts())["notes.task"], /自定义测试/);
   await page.reload(); await enter(); await openSettings();
+  const reloadedTts = await readTts();
+  assert.equal(reloadedTts.enabled, true);
+  assert.equal(reloadedTts.apiUrl, "http://127.0.0.1:9880");
+  assert.equal(reloadedTts.voices[0].name, "奶糖音色");
   const reloaded = await promptEditor("notes.task"); assert.match(await reloaded.locator("textarea").inputValue(), /自定义测试:notes.task/);
   await reloaded.getByRole("button", { name: "保存提示词", exact: true }).scrollIntoViewIfNeeded();
   await phone.screenshot({ path: ".runtime/pocket-settings-prompt-editor.png", animations: "disabled" });

@@ -6,7 +6,27 @@ import { chromium } from "playwright";
 import { startRengeServer } from "../server.mjs";
 import { emptyPocketState, makePocketContact } from "../src/pocketPhoneState.ts";
 import { POCKET_HORMONES } from "../src/pocketPhoneInner.ts";
+import { POCKET_TTS_STORAGE_KEY } from "../src/pocketTts.ts";
 const fixtureHormones = (round = 1) => Object.fromEntries(POCKET_HORMONES.map((item, index) => [item.key, 40 + index * 3 + (round % 10)]));
+function makeSilentWav(durationMs = 80, sampleRate = 8000) {
+  const samples = Math.floor((sampleRate * durationMs) / 1000);
+  const dataSize = samples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataSize, 40);
+  return buf;
+}
 
 // Built client, isolated storage, local fixture model; captures visual screenshots in .runtime/.
 const root = await mkdtemp(join(tmpdir(), "renge-wechat-call-browser-"));
@@ -205,6 +225,68 @@ try {
   await overlay.getByRole("button", { name: "返回聊天", exact: true }).click();
   const afterPeer = await read();
   assert.equal(afterPeer.contacts[0].messages.at(-1).attachment.status, "ended_by_peer");
+
+  // 9. Configure & enable GPT-SoVITS via settings UI, then verify automatic synthesis on voice call.
+  const ttsCalls = [];
+  const silentWav = makeSilentWav();
+  await page.route("**/api/pocket/tts", async route => {
+    const body = route.request().postDataJSON();
+    ttsCalls.push(body);
+    if (body.action === "tts") {
+      await route.fulfill({ status: 200, contentType: "audio/wav", body: silentWav });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+  });
+  await phone.getByRole("button", { name: "回到手机桌面", exact: true }).click();
+  await phone.getByRole("button", { name: "打开手机设置", exact: true }).click();
+  await phone.getByText("语音合成 (GPT-SoVITS)", { exact: true }).click();
+  await phone.getByLabel("API 基地址", { exact: true }).fill("http://127.0.0.1:9880");
+  await phone.getByRole("button", { name: "添加音色", exact: true }).click();
+  await phone.getByLabel("音色名称", { exact: true }).fill("奶糖");
+  await phone.getByLabel("GPT 模型路径 (.ckpt)", { exact: true }).fill("gpt/naitang.ckpt");
+  await phone.getByLabel("SoVITS 模型路径 (.pth)", { exact: true }).fill("sovits/naitang.pth");
+  await phone.getByLabel("参考音频路径", { exact: true }).fill("refs/naitang.wav");
+  await phone.getByLabel("参考音频文本", { exact: true }).fill("你好呀。");
+  await phone.getByRole("button", { name: "保存音色", exact: true }).click();
+  await phone.getByRole("switch", { name: "开启 GPT-SoVITS 语音合成" }).click();
+  assert.equal(await page.evaluate(k => JSON.parse(localStorage.getItem(k)).settings.enabled, POCKET_TTS_STORAGE_KEY), true);
+  await phone.getByRole("button", { name: "回到手机桌面", exact: true }).click();
+  await phone.getByRole("button", { name: "打开微信", exact: true }).click();
+  await phone.locator(".pocket-contact-row").filter({ hasText: "奶糖" }).click();
+
+  nextReply = { speech: "喂？刚看到你的消息呢。", hangUp: false, delayMs: 40 };
+  await callBtn.click();
+  await overlay.waitFor();
+  assert.equal(await overlay.getByRole("button", { name: "关闭语音朗读", exact: true }).getAttribute("aria-pressed"), "true");
+  await overlay.getByText("喂？刚看到你的消息呢。", { exact: true }).waitFor();
+  await page.waitForFunction(() => true);
+  const waitTts = async expected => {
+    const deadline = Date.now() + 5000;
+    while (ttsCalls.length < expected && Date.now() < deadline) {
+      await page.waitForTimeout(50);
+    }
+    assert.ok(ttsCalls.length >= expected, `Expected >= ${expected} TTS requests, got ${ttsCalls.length}`);
+  };
+  await waitTts(3);
+  assert.deepEqual(ttsCalls.map(c => c.action), ["set_gpt_weights", "set_sovits_weights", "tts"]);
+  assert.equal(ttsCalls[0].weightsPath, "gpt/naitang.ckpt");
+  assert.equal(ttsCalls[1].weightsPath, "sovits/naitang.pth");
+  assert.equal(ttsCalls[2].payload.text, "喂？刚看到你的消息呢。");
+  assert.equal(ttsCalls[2].payload.ref_audio_path, "refs/naitang.wav");
+  assert.equal(ttsCalls[2].payload.prompt_text, "你好呀。");
+  assert.equal(ttsCalls[2].payload.media_type, "wav");
+  assert.equal(ttsCalls[2].payload.streaming_mode, false);
+
+  // Second turn reuses cached weights and calls only tts.
+  nextReply = { speech: "嗯，我一直在听呢。", hangUp: false, delayMs: 40 };
+  await overlay.getByLabel("对TA说话", { exact: true }).fill("在忙吗？");
+  await overlay.getByRole("button", { name: "发送语音内容", exact: true }).click();
+  await overlay.getByText("嗯，我一直在听呢。", { exact: true }).waitFor();
+  await waitTts(4);
+  assert.deepEqual(ttsCalls.map(c => c.action), ["set_gpt_weights", "set_sovits_weights", "tts", "tts"]);
+  assert.equal(ttsCalls[3].payload.text, "嗯，我一直在听呢。");
+  await overlay.getByRole("button", { name: "挂断", exact: true }).click();
 
   assert.deepEqual(errors, []);
   console.log("pocketWechatCallBrowser.test.mjs passed!");

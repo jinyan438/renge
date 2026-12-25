@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import http from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { startRengeServer } from "../server.mjs";
+import {
+  buildGptSovitsTtsPayload,
+  defaultPocketTtsSettings,
+  isPocketGptSovitsReady,
+  normalizeGptSovitsApiUrl,
+  normalizePocketTtsSettings,
+  POCKET_TTS_STORAGE_KEY,
+  readPocketTtsSettings,
+  resetLoadedGptSovitsVoice,
+  resolvePocketTtsVoice,
+  synthesizeGptSovitsSpeech,
+  writePocketTtsSettings,
+} from "../src/pocketTts.ts";
+
+function makeMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem: key => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => { map.set(key, String(value)); },
+  };
+}
+
+function makeSilentWav(durationMs = 80, sampleRate = 8000) {
+  const samples = Math.floor((sampleRate * durationMs) / 1000);
+  const dataSize = samples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataSize, 40);
+  return buf;
+}
+
+const sampleVoice = (overrides = {}) => ({
+  id: "v-1",
+  name: "奶糖",
+  gptPath: "GPT_weights_v2/naitang.ckpt",
+  sovitsPath: "SoVITS_weights_v2/naitang.pth",
+  refAudioPath: "E:/refs/naitang.wav",
+  promptText: "你好呀，今天过得怎么样？",
+  promptLang: "zh",
+  ...overrides,
+});
+
+test("GPT-SoVITS URL and settings normalization match niuniu contract", () => {
+  assert.equal(normalizeGptSovitsApiUrl("127.0.0.1:9880/"), "http://127.0.0.1:9880");
+  assert.equal(normalizeGptSovitsApiUrl("http://127.0.0.1:9880/tts/"), "http://127.0.0.1:9880");
+  assert.equal(normalizeGptSovitsApiUrl("https://tts.example.com/voices"), "https://tts.example.com");
+  assert.equal(normalizeGptSovitsApiUrl("http://localhost:9880/docs"), "http://localhost:9880");
+  assert.equal(normalizeGptSovitsApiUrl("   "), "");
+
+  const normalized = normalizePocketTtsSettings({
+    enabled: true,
+    apiUrl: "127.0.0.1:9880/tts",
+    voices: [
+      sampleVoice({ promptLang: "ja" }),
+      sampleVoice({ id: "v-1", name: "重复ID应忽略" }),
+      { id: "bad", name: "" },
+    ],
+    activeVoiceId: "missing",
+    speedFactor: 9,
+    topK: 0,
+    topP: 0.1,
+    temperature: 2,
+  });
+
+  assert.equal(normalized.enabled, true);
+  assert.equal(normalized.apiUrl, "http://127.0.0.1:9880");
+  assert.equal(normalized.voices.length, 1);
+  assert.equal(normalized.voices[0].promptLang, "ja");
+  assert.equal(normalized.activeVoiceId, "v-1");
+  assert.equal(normalized.speedFactor, 2.0);
+  assert.equal(normalized.topK, 1);
+  assert.equal(normalized.topP, 0.5);
+  assert.equal(normalized.temperature, 1.0);
+
+  const storage = makeMemoryStorage();
+  assert.deepEqual(readPocketTtsSettings(storage).settings, defaultPocketTtsSettings());
+  writePocketTtsSettings(storage, normalized);
+  assert.ok(storage.getItem(POCKET_TTS_STORAGE_KEY));
+  assert.deepEqual(readPocketTtsSettings(storage).settings, normalized);
+});
+
+test("voice resolution, readiness check and TTS payload match niuniu fields", () => {
+  const voiceA = sampleVoice({ id: "a", name: "音色A" });
+  const voiceB = sampleVoice({ id: "b", name: "音色B", promptLang: "en" });
+  const settings = normalizePocketTtsSettings({
+    enabled: true,
+    apiUrl: "http://127.0.0.1:9880",
+    voices: [voiceA, voiceB],
+    activeVoiceId: "a",
+    speedFactor: 1.1,
+    topK: 8,
+    topP: 0.9,
+    temperature: 0.85,
+  });
+
+  assert.equal(resolvePocketTtsVoice(settings)?.id, "a");
+  assert.equal(resolvePocketTtsVoice(settings, "b")?.id, "b");
+  assert.equal(resolvePocketTtsVoice(settings, "missing")?.id, "a");
+  assert.equal(isPocketGptSovitsReady(settings), true);
+  assert.equal(isPocketGptSovitsReady({ ...settings, enabled: false }), false);
+  assert.equal(isPocketGptSovitsReady({ ...settings, apiUrl: "" }), false);
+  assert.equal(isPocketGptSovitsReady({ ...settings, voices: [sampleVoice({ gptPath: "" })] }), false);
+
+  assert.deepEqual(buildGptSovitsTtsPayload("  喂？听得到吗  ", voiceB, settings), {
+    text: "喂？听得到吗",
+    text_lang: "en",
+    ref_audio_path: voiceB.refAudioPath,
+    prompt_text: voiceB.promptText,
+    prompt_lang: "en",
+    top_k: 8,
+    top_p: 0.9,
+    temperature: 0.85,
+    speed_factor: 1.1,
+    media_type: "wav",
+    streaming_mode: false,
+  });
+});
+
+test("server /api/pocket/tts proxies GPT-SoVITS weights and audio and caches loaded weights", async t => {
+  const calls = [];
+  const wav = makeSilentWav();
+  let returnError = false;
+
+  const mockGptSovits = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (returnError) {
+      res.writeHead(500, { "Content-Type": "text/plain;charset=utf-8" });
+      res.end("boom");
+      return;
+    }
+    if (req.method === "GET" && (url.pathname === "/set_gpt_weights" || url.pathname === "/set_sovits_weights")) {
+      calls.push({ method: req.method, pathname: url.pathname, weightsPath: url.searchParams.get("weights_path") });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: "success" }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/tts") {
+      const chunks = [];
+      req.on("data", chunk => chunks.push(chunk));
+      req.on("end", () => {
+        calls.push({ method: req.method, pathname: url.pathname, payload: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+        res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": wav.length });
+        res.end(wav);
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  await new Promise(resolve => mockGptSovits.listen(0, "127.0.0.1", resolve));
+  const mockAddr = mockGptSovits.address();
+  const mockUrl = `http://127.0.0.1:${mockAddr.port}`;
+
+  const root = await mkdtemp(join(tmpdir(), "renge-pocket-tts-"));
+  const server = await startRengeServer({ host: "127.0.0.1", port: 0, dataDir: join(root, "data") });
+
+  t.after(async () => {
+    resetLoadedGptSovitsVoice();
+    await new Promise(resolve => mockGptSovits.close(resolve));
+    await new Promise(resolve => server.server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const target = typeof input === "string" && input.startsWith("/") ? `${server.url}${input}` : input;
+    return originalFetch(target, init);
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  resetLoadedGptSovitsVoice();
+  const voiceA = sampleVoice({ id: "a", name: "奶糖", gptPath: "gpt/a.ckpt", sovitsPath: "sovits/a.pth" });
+  const voiceB = sampleVoice({ id: "b", name: "薄荷", gptPath: "gpt/b.ckpt", sovitsPath: "sovits/b.pth" });
+  const settings = normalizePocketTtsSettings({
+    enabled: true,
+    apiUrl: mockUrl,
+    voices: [voiceA, voiceB],
+    activeVoiceId: "a",
+  });
+
+  const blob1 = await synthesizeGptSovitsSpeech("喂？听得到吗。", settings, voiceA);
+  assert.equal(blob1.size, wav.length);
+  assert.deepEqual(calls.map(item => item.pathname), ["/set_gpt_weights", "/set_sovits_weights", "/tts"]);
+  assert.equal(calls[0].weightsPath, "gpt/a.ckpt");
+  assert.equal(calls[1].weightsPath, "sovits/a.pth");
+  assert.deepEqual(calls[2].payload, buildGptSovitsTtsPayload("喂？听得到吗。", voiceA, settings));
+
+  // Same voice skips reloading weights.
+  await synthesizeGptSovitsSpeech("第二句测试。", settings, voiceA);
+  assert.deepEqual(calls.map(item => item.pathname), ["/set_gpt_weights", "/set_sovits_weights", "/tts", "/tts"]);
+
+  // Switching voice reloads both GPT and SoVITS weights.
+  await synthesizeGptSovitsSpeech("换个音色。", settings, voiceB);
+  assert.deepEqual(
+    calls.map(item => item.pathname),
+    ["/set_gpt_weights", "/set_sovits_weights", "/tts", "/tts", "/set_gpt_weights", "/set_sovits_weights", "/tts"],
+  );
+  assert.equal(calls[4].weightsPath, "gpt/b.ckpt");
+  assert.equal(calls[5].weightsPath, "sovits/b.pth");
+
+  // Invalid URL returns 400.
+  const badUrlRes = await originalFetch(`${server.url}/api/pocket/tts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ apiUrl: "ftp://bad", action: "tts", payload: {} }),
+  });
+  assert.equal(badUrlRes.status, 400);
+
+  // Upstream 500 surfaces status & error message.
+  returnError = true;
+  const errRes = await originalFetch(`${server.url}/api/pocket/tts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ apiUrl: mockUrl, action: "tts", payload: { text: "x" } }),
+  });
+  assert.equal(errRes.status, 500);
+  const errBody = await errRes.json();
+  assert.match(errBody.error, /GPT-SoVITS HTTP 500: boom/);
+});

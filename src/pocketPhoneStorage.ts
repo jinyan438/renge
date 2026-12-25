@@ -1,4 +1,5 @@
 import type { PocketPromptOverrides } from "./pocketPhonePrompts.ts";
+import type { PocketTtsSettings } from "./pocketTts.ts";
 import { emptyPocketState, normalizePocketState, pocketStorageKey, type PocketState } from "./pocketPhoneState.ts";
 import type { PocketLibraryCharacter } from "./pocketFriendLibrary.ts";
 import { ensurePocketWechatClock, stampPocketWechatTimes } from "./pocketWechatClock.ts";
@@ -10,7 +11,8 @@ export type PocketStorageUpdateDetail =
   | { kind: "phone"; sessionId: string; state: PocketState }
   | { kind: "red"; sessionId: string; state: RedState }
   | { kind: "prompts"; prompts: PocketPromptOverrides }
-  | { kind: "library"; characters: PocketLibraryCharacter[] };
+  | { kind: "library"; characters: PocketLibraryCharacter[] }
+  | { kind: "tts"; settings: PocketTtsSettings };
 
 let persistentStoreReady = false;
 const hydratedPhoneSessions = new Map<string, PocketState>();
@@ -19,10 +21,12 @@ const POCKET_PHONE_PENDING_PREFIX = "renge_pocket_phone_pending_v1:";
 const POCKET_RED_PENDING_PREFIX = "renge_pocket_red_pending_v1:";
 const POCKET_PROMPTS_PENDING_KEY = "renge_pocket_prompts_pending_v1";
 const POCKET_LIBRARY_PENDING_KEY = "renge_pocket_library_pending_v1";
+const POCKET_TTS_PENDING_KEY = "renge_pocket_tts_pending_v1";
 const phonePendingRevisions = new Map<string, string>();
 const redPendingRevisions = new Map<string, string>();
 let promptsPendingRevision: string | null = null;
 let libraryPendingRevision: string | null = null;
+let ttsPendingRevision: string | null = null;
 let pocketPendingSeq = 0;
 
 function markPocketSessionPending(kind: "phone" | "red", sessionId: string) {
@@ -40,34 +44,37 @@ function markPocketSessionPending(kind: "phone" | "red", sessionId: string) {
   }
 }
 
-export function markPocketGlobalPending(kind: "prompts" | "library") {
+export function markPocketGlobalPending(kind: "prompts" | "library" | "tts") {
   const revision = `${Date.now()}:${++pocketPendingSeq}`;
   if (kind === "prompts") promptsPendingRevision = revision;
-  else libraryPendingRevision = revision;
+  else if (kind === "library") libraryPendingRevision = revision;
+  else ttsPendingRevision = revision;
   try {
     if (typeof localStorage !== "undefined") {
-      localStorage.setItem(kind === "prompts" ? POCKET_PROMPTS_PENDING_KEY : POCKET_LIBRARY_PENDING_KEY, revision);
+      const key = kind === "prompts" ? POCKET_PROMPTS_PENDING_KEY : kind === "library" ? POCKET_LIBRARY_PENDING_KEY : POCKET_TTS_PENDING_KEY;
+      localStorage.setItem(key, revision);
     }
   } catch {
     // Ignore when localStorage is unavailable or full.
   }
 }
 
-export function hasPocketGlobalPending(kind: "prompts" | "library"): boolean {
+export function hasPocketGlobalPending(kind: "prompts" | "library" | "tts"): boolean {
   try {
     if (typeof localStorage !== "undefined") {
-      const key = kind === "prompts" ? POCKET_PROMPTS_PENDING_KEY : POCKET_LIBRARY_PENDING_KEY;
+      const key = kind === "prompts" ? POCKET_PROMPTS_PENDING_KEY : kind === "library" ? POCKET_LIBRARY_PENDING_KEY : POCKET_TTS_PENDING_KEY;
       const rev = localStorage.getItem(key);
       if (rev) {
         if (kind === "prompts") promptsPendingRevision = rev;
-        else libraryPendingRevision = rev;
+        else if (kind === "library") libraryPendingRevision = rev;
+        else ttsPendingRevision = rev;
         return true;
       }
     }
   } catch {
     // Ignore localStorage read errors.
   }
-  return kind === "prompts" ? Boolean(promptsPendingRevision) : Boolean(libraryPendingRevision);
+  return kind === "prompts" ? Boolean(promptsPendingRevision) : kind === "library" ? Boolean(libraryPendingRevision) : Boolean(ttsPendingRevision);
 }
 
 export type PocketPendingRevisions = {
@@ -75,6 +82,7 @@ export type PocketPendingRevisions = {
   red: Map<string, string>;
   prompts: string | null;
   library: string | null;
+  tts: string | null;
 };
 
 export function capturePocketPendingRevisions(): PocketPendingRevisions {
@@ -83,6 +91,7 @@ export function capturePocketPendingRevisions(): PocketPendingRevisions {
     red: new Map(redPendingRevisions),
     prompts: promptsPendingRevision,
     library: libraryPendingRevision,
+    tts: ttsPendingRevision,
   };
 }
 
@@ -126,6 +135,16 @@ export function clearPocketPendingRevisions(captured: PocketPendingRevisions) {
     try {
       if (typeof localStorage !== "undefined" && localStorage.getItem(POCKET_LIBRARY_PENDING_KEY) === captured.library) {
         localStorage.removeItem(POCKET_LIBRARY_PENDING_KEY);
+      }
+    } catch {
+      // Ignore cleanup failure.
+    }
+  }
+  if (captured.tts && ttsPendingRevision === captured.tts) {
+    ttsPendingRevision = null;
+    try {
+      if (typeof localStorage !== "undefined" && localStorage.getItem(POCKET_TTS_PENDING_KEY) === captured.tts) {
+        localStorage.removeItem(POCKET_TTS_PENDING_KEY);
       }
     } catch {
       // Ignore cleanup failure.
