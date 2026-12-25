@@ -79,6 +79,7 @@ export type PocketContact = {
   contextCharacterCardIds?: string[];
   ttsVoiceId?: string;
   indexTtsVoiceId?: string;
+  breezeTtsVoiceId?: string;
   innerState?: PocketInnerState;
   innerHistory?: PocketInnerEntry[];
   emotionProfile?: PocketEmotionProfile;
@@ -631,6 +632,7 @@ export function normalizePocketState(value: unknown): PocketState {
       ...(Array.isArray(contact.contextCharacterCardIds) ? { contextCharacterCardIds: contact.contextCharacterCardIds.filter((id): id is string => typeof id === "string" && !!id) } : {}),
       ...(text(contact.ttsVoiceId).trim() ? { ttsVoiceId: text(contact.ttsVoiceId).trim() } : {}),
       ...(text(contact.indexTtsVoiceId).trim() ? { indexTtsVoiceId: text(contact.indexTtsVoiceId).trim() } : {}),
+      ...(text(contact.breezeTtsVoiceId).trim() ? { breezeTtsVoiceId: text(contact.breezeTtsVoiceId).trim() } : {}),
       messages, createdAt: text(contact.createdAt),
       ...(Number.isFinite(Date.parse(text(contact.wechatCreatedAt))) ? { wechatCreatedAt: text(contact.wechatCreatedAt) } : {}),
       ...(record(contact.proactive) && Number.isFinite(Date.parse(text(contact.proactive.lastAt))) && typeof contact.proactive.count === "number" && Number.isSafeInteger(contact.proactive.count) && contact.proactive.count > 0
@@ -742,12 +744,12 @@ export function getPocketConversationBubbles(conversation: PocketConversation, m
   return getPocketMessageBubbles({ ...message, role });
 }
 
-export function makePocketContact(input: Pick<PocketContact, "name" | "nickname" | "gender" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId"> & { uid?: string; age?: number; birthday?: string; zodiac?: PocketZodiac; signature?: string; ttsVoiceId?: string; indexTtsVoiceId?: string; emotionProfile?: PocketEmotionProfile }): PocketContact {
+export function makePocketContact(input: Pick<PocketContact, "name" | "nickname" | "gender" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId"> & { uid?: string; age?: number; birthday?: string; zodiac?: PocketZodiac; signature?: string; ttsVoiceId?: string; indexTtsVoiceId?: string; breezeTtsVoiceId?: string; emotionProfile?: PocketEmotionProfile }): PocketContact {
   if (!input.name.trim()) throw new Error("给这位朋友起个名字吧。");
   if (!input.personality.trim()) throw new Error("写一点角色设定，让 TA 更了解自己吧。");
   const createdAt = new Date().toISOString();
   const id = pocketId();
-  const { nickname, uid: rawUid, age: rawAge, birthday: rawBirthday, zodiac: rawZodiac, signature: rawSignature, ttsVoiceId: rawTtsVoiceId, indexTtsVoiceId: rawIndexTtsVoiceId, emotionProfile: rawEmotionProfile, ...details } = input;
+  const { nickname, uid: rawUid, age: rawAge, birthday: rawBirthday, zodiac: rawZodiac, signature: rawSignature, ttsVoiceId: rawTtsVoiceId, indexTtsVoiceId: rawIndexTtsVoiceId, breezeTtsVoiceId: rawBreezeTtsVoiceId, emotionProfile: rawEmotionProfile, ...details } = input;
   const gender = resolvePocketGender(input.gender, input.personality, input.avatar);
   const personality = input.personality.trim();
   const uid = normalizePocketUid(rawUid) ?? generatePocketUid(id);
@@ -757,6 +759,7 @@ export function makePocketContact(input: Pick<PocketContact, "name" | "nickname"
   const signature = normalizePocketSignature(rawSignature);
   const ttsVoiceId = typeof rawTtsVoiceId === "string" ? rawTtsVoiceId.trim() : "";
   const indexTtsVoiceId = typeof rawIndexTtsVoiceId === "string" ? rawIndexTtsVoiceId.trim() : "";
+  const breezeTtsVoiceId = typeof rawBreezeTtsVoiceId === "string" ? rawBreezeTtsVoiceId.trim() : "";
   const baseEmotion = normalizePocketEmotionProfile(rawEmotionProfile) ?? (explicitZodiac ? { zodiac: explicitZodiac } : undefined);
   const emotionProfile = effectiveEmotionProfileForGender(
     createInitialPocketEmotionProfile(personality, gender, explicitZodiac ? { ...baseEmotion, zodiac: explicitZodiac } : baseEmotion),
@@ -771,6 +774,7 @@ export function makePocketContact(input: Pick<PocketContact, "name" | "nickname"
     ...(signature ? { signature } : {}),
     ...(ttsVoiceId ? { ttsVoiceId } : {}),
     ...(indexTtsVoiceId ? { indexTtsVoiceId } : {}),
+    ...(breezeTtsVoiceId ? { breezeTtsVoiceId } : {}),
     avatar: safePocketAvatar(input.avatar, gender),
     ...(nickname?.trim() ? { nickname: nickname.trim().slice(0, 30) } : {}),
     personality, greeting: input.greeting.trim(), createdAt,

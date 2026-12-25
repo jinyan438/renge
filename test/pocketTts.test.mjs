@@ -6,10 +6,16 @@ import { join } from "node:path";
 import test from "node:test";
 import { startRengeServer } from "../server.mjs";
 import {
+  BREEZE_VOCAL_TAG_GROUPS,
+  BREEZE_VOCAL_TAGS,
+  buildBreezeTtsPayload,
+  buildBreezeVocalTagPrompt,
   buildGptSovitsTtsPayload,
   buildIndexTtsPayload,
   defaultPocketTtsSettings,
+  fetchBreezeTtsVoices,
   fetchIndexTtsVoices,
+  isPocketBreezeTtsActive,
   isPocketGptSovitsReady,
   isPocketTtsReady,
   mergeWavBlobsWithPauses,
@@ -18,9 +24,11 @@ import {
   POCKET_TTS_STORAGE_KEY,
   readPocketTtsSettings,
   resetLoadedGptSovitsVoice,
+  resolvePocketBreezeVoice,
   resolvePocketIndexTtsVoice,
   resolvePocketTtsVoice,
   splitPocketTtsSegments,
+  stripBreezeVocalTags,
   synthesizeGptSovitsSpeech,
   synthesizePocketSpeech,
   synthesizePocketSpeechWithPauses,
@@ -501,4 +509,123 @@ test("synthesizePocketSpeechWithPauses synthesizes segments sequentially and ret
   assert.ok(result.mergedBlob);
   // 2 * 1600 PCM bytes + 500ms silence (8000 bytes) + 44 header
   assert.equal(result.mergedBlob.size, 44 + 1600 + 8000 + 1600);
+});
+
+test("Breeze TTS presets, official vocal tags and tag-safe segmentation work end to end", async t => {
+  assert.equal(BREEZE_VOCAL_TAG_GROUPS.length, 8);
+  assert.equal(BREEZE_VOCAL_TAGS.length, 34);
+  assert.ok(BREEZE_VOCAL_TAGS.includes("[轻笑]"));
+  assert.ok(BREEZE_VOCAL_TAGS.includes("[打哈欠]"));
+  assert.ok(BREEZE_VOCAL_TAGS.includes("[停顿]"));
+  assert.equal(stripBreezeVocalTags("已经很晚了。[打哈欠] (sighs) 我先睡了。").replace(/\s+/g, " ").trim(), "已经很晚了。 我先睡了。");
+
+  const prompt = buildBreezeVocalTagPrompt();
+  assert.match(prompt, /Breeze TTS 声音标签/);
+  assert.match(prompt, /\[打哈欠\]/);
+  assert.match(prompt, /\[轻笑\]/);
+
+  // Tag-safe splitting never creates a standalone tag-only segment.
+  assert.deepEqual(splitPocketTtsSegments("已经很晚了。[打哈欠] 我先睡了。"), [
+    { text: "已经很晚了。", pauseAfterMs: 480 },
+    { text: "[打哈欠] 我先睡了。", pauseAfterMs: 0 },
+  ]);
+  assert.deepEqual(splitPocketTtsSegments("哈哈……[轻笑]"), [
+    { text: "哈哈…… [轻笑]", pauseAfterMs: 0 },
+  ]);
+  assert.deepEqual(splitPocketTtsSegments("[轻笑] 喂？刚看到你的消息呢。"), [
+    { text: "[轻笑] 喂？", pauseAfterMs: 500 },
+    { text: "刚看到你的消息呢。", pauseAfterMs: 0 },
+  ]);
+  assert.deepEqual(splitPocketTtsSegments("[轻笑] [叹气]"), []);
+
+  const normalized = normalizePocketTtsSettings({
+    enabled: true,
+    provider: "breeze",
+    breezeApiUrl: "127.0.0.1:9883/v1/audio/speech/",
+    breezeVoices: [
+      { id: "蓓蓓", name: "蓓蓓", provider: "breeze" },
+      { id: "温柔女声", name: "温柔女声", provider: "breeze" },
+      { id: "蓓蓓", name: "重复忽略" },
+    ],
+    breezeActiveVoiceId: "missing",
+  });
+  assert.equal(normalized.provider, "breeze");
+  assert.equal(normalized.breezeApiUrl, "http://127.0.0.1:9883");
+  assert.equal(normalized.breezeVoices.length, 2);
+  assert.equal(normalized.breezeActiveVoiceId, "蓓蓓");
+  assert.equal(resolvePocketBreezeVoice(normalized, "温柔女声")?.presetName, "温柔女声");
+  assert.equal(isPocketTtsReady(normalized), true);
+  assert.equal(isPocketBreezeTtsActive(normalized), true);
+  assert.equal(isPocketBreezeTtsActive({ ...normalized, provider: "indextts" }), false);
+  assert.equal(isPocketBreezeTtsActive({ ...normalized, enabled: false }), false);
+  assert.deepEqual(buildBreezeTtsPayload("  [轻笑] 你好  ", normalized.breezeVoices[0]), {
+    text: "[轻笑] 你好",
+    preset_name: "蓓蓓",
+  });
+
+  const calls = [];
+  const wav = makeSilentWav();
+  const mockBreeze = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (req.method === "GET" && url.pathname === "/voices") {
+      calls.push({ method: "GET", pathname: "/voices" });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        provider: "breeze",
+        voices: [
+          { id: "蓓蓓", name: "蓓蓓", provider: "breeze" },
+          { id: "温柔女声", name: "温柔女声", provider: "breeze" },
+        ],
+      }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/tts") {
+      const chunks = [];
+      req.on("data", c => chunks.push(c));
+      req.on("end", () => {
+        calls.push({ method: "POST", pathname: "/tts", payload: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+        res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": wav.length });
+        res.end(wav);
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise(resolve => mockBreeze.listen(0, "127.0.0.1", resolve));
+  const mockUrl = `http://127.0.0.1:${mockBreeze.address().port}`;
+  const root = await mkdtemp(join(tmpdir(), "renge-pocket-breeze-"));
+  const server = await startRengeServer({ host: "127.0.0.1", port: 0, dataDir: join(root, "data") });
+
+  t.after(async () => {
+    await new Promise(resolve => mockBreeze.close(resolve));
+    await new Promise(resolve => server.server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const target = typeof input === "string" && input.startsWith("/") ? `${server.url}${input}` : input;
+    return originalFetch(target, init);
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const voices = await fetchBreezeTtsVoices(`${mockUrl}/v1/voices`);
+  assert.deepEqual(voices, [
+    { id: "蓓蓓", name: "蓓蓓", presetName: "蓓蓓" },
+    { id: "温柔女声", name: "温柔女声", presetName: "温柔女声" },
+  ]);
+
+  const settings = normalizePocketTtsSettings({
+    enabled: true,
+    provider: "breeze",
+    breezeApiUrl: mockUrl,
+    breezeVoices: voices,
+    breezeActiveVoiceId: "蓓蓓",
+  });
+  const blob = await synthesizePocketSpeech("已经很晚了。[打哈欠] 我先睡了。", settings, "温柔女声");
+  assert.equal(blob.size, wav.length);
+  assert.deepEqual(calls.map(c => c.pathname), ["/voices", "/tts"]);
+  assert.deepEqual(calls[1].payload, { text: "已经很晚了。[打哈欠] 我先睡了。", preset_name: "温柔女声" });
 });

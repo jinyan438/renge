@@ -73,16 +73,25 @@ try {
   await page.route("**/api/pocket/tts", async route => {
     const body = route.request().postDataJSON();
     if (body.action === "voices") {
+      const isBreezeUrl = String(body.apiUrl || "").includes("9883");
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({
-          provider: "indextts",
-          voices: [
-            { id: "冰糖", name: "冰糖", provider: "indextts" },
-            { id: "沐小语", name: "沐小语", provider: "indextts" },
-          ],
-        }),
+        body: JSON.stringify(isBreezeUrl
+          ? {
+            provider: "breeze",
+            voices: [
+              { id: "蓓蓓", name: "蓓蓓", provider: "breeze" },
+              { id: "温柔女声", name: "温柔女声", provider: "breeze" },
+            ],
+          }
+          : {
+            provider: "indextts",
+            voices: [
+              { id: "冰糖", name: "冰糖", provider: "indextts" },
+              { id: "沐小语", name: "沐小语", provider: "indextts" },
+            ],
+          }),
       });
       return;
     }
@@ -119,6 +128,20 @@ try {
   assert.equal(savedIndexTts.indexTtsApiUrl, "http://127.0.0.1:9881");
   assert.equal(savedIndexTts.indexTtsVoices.length, 2);
   assert.equal(await phone.locator(".pocket-settings").evaluate(node => node.scrollWidth <= node.clientWidth), true);
+
+  // Verify switching to Breeze TTS loads preset voices without any path inputs.
+  await phone.getByLabel("语音引擎", { exact: true }).selectOption("breeze");
+  assert.equal(await phone.getByLabel("GPT 模型路径 (.ckpt)", { exact: true }).count(), 0);
+  await phone.getByLabel("API 基地址", { exact: true }).fill("http://127.0.0.1:9883");
+  await phone.getByLabel("API 基地址", { exact: true }).blur();
+  await phone.getByText("已加载 2 个预设音色。", { exact: true }).waitFor();
+  assert.equal(await phone.getByLabel("默认音色", { exact: true }).inputValue(), "蓓蓓");
+  const savedBreeze = await readTts();
+  assert.equal(savedBreeze.provider, "breeze");
+  assert.equal(savedBreeze.breezeApiUrl, "http://127.0.0.1:9883");
+  assert.equal(savedBreeze.breezeVoices.length, 2);
+  assert.equal(await phone.locator(".pocket-settings").evaluate(node => node.scrollWidth <= node.clientWidth), true);
+
   await phone.getByLabel("语音引擎", { exact: true }).selectOption("gptsovits");
   await phone.getByText("语音合成 (TTS)", { exact: true }).click();
   await phone.getByText("API（全局共用）", { exact: true }).click();

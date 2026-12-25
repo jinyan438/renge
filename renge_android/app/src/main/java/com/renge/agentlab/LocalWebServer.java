@@ -2184,7 +2184,7 @@ public class LocalWebServer {
     }
 
     private void handlePocketTts(OutputStream output, JSONObject body) throws IOException {
-        String apiUrl = body.optString("apiUrl", "").trim().replaceAll("/+$", "").replaceAll("(?i)/(tts|voices|presets|docs|health)$", "");
+        String apiUrl = body.optString("apiUrl", "").trim().replaceAll("/+$", "").replaceAll("(?i)/(v1/(voices|audio/speech)|tts|voices|presets|docs|health)$", "");
         if (!apiUrl.isEmpty() && !apiUrl.matches("(?i)^[a-z][a-z0-9+.-]*://.*")) {
             apiUrl = "http://" + apiUrl;
         }

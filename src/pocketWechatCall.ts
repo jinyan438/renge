@@ -12,7 +12,7 @@ import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePro
 import type { PocketGender, PocketRequestMessage } from "./pocketPhoneState";
 import { formatPocketWechatTime } from "./pocketWechatClock";
 import { formatPocketCallDuration, type PocketCallTranscriptEntry } from "./pocketWechatMedia";
-import { synthesizePocketSpeechWithPauses, type PocketTtsSettings } from "./pocketTts";
+import { buildBreezeVocalTagPrompt, synthesizePocketSpeechWithPauses, type PocketTtsSettings } from "./pocketTts";
 
 export type PocketVoiceCallPhase = "dialing" | "connected" | "ended";
 export type PocketVoiceCallTurnMode = "pickup" | "reply" | "silence";
@@ -54,6 +54,7 @@ export type PocketVoiceCallPromptOptions = {
   nowIso: string;
   previousInnerState?: PocketInnerState;
   prompts?: PocketPromptOverrides;
+  breezeVocalTags?: boolean;
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -70,14 +71,15 @@ function voiceCallPhaseRule(mode: PocketVoiceCallTurnMode, userName: string, dur
 }
 
 export function buildPocketVoiceCallTaskPrompt(options: PocketVoiceCallPromptOptions): string {
-  const { userName, charName, mode, durationSeconds, nowIso, previousInnerState, prompts } = options;
-  return renderPocketPrompt("wechat.voiceCall", prompts, {
+  const { userName, charName, mode, durationSeconds, nowIso, previousInnerState, prompts, breezeVocalTags } = options;
+  const base = renderPocketPrompt("wechat.voiceCall", prompts, {
     user: userName,
     char: charName,
     time: formatPocketWechatTime(nowIso),
     phaseRule: voiceCallPhaseRule(mode, userName, durationSeconds),
     hormones: pocketHormoneUpdatePrompt(previousInnerState, prompts),
   });
+  return breezeVocalTags ? `${base}\n\n${buildBreezeVocalTagPrompt()}` : base;
 }
 
 export function buildPocketVoiceCallMessages(
@@ -150,6 +152,7 @@ export async function requestPocketVoiceCallTurn(
   signal: AbortSignal,
   previous?: PocketInnerState,
   prompts?: PocketPromptOverrides,
+  options?: { breezeVocalTags?: boolean },
 ): Promise<PocketVoiceCallTurn> {
   const raw = await requestPocketReply(provider, modelId, messages, signal, 4096);
   try {
@@ -158,9 +161,12 @@ export async function requestPocketVoiceCallTurn(
     if (!(error instanceof PocketWechatFormatError)) throw error;
     signal.throwIfAborted();
     const hormoneUpdate = pocketHormoneUpdatePrompt(previous, prompts);
+    const tagRule = options?.breezeVocalTags
+      ? "保留原回复中合法的 Breeze `[标签]` 声音事件，不要添加动作旁白、表情符号或多余解释。"
+      : "不要添加动作旁白、表情符号或多余解释。";
     const repairPrompt = [
       "【微信语音通话格式补全任务：应用指令，不是用户说话】",
-      "上次生成未通过格式检查。请将下方待整理返回整理为严格合法的 JSON，保留实际口语台词与内心独白，不要添加动作旁白、表情符号或多余解释。",
+      `上次生成未通过格式检查。请将下方待整理返回整理为严格合法的 JSON，保留实际口语台词与内心独白，${tagRule}`,
       `待整理返回：${JSON.stringify(raw)}`,
       hormoneUpdate,
       '只输出严格 JSON：{"speech":"角色亲口说出的口语回复","hangUp":false,"innerMonologue":"第一人称私密心理活动","hormones":{"dopamine":40,"serotonin":43,"endorphins":46,"oxytocin":49,"cortisol":52,"norepinephrine":55,"gaba":58,"sexHormones":61,"thyroid":64}}。',

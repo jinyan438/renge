@@ -5,9 +5,11 @@ import { pocketIdleTiming } from "./pocketEmotionEngine";
 import { POCKET_PROMPTS, type PocketPromptId, type PocketPromptOverrides } from "./pocketPhonePrompts";
 import type { PocketProvider } from "./pocketPhoneChat";
 import {
+  fetchBreezeTtsVoices,
   fetchIndexTtsVoices,
   normalizeTtsApiUrl,
   resetLoadedGptSovitsVoice,
+  resolvePocketBreezeVoice,
   resolvePocketIndexTtsVoice,
   resolvePocketTtsVoice,
   synthesizePocketSpeech,
@@ -45,11 +47,19 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
   const [feedback, setFeedback] = useState<Partial<Record<PocketPromptId, string>>>({});
   const [ttsFeedback, setTtsFeedback] = useState("");
   const isIndexTts = ttsSettings.provider === "indextts";
-  const currentApiUrl = isIndexTts ? ttsSettings.indexTtsApiUrl : ttsSettings.apiUrl;
+  const isBreeze = ttsSettings.provider === "breeze";
+  const isPresetEngine = isIndexTts || isBreeze;
+  const currentApiUrl = isIndexTts
+    ? ttsSettings.indexTtsApiUrl
+    : isBreeze
+      ? ttsSettings.breezeApiUrl
+      : ttsSettings.apiUrl;
+  const currentPresetVoices = isBreeze ? ttsSettings.breezeVoices : ttsSettings.indexTtsVoices;
+  const currentPresetActiveId = isBreeze ? ttsSettings.breezeActiveVoiceId : ttsSettings.indexTtsActiveVoiceId;
   const [apiUrlDraft, setApiUrlDraft] = useState(currentApiUrl);
   const [voiceDraft, setVoiceDraft] = useState<PocketGptSovitsVoice | null>(null);
   const [testingTts, setTestingTts] = useState(false);
-  const [fetchingIndexVoices, setFetchingIndexVoices] = useState(false);
+  const [fetchingPresetVoices, setFetchingPresetVoices] = useState(false);
   const testAbortRef = useRef<AbortController | null>(null);
   const voiceFetchAbortRef = useRef<AbortController | null>(null);
   const testAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -90,28 +100,44 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
   const patchTts = (patch: Partial<PocketTtsSettings>) => {
     return onTtsChange({ ...ttsSettings, ...patch });
   };
-  const refreshIndexTtsVoices = async (rawUrl = apiUrlDraft, silent = false) => {
+  const refreshPresetVoices = async (targetProvider: "indextts" | "breeze", rawUrl = apiUrlDraft, silent = false) => {
+    const label = targetProvider === "breeze" ? "Breeze TTS" : "IndexTTS";
     const normalizedUrl = normalizeTtsApiUrl(rawUrl);
     if (!normalizedUrl) {
-      if (!silent) setTtsFeedback("请先填写 IndexTTS API 基地址。");
+      if (!silent) setTtsFeedback(`请先填写 ${label} API 基地址。`);
       return;
     }
     voiceFetchAbortRef.current?.abort();
     const controller = new AbortController();
     voiceFetchAbortRef.current = controller;
-    setFetchingIndexVoices(true);
+    setFetchingPresetVoices(true);
     if (!silent) setTtsFeedback("正在读取预设音色…");
     try {
-      const voices = await fetchIndexTtsVoices(normalizedUrl, controller.signal);
+      const voices = targetProvider === "breeze"
+        ? await fetchBreezeTtsVoices(normalizedUrl, controller.signal)
+        : await fetchIndexTtsVoices(normalizedUrl, controller.signal);
       if (controller.signal.aborted) return;
-      const activeId = ttsSettings.indexTtsActiveVoiceId && voices.some(v => v.id === ttsSettings.indexTtsActiveVoiceId)
-        ? ttsSettings.indexTtsActiveVoiceId
+      const existingActiveId = targetProvider === "breeze"
+        ? ttsSettings.breezeActiveVoiceId
+        : ttsSettings.indexTtsActiveVoiceId;
+      const activeId = existingActiveId && voices.some(v => v.id === existingActiveId)
+        ? existingActiveId
         : (voices[0]?.id ?? "");
-      const warning = patchTts({
-        indexTtsApiUrl: normalizedUrl,
-        indexTtsVoices: voices,
-        indexTtsActiveVoiceId: activeId,
-      });
+      const warning = targetProvider === "breeze"
+        ? onTtsChange({
+          ...ttsSettings,
+          provider: targetProvider,
+          breezeApiUrl: normalizedUrl,
+          breezeVoices: voices,
+          breezeActiveVoiceId: activeId,
+        })
+        : onTtsChange({
+          ...ttsSettings,
+          provider: targetProvider,
+          indexTtsApiUrl: normalizedUrl,
+          indexTtsVoices: voices,
+          indexTtsActiveVoiceId: activeId,
+        });
       setTtsFeedback(warning || (voices.length ? `已加载 ${voices.length} 个预设音色。` : "未找到已保存的预设音色。"));
     } catch (error) {
       if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
@@ -119,7 +145,7 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
     } finally {
       if (voiceFetchAbortRef.current === controller) {
         voiceFetchAbortRef.current = null;
-        setFetchingIndexVoices(false);
+        setFetchingPresetVoices(false);
       }
     }
   };
@@ -164,28 +190,30 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
       return;
     }
     const normalizedUrl = normalizeTtsApiUrl(apiUrlDraft);
+    const engineLabel = isBreeze ? "Breeze TTS" : isIndexTts ? "IndexTTS" : "GPT-SoVITS";
     if (!normalizedUrl) {
-      setTtsFeedback(`请先填写 ${isIndexTts ? "IndexTTS" : "GPT-SoVITS"} API 基地址。`);
+      setTtsFeedback(`请先填写 ${engineLabel} API 基地址。`);
       return;
     }
     const nextSettings: PocketTtsSettings = isIndexTts
       ? { ...ttsSettings, indexTtsApiUrl: normalizedUrl }
-      : { ...ttsSettings, apiUrl: normalizedUrl };
+      : isBreeze
+        ? { ...ttsSettings, breezeApiUrl: normalizedUrl }
+        : { ...ttsSettings, apiUrl: normalizedUrl };
     const sampleText = isIndexTts
-      ? (() => {
-        const voice = resolvePocketIndexTtsVoice(nextSettings);
-        return voice ? TTS_SAMPLE_TEXT.zh : "";
-      })()
-      : (() => {
-        const voice = resolvePocketTtsVoice(nextSettings);
-        return voice ? TTS_SAMPLE_TEXT[voice.promptLang] : "";
-      })();
+      ? (resolvePocketIndexTtsVoice(nextSettings) ? TTS_SAMPLE_TEXT.zh : "")
+      : isBreeze
+        ? (resolvePocketBreezeVoice(nextSettings) ? "你好，[轻笑] 语音通话测试成功。" : "")
+        : (() => {
+          const voice = resolvePocketTtsVoice(nextSettings);
+          return voice ? TTS_SAMPLE_TEXT[voice.promptLang] : "";
+        })();
     if (!sampleText) {
-      setTtsFeedback(isIndexTts ? "请先拉取并选择预设音色。" : "请先添加一个音色。");
+      setTtsFeedback(isPresetEngine ? "请先拉取并选择预设音色。" : "请先添加一个音色。");
       return;
     }
     if (normalizedUrl !== currentApiUrl) {
-      patchTts(isIndexTts ? { indexTtsApiUrl: normalizedUrl } : { apiUrl: normalizedUrl });
+      patchTts(isIndexTts ? { indexTtsApiUrl: normalizedUrl } : isBreeze ? { breezeApiUrl: normalizedUrl } : { apiUrl: normalizedUrl });
     }
     stopTtsTest();
     const controller = new AbortController();
@@ -401,36 +429,47 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
             voiceFetchAbortRef.current?.abort();
             setVoiceDraft(null);
             setTtsFeedback("");
-            setApiUrlDraft(nextProvider === "indextts" ? ttsSettings.indexTtsApiUrl : ttsSettings.apiUrl);
+            const nextUrl = nextProvider === "indextts"
+              ? ttsSettings.indexTtsApiUrl
+              : nextProvider === "breeze"
+                ? ttsSettings.breezeApiUrl
+                : ttsSettings.apiUrl;
+            setApiUrlDraft(nextUrl);
             patchTts({ provider: nextProvider });
             if (nextProvider === "indextts" && ttsSettings.indexTtsApiUrl && !ttsSettings.indexTtsVoices.length) {
-              void refreshIndexTtsVoices(ttsSettings.indexTtsApiUrl, true);
+              void refreshPresetVoices("indextts", ttsSettings.indexTtsApiUrl, true);
+            } else if (nextProvider === "breeze" && ttsSettings.breezeApiUrl && !ttsSettings.breezeVoices.length) {
+              void refreshPresetVoices("breeze", ttsSettings.breezeApiUrl, true);
             }
           }}
         >
           <option value="gptsovits">GPT-SoVITS</option>
           <option value="indextts">IndexTTS</option>
+          <option value="breeze">Breeze TTS</option>
         </select>
         <label htmlFor="pocket-tts-api-url">API 基地址</label>
         <input
           id="pocket-tts-api-url"
           className="pocket-input"
           type="text"
-          placeholder={isIndexTts ? "http://127.0.0.1:9881" : "http://127.0.0.1:9880"}
+          placeholder={isBreeze ? "http://127.0.0.1:9883" : isIndexTts ? "http://127.0.0.1:9881" : "http://127.0.0.1:9880"}
           value={apiUrlDraft}
           onChange={event => {
             const raw = event.target.value;
             setApiUrlDraft(raw);
-            patchTts(isIndexTts ? { indexTtsApiUrl: raw } : { apiUrl: raw });
+            patchTts(isIndexTts ? { indexTtsApiUrl: raw } : isBreeze ? { breezeApiUrl: raw } : { apiUrl: raw });
           }}
           onBlur={() => {
             const normalized = normalizeTtsApiUrl(apiUrlDraft);
             setApiUrlDraft(normalized);
-            if (isIndexTts) {
-              const urlChanged = normalized !== ttsSettings.indexTtsApiUrl;
-              if (urlChanged) patchTts({ indexTtsApiUrl: normalized });
-              if (normalized && (urlChanged || !ttsSettings.indexTtsVoices.length)) {
-                void refreshIndexTtsVoices(normalized, true);
+            if (isPresetEngine) {
+              const targetProvider = isBreeze ? "breeze" : "indextts";
+              const urlChanged = normalized !== currentApiUrl;
+              if (urlChanged) {
+                patchTts(isBreeze ? { breezeApiUrl: normalized } : { indexTtsApiUrl: normalized });
+              }
+              if (normalized && (urlChanged || !currentPresetVoices.length)) {
+                void refreshPresetVoices(targetProvider, normalized, true);
               }
             } else if (normalized !== ttsSettings.apiUrl) {
               resetLoadedGptSovitsVoice();
@@ -439,15 +478,17 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
           }}
         />
         <label htmlFor="pocket-tts-active-voice" className="pocket-tts-field-label">默认音色</label>
-        {isIndexTts ? (
+        {isPresetEngine ? (
           <select
             id="pocket-tts-active-voice"
-            disabled={!ttsSettings.indexTtsVoices.length}
-            value={ttsSettings.indexTtsActiveVoiceId}
-            onChange={event => patchTts({ indexTtsActiveVoiceId: event.target.value })}
+            disabled={!currentPresetVoices.length}
+            value={currentPresetActiveId}
+            onChange={event => patchTts(isBreeze
+              ? { breezeActiveVoiceId: event.target.value }
+              : { indexTtsActiveVoiceId: event.target.value })}
           >
-            {ttsSettings.indexTtsVoices.length
-              ? ttsSettings.indexTtsVoices.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)
+            {currentPresetVoices.length
+              ? currentPresetVoices.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)
               : <option value="">暂无预设</option>}
           </select>
         ) : (
@@ -469,8 +510,8 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
           <button type="button" onClick={() => void toggleTestTts()}>
             {testingTts ? <><Square size={12} fill="currentColor" />停止播放</> : <><Play size={12} fill="currentColor" />测试播放</>}
           </button>
-          {isIndexTts ? (
-            <button type="button" disabled={fetchingIndexVoices} onClick={() => void refreshIndexTtsVoices()}>
+          {isPresetEngine ? (
+            <button type="button" disabled={fetchingPresetVoices} onClick={() => void refreshPresetVoices(isBreeze ? "breeze" : "indextts")}>
               <RefreshCw size={13} />刷新预设
             </button>
           ) : (
@@ -486,7 +527,7 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
           )}
         </div>
       </div>
-      {!isIndexTts && ttsSettings.voices.length > 0 && (
+      {!isPresetEngine && ttsSettings.voices.length > 0 && (
         <ul className="pocket-tts-voice-list">
           {ttsSettings.voices.map(voice => (
             <li key={voice.id} className={voice.id === ttsSettings.activeVoiceId ? "is-active" : ""}>
@@ -514,7 +555,7 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
           ))}
         </ul>
       )}
-      {!isIndexTts && voiceDraft && (
+      {!isPresetEngine && voiceDraft && (
         <div className="pocket-tts-voice-editor">
           <label htmlFor="pocket-tts-voice-name">音色名称</label>
           <input
@@ -572,7 +613,7 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
           </div>
         </div>
       )}
-      {!isIndexTts && (
+      {!isPresetEngine && (
         <div className="pocket-tts-sliders">
           <label className="pocket-tts-slider-row" htmlFor="pocket-tts-speed">
             <span>语速</span>

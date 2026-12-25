@@ -151,6 +151,21 @@ test("buildPocketVoiceCallMessages formats live phone phases and custom prompt o
   assert.equal(messages[2].content, "你睡了吗？");
   assert.match(messages[3].content, /自定义电话提示 小月 奶糖/);
   assert.match(messages[3].content, /00:18/);
+  assert.doesNotMatch(messages[3].content, /Breeze TTS 声音标签/);
+
+  const breezePrompt = buildPocketVoiceCallTaskPrompt({
+    userName: "小月",
+    charName: "奶糖",
+    mode: "reply",
+    durationSeconds: 18,
+    nowIso,
+    breezeVocalTags: true,
+  });
+  assert.match(breezePrompt, /Breeze TTS 声音标签/);
+  assert.match(breezePrompt, /\[轻笑\]/);
+  assert.match(breezePrompt, /\[叹气\]/);
+  assert.match(breezePrompt, /\[打哈欠\]/);
+  assert.match(breezePrompt, /\[停顿\]/);
 });
 
 test("parsePocketVoiceCallTurn handles speech, hangUp, texts fallback and emotion updates", () => {

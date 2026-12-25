@@ -1,6 +1,6 @@
 import { dispatchPocketStorageUpdate, isPocketPersistentStoreReady, markPocketGlobalPending } from "./pocketPhoneStorage.ts";
 
-export type PocketTtsProvider = "gptsovits" | "indextts";
+export type PocketTtsProvider = "gptsovits" | "indextts" | "breeze";
 export type PocketGptSovitsLang = "zh" | "en" | "ja";
 
 export type PocketGptSovitsVoice = {
@@ -13,11 +13,14 @@ export type PocketGptSovitsVoice = {
   promptLang: PocketGptSovitsLang;
 };
 
-export type PocketIndexTtsVoice = {
+export type PocketPresetTtsVoice = {
   id: string;
   name: string;
   presetName: string;
 };
+
+export type PocketIndexTtsVoice = PocketPresetTtsVoice;
+export type PocketBreezeVoice = PocketPresetTtsVoice;
 
 export type PocketTtsSettings = {
   enabled: boolean;
@@ -28,11 +31,73 @@ export type PocketTtsSettings = {
   indexTtsApiUrl: string;
   indexTtsVoices: PocketIndexTtsVoice[];
   indexTtsActiveVoiceId: string;
+  breezeApiUrl: string;
+  breezeVoices: PocketBreezeVoice[];
+  breezeActiveVoiceId: string;
   speedFactor: number;
   topK: number;
   topP: number;
   temperature: number;
 };
+
+// Exact official Breeze inline vocal events from breeze-tts-gui/vocal_tags.py.
+export const BREEZE_VOCAL_TAG_GROUPS: ReadonlyArray<{
+  label: string;
+  tags: ReadonlyArray<{ zh: string; en: string }>;
+}> = [
+  { label: "笑声", tags: [{ zh: "笑", en: "laughs" }, { zh: "轻笑", en: "chuckles" }, { zh: "咯咯笑", en: "giggles" }] },
+  { label: "哭声与疼痛", tags: [{ zh: "哭声", en: "crying" }, { zh: "抽泣", en: "sobs" }, { zh: "呜咽", en: "whimpers" }, { zh: "呻吟", en: "groans" }, { zh: "哀号", en: "moans" }] },
+  { label: "呼吸", tags: [{ zh: "叹气", en: "sighs" }, { zh: "惊呼", en: "gasps" }, { zh: "吸气", en: "inhales" }, { zh: "呼气", en: "exhales" }, { zh: "喘息", en: "breathing heavily" }] },
+  { label: "发声方式", tags: [{ zh: "耳语", en: "whispers" }, { zh: "喊叫", en: "shouts" }, { zh: "惨叫", en: "screams" }, { zh: "唱歌", en: "singing" }, { zh: "哼歌", en: "humming" }, { zh: "结巴", en: "stutters" }, { zh: "停顿", en: "pause" }] },
+  { label: "咽喉与鼻音", tags: [{ zh: "清嗓", en: "clears throat" }, { zh: "咳嗽", en: "coughs" }, { zh: "吸鼻子", en: "sniffs" }] },
+  { label: "口腔动作", tags: [{ zh: "咂嘴", en: "smacks lips" }, { zh: "啧嘴", en: "clicks tongue" }] },
+  { label: "生理反应", tags: [{ zh: "打哈欠", en: "yawns" }, { zh: "打喷嚏", en: "sneezes" }, { zh: "打嗝", en: "hiccups" }, { zh: "打饱嗝", en: "burps" }, { zh: "吞咽", en: "gulps" }, { zh: "干呕", en: "gags" }] },
+  { label: "情绪反应", tags: [{ zh: "闷哼", en: "grunts" }, { zh: "冷笑", en: "scoffs" }, { zh: "哼鼻子", en: "snorts" }] },
+];
+
+const BREEZE_SHORTCUT_ALIASES: ReadonlyArray<{ zh: string; en: string }> = [
+  { zh: "笑", en: "laugh" },
+  { zh: "叹气", en: "sigh" },
+  { zh: "咳嗽", en: "cough" },
+  { zh: "清嗓子", en: "clears throat" },
+];
+
+export const BREEZE_VOCAL_TAGS: readonly string[] = BREEZE_VOCAL_TAG_GROUPS.flatMap(group =>
+  group.tags.map(tag => `[${tag.zh}]`),
+);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const BREEZE_VOCAL_TAG_PATTERN = new RegExp(
+  [
+    ...BREEZE_VOCAL_TAG_GROUPS.flatMap(group => group.tags),
+    ...BREEZE_SHORTCUT_ALIASES,
+  ]
+    .flatMap(tag => [`[${tag.zh}]`, `(${tag.en})`])
+    .filter((token, index, arr) => arr.indexOf(token) === index)
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExp)
+    .join("|"),
+  "g",
+);
+
+export function stripBreezeVocalTags(text: string): string {
+  return String(text ?? "").replace(BREEZE_VOCAL_TAG_PATTERN, " ");
+}
+
+export function buildBreezeVocalTagPrompt(): string {
+  const lines = BREEZE_VOCAL_TAG_GROUPS.map(
+    group => `- ${group.label}：${group.tags.map(tag => `[${tag.zh}]`).join(" ")}`,
+  );
+  return [
+    "【Breeze TTS 声音标签（当前已启用）】",
+    "本次允许在 speech 中穿插以下官方 `[标签]` 声音事件（仅限下面列出的准确写法，用于真实发声效果；其余 `*动作*`、`（心理/神态）`、`[旁白]` 或自造标签依然严格禁止）：",
+    ...lines,
+    "使用要求：自然克制、点到为止，只在情绪、呼吸或反应确实贴合时插入 0~2 个标签（例如：`已经很晚了。[打哈欠] 你还不睡啊？` 或 `[轻笑] 喂？怎么突然打过来了。`），不要每句硬塞，也不要单独只输出一个标签。",
+  ].join("\n");
+}
 
 export type PocketTtsStoreResult = {
   settings: PocketTtsSettings;
@@ -58,6 +123,9 @@ export function defaultPocketTtsSettings(): PocketTtsSettings {
     indexTtsApiUrl: "",
     indexTtsVoices: [],
     indexTtsActiveVoiceId: "",
+    breezeApiUrl: "",
+    breezeVoices: [],
+    breezeActiveVoiceId: "",
     speedFactor: 1.0,
     topK: 5,
     topP: 1.0,
@@ -66,7 +134,7 @@ export function defaultPocketTtsSettings(): PocketTtsSettings {
 }
 
 export function normalizeTtsApiUrl(value: unknown): string {
-  let url = String(value ?? "").trim().replace(/\/+$/, "").replace(/\/(?:tts|voices|presets|docs|health)$/i, "");
+  let url = String(value ?? "").trim().replace(/\/+$/, "").replace(/\/(?:v1\/(?:voices|audio\/speech)|tts|voices|presets|docs|health)$/i, "");
   if (url && !/^[a-z][a-z\d+.-]*:\/\//i.test(url)) url = `http://${url}`;
   return url;
 }
@@ -89,10 +157,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-function normalizeIndexTtsVoiceList(value: unknown): PocketIndexTtsVoice[] {
+function normalizePresetVoiceList(value: unknown): PocketPresetTtsVoice[] {
   if (!Array.isArray(value)) return [];
   const seenIds = new Set<string>();
-  const result: PocketIndexTtsVoice[] = [];
+  const result: PocketPresetTtsVoice[] = [];
   for (const item of value) {
     if (!isRecord(item)) continue;
     const rawId = typeof item.id === "string" ? item.id.trim() : "";
@@ -146,21 +214,33 @@ export function normalizePocketTtsSettings(value: unknown): PocketTtsSettings {
     ? rawActiveId
     : (voices[0]?.id ?? "");
 
-  const indexTtsVoices = normalizeIndexTtsVoiceList(value.indexTtsVoices);
+  const indexTtsVoices = normalizePresetVoiceList(value.indexTtsVoices);
   const rawIndexActiveId = typeof value.indexTtsActiveVoiceId === "string" ? value.indexTtsActiveVoiceId.trim() : "";
   const indexTtsActiveVoiceId = rawIndexActiveId && indexTtsVoices.some(voice => voice.id === rawIndexActiveId)
     ? rawIndexActiveId
     : (indexTtsVoices[0]?.id ?? "");
 
+  const breezeVoices = normalizePresetVoiceList(value.breezeVoices);
+  const rawBreezeActiveId = typeof value.breezeActiveVoiceId === "string" ? value.breezeActiveVoiceId.trim() : "";
+  const breezeActiveVoiceId = rawBreezeActiveId && breezeVoices.some(voice => voice.id === rawBreezeActiveId)
+    ? rawBreezeActiveId
+    : (breezeVoices[0]?.id ?? "");
+
+  const provider: PocketTtsProvider =
+    value.provider === "indextts" || value.provider === "breeze" ? value.provider : "gptsovits";
+
   return {
     enabled: value.enabled === true,
-    provider: value.provider === "indextts" ? "indextts" : "gptsovits",
+    provider,
     apiUrl: normalizeTtsApiUrl(value.apiUrl),
     voices,
     activeVoiceId,
     indexTtsApiUrl: normalizeTtsApiUrl(value.indexTtsApiUrl),
     indexTtsVoices,
     indexTtsActiveVoiceId,
+    breezeApiUrl: normalizeTtsApiUrl(value.breezeApiUrl),
+    breezeVoices,
+    breezeActiveVoiceId,
     speedFactor: clampRounded(value.speedFactor, 0.5, 2.0, defaults.speedFactor, 1),
     topK: clampRounded(value.topK, 1, 20, defaults.topK, 0),
     topP: clampRounded(value.topP, 0.5, 1.0, defaults.topP, 2),
@@ -194,6 +274,19 @@ export function resolvePocketIndexTtsVoice(settings: PocketTtsSettings, preferre
   return settings.indexTtsVoices[0] ?? null;
 }
 
+export function resolvePocketBreezeVoice(settings: PocketTtsSettings, preferredVoiceId?: string): PocketBreezeVoice | null {
+  if (!settings.breezeVoices.length) return null;
+  if (preferredVoiceId) {
+    const preferred = settings.breezeVoices.find(voice => voice.id === preferredVoiceId);
+    if (preferred) return preferred;
+  }
+  if (settings.breezeActiveVoiceId) {
+    const active = settings.breezeVoices.find(voice => voice.id === settings.breezeActiveVoiceId);
+    if (active) return active;
+  }
+  return settings.breezeVoices[0] ?? null;
+}
+
 export function isPocketGptSovitsVoiceValid(voice: PocketGptSovitsVoice | null | undefined): voice is PocketGptSovitsVoice {
   return Boolean(voice && voice.gptPath.trim() && voice.sovitsPath.trim() && voice.refAudioPath.trim());
 }
@@ -211,7 +304,14 @@ export function isPocketTtsReady(settings: PocketTtsSettings, preferredVoiceId?:
   if (settings.provider === "indextts") {
     return Boolean(normalizeTtsApiUrl(settings.indexTtsApiUrl)) && Boolean(resolvePocketIndexTtsVoice(settings, preferredVoiceId));
   }
+  if (settings.provider === "breeze") {
+    return Boolean(normalizeTtsApiUrl(settings.breezeApiUrl)) && Boolean(resolvePocketBreezeVoice(settings, preferredVoiceId));
+  }
   return isPocketGptSovitsReady(settings, preferredVoiceId);
+}
+
+export function isPocketBreezeTtsActive(settings: PocketTtsSettings, preferredVoiceId?: string): boolean {
+  return settings.provider === "breeze" && isPocketTtsReady(settings, preferredVoiceId);
 }
 
 export function buildGptSovitsTtsPayload(
@@ -235,6 +335,13 @@ export function buildGptSovitsTtsPayload(
 }
 
 export function buildIndexTtsPayload(text: string, voice: PocketIndexTtsVoice) {
+  return {
+    text: text.trim(),
+    preset_name: voice.presetName || voice.name || voice.id,
+  };
+}
+
+export function buildBreezeTtsPayload(text: string, voice: PocketBreezeVoice) {
   return {
     text: text.trim(),
     preset_name: voice.presetName || voice.name || voice.id,
@@ -412,9 +519,9 @@ async function readProxyError(response: Response): Promise<string> {
   }
 }
 
-export async function fetchIndexTtsVoices(apiUrl: string, signal?: AbortSignal): Promise<PocketIndexTtsVoice[]> {
+async function fetchPresetTtsVoices(apiUrl: string, label: string, signal?: AbortSignal): Promise<PocketPresetTtsVoice[]> {
   const normalizedUrl = normalizeTtsApiUrl(apiUrl);
-  if (!normalizedUrl) throw new Error("请先填写 IndexTTS API 基地址。");
+  if (!normalizedUrl) throw new Error(`请先填写 ${label} API 基地址。`);
   const { response, cleanup } = await postPocketTtsProxy(
     { apiUrl: normalizedUrl, action: "voices" },
     signal,
@@ -425,10 +532,18 @@ export async function fetchIndexTtsVoices(apiUrl: string, signal?: AbortSignal):
     if (!response.ok) throw new Error(await readProxyError(response));
     const data = await response.json();
     const list = Array.isArray(data) ? data : (isRecord(data) && Array.isArray(data.voices) ? data.voices : []);
-    return normalizeIndexTtsVoiceList(list);
+    return normalizePresetVoiceList(list);
   } finally {
     cleanup();
   }
+}
+
+export function fetchIndexTtsVoices(apiUrl: string, signal?: AbortSignal): Promise<PocketIndexTtsVoice[]> {
+  return fetchPresetTtsVoices(apiUrl, "IndexTTS", signal);
+}
+
+export function fetchBreezeTtsVoices(apiUrl: string, signal?: AbortSignal): Promise<PocketBreezeVoice[]> {
+  return fetchPresetTtsVoices(apiUrl, "Breeze TTS", signal);
 }
 
 export async function ensureGptSovitsVoiceLoaded(
@@ -565,6 +680,47 @@ export async function synthesizeIndexTtsSpeech(
   }
 }
 
+export async function synthesizeBreezeTtsSpeech(
+  text: string,
+  settings: PocketTtsSettings,
+  voice: PocketBreezeVoice,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const trimmed = text.trim();
+  if (!trimmed) throw new Error("没有可合成的语音文本。");
+  const normalizedUrl = normalizeTtsApiUrl(settings.breezeApiUrl);
+  if (!normalizedUrl) throw new Error("请先配置 Breeze TTS API 基地址。");
+  if (!voice?.presetName?.trim() && !voice?.name?.trim() && !voice?.id?.trim()) {
+    throw new Error("请先选择一个 Breeze TTS 预设音色。");
+  }
+
+  const { response, cleanup } = await postPocketTtsProxy(
+    {
+      apiUrl: normalizedUrl,
+      action: "tts",
+      payload: buildBreezeTtsPayload(trimmed, voice),
+    },
+    signal,
+    "audio/wav",
+    600000,
+  );
+  try {
+    if (!response.ok) {
+      throw new Error(await readProxyError(response));
+    }
+    const contentType = response.headers.get("content-type") || "audio/wav";
+    if (/json|text\/|html/i.test(contentType)) {
+      const message = (await response.text()).slice(0, 200);
+      throw new Error(`服务端未返回音频：${message}`);
+    }
+    const blob = await response.blob();
+    if (!blob.size) throw new Error("服务端返回了空音频。");
+    return blob;
+  } finally {
+    cleanup();
+  }
+}
+
 export async function synthesizePocketSpeech(
   text: string,
   settings: PocketTtsSettings,
@@ -575,6 +731,11 @@ export async function synthesizePocketSpeech(
     const voice = resolvePocketIndexTtsVoice(settings, preferredVoiceId);
     if (!voice) throw new Error("请先拉取并选择 IndexTTS 预设音色。");
     return synthesizeIndexTtsSpeech(text, settings, voice, signal);
+  }
+  if (settings.provider === "breeze") {
+    const voice = resolvePocketBreezeVoice(settings, preferredVoiceId);
+    if (!voice) throw new Error("请先拉取并选择 Breeze TTS 预设音色。");
+    return synthesizeBreezeTtsSpeech(text, settings, voice, signal);
   }
   const voice = resolvePocketTtsVoice(settings, preferredVoiceId);
   if (!voice) throw new Error("请先添加并选择 GPT-SoVITS 音色。");
@@ -597,7 +758,16 @@ const HAS_SPEAKABLE_RE = /[\p{L}\p{N}]/u;
 const INTERJECTION_END_RE = /(?:[？?！!…—]|\.{3,})[”’」』）)\]]*$/;
 
 function countSpeakable(text: string): number {
-  return (text.match(SPEAKABLE_RE) || []).length;
+  return (stripBreezeVocalTags(text).match(SPEAKABLE_RE) || []).length;
+}
+
+function hasSpokenWords(text: string): boolean {
+  return HAS_SPEAKABLE_RE.test(stripBreezeVocalTags(text));
+}
+
+function hasBreezeVocalTag(text: string): boolean {
+  BREEZE_VOCAL_TAG_PATTERN.lastIndex = 0;
+  return BREEZE_VOCAL_TAG_PATTERN.test(text);
 }
 
 function pauseForDelimiter(delim: string): number {
@@ -645,12 +815,13 @@ function splitLongClauseAtComma(text: string, finalPauseMs: number): PocketTtsSe
 
 export function splitPocketTtsSegments(text: string): PocketTtsSegment[] {
   const normalized = String(text ?? "").replace(/\r\n?/g, "\n").trim();
-  if (!HAS_SPEAKABLE_RE.test(normalized)) return [];
+  if (!hasSpokenWords(normalized)) return [];
 
   // Primary split on major punctuation, hesitation markers, and newlines.
   // English periods only split before whitespace or end-of-string so decimals like 0.1.7 stay intact.
   const delimRe = /(?:……|\.{3,}|…+|——+|—+|[。？！?!；;]+|\.(?=\s|$)|[ \t]*\n+)[”’」』）)\]]*(?:\s*\n+)*/g;
   const raw: PocketTtsSegment[] = [];
+  let pendingPrefix = "";
   let cursor = 0;
   let match: RegExpExecArray | null;
 
@@ -662,8 +833,12 @@ export function splitPocketTtsSegments(text: string): PocketTtsSegment[] {
     const piece = `${body}${trailingPunct}`.trim();
     const pauseAfterMs = pauseForDelimiter(delim);
 
-    if (HAS_SPEAKABLE_RE.test(piece)) {
-      raw.push({ text: piece, pauseAfterMs });
+    if (hasSpokenWords(piece)) {
+      raw.push({ text: pendingPrefix ? `${pendingPrefix} ${piece}` : piece, pauseAfterMs });
+      pendingPrefix = "";
+    } else if (hasBreezeVocalTag(piece)) {
+      // Never emit a tag-only segment; attach to the upcoming or preceding spoken segment.
+      pendingPrefix = pendingPrefix ? `${pendingPrefix} ${piece}` : piece;
     } else if (raw.length > 0) {
       if (trailingPunct) raw[raw.length - 1].text += trailingPunct;
       raw[raw.length - 1].pauseAfterMs = Math.max(raw[raw.length - 1].pauseAfterMs, pauseAfterMs);
@@ -673,11 +848,17 @@ export function splitPocketTtsSegments(text: string): PocketTtsSegment[] {
 
   const tail = normalized.slice(cursor).trim();
   if (tail) {
-    if (HAS_SPEAKABLE_RE.test(tail)) {
-      raw.push({ text: tail, pauseAfterMs: 0 });
+    if (hasSpokenWords(tail)) {
+      raw.push({ text: pendingPrefix ? `${pendingPrefix} ${tail}` : tail, pauseAfterMs: 0 });
+      pendingPrefix = "";
+    } else if (hasBreezeVocalTag(tail)) {
+      pendingPrefix = pendingPrefix ? `${pendingPrefix} ${tail}` : tail;
     } else if (raw.length > 0) {
       raw[raw.length - 1].text += tail;
     }
+  }
+  if (pendingPrefix && raw.length > 0) {
+    raw[raw.length - 1].text = `${raw[raw.length - 1].text} ${pendingPrefix}`;
   }
 
   if (!raw.length) return [];

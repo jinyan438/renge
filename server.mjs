@@ -2787,7 +2787,7 @@ function isLocalOrPrivateHostname(hostname) {
 }
 
 async function handlePocketTtsProxy(request, response, body) {
-  let rawUrl = String(body?.apiUrl ?? "").trim().replace(/\/+$/, "").replace(/\/(?:tts|voices|presets|docs|health)$/i, "");
+  let rawUrl = String(body?.apiUrl ?? "").trim().replace(/\/+$/, "").replace(/\/(?:v1\/(?:voices|audio\/speech)|tts|voices|presets|docs|health)$/i, "");
   if (rawUrl && !/^[a-z][a-z\d+.-]*:\/\//i.test(rawUrl)) rawUrl = `http://${rawUrl}`;
   let parsed;
   try {

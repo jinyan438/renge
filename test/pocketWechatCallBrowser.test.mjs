@@ -235,16 +235,25 @@ try {
     const body = route.request().postDataJSON();
     ttsCalls.push(body);
     if (body.action === "voices") {
+      const isBreezeUrl = String(body.apiUrl || "").includes("9883");
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({
-          provider: "indextts",
-          voices: [
-            { id: "冰糖", name: "冰糖", provider: "indextts" },
-            { id: "沐小语", name: "沐小语", provider: "indextts" },
-          ],
-        }),
+        body: JSON.stringify(isBreezeUrl
+          ? {
+            provider: "breeze",
+            voices: [
+              { id: "蓓蓓", name: "蓓蓓", provider: "breeze" },
+              { id: "温柔女声", name: "温柔女声", provider: "breeze" },
+            ],
+          }
+          : {
+            provider: "indextts",
+            voices: [
+              { id: "冰糖", name: "冰糖", provider: "indextts" },
+              { id: "沐小语", name: "沐小语", provider: "indextts" },
+            ],
+          }),
       });
       return;
     }
@@ -338,6 +347,36 @@ try {
   await overlay.getByText("你好呀，我是冰糖！", { exact: true }).waitFor();
   assert.deepEqual(ttsCalls.map(c => c.action), ["voices", "tts"]);
   assert.deepEqual(ttsCalls[1].payload, { text: "你好呀，我是冰糖！", preset_name: "冰糖" });
+  await overlay.getByRole("button", { name: "挂断", exact: true }).click();
+
+  // 11. Switch to Breeze TTS, verify vocal tag prompt injection and tag-safe paused synthesis.
+  ttsCalls.length = 0;
+  await phone.getByRole("button", { name: "回到手机桌面", exact: true }).click();
+  await phone.getByRole("button", { name: "打开手机设置", exact: true }).click();
+  await phone.getByText("语音合成 (TTS)", { exact: true }).click();
+  await phone.getByLabel("语音引擎", { exact: true }).selectOption("breeze");
+  await phone.getByLabel("API 基地址", { exact: true }).fill("http://127.0.0.1:9883");
+  await phone.getByLabel("API 基地址", { exact: true }).blur();
+  await phone.getByText("已加载 2 个预设音色。", { exact: true }).waitFor();
+  await phone.getByRole("button", { name: "回到手机桌面", exact: true }).click();
+  await phone.getByRole("button", { name: "打开微信", exact: true }).click();
+  await phone.locator(".pocket-contact-row").filter({ hasText: "奶糖" }).click();
+
+  gateTts = true;
+  nextReply = { speech: "已经很晚了。[打哈欠] 我先睡了。", hangUp: false, delayMs: 40 };
+  await callBtn.click();
+  await overlay.waitFor();
+  await waitTts(2);
+  assert.match(requests.at(-1).request.messages.at(-1).content, /Breeze TTS 声音标签/);
+  assert.match(requests.at(-1).request.messages.at(-1).content, /\[打哈欠\]/);
+  assert.equal(await overlay.getByText("已经很晚了。[打哈欠] 我先睡了。", { exact: true }).count(), 0);
+  gateTts = false;
+  releaseTts?.();
+  await overlay.getByText("已经很晚了。[打哈欠] 我先睡了。", { exact: true }).waitFor();
+  await waitTts(3);
+  assert.deepEqual(ttsCalls.map(c => c.action), ["voices", "tts", "tts"]);
+  assert.deepEqual(ttsCalls[1].payload, { text: "已经很晚了。", preset_name: "蓓蓓" });
+  assert.deepEqual(ttsCalls[2].payload, { text: "[打哈欠] 我先睡了。", preset_name: "蓓蓓" });
   await overlay.getByRole("button", { name: "挂断", exact: true }).click();
 
   assert.deepEqual(errors, []);

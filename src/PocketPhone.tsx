@@ -43,7 +43,7 @@ import { PocketPhoneSettings } from "./PocketPhoneSettings";
 import { PocketProfileView } from "./PocketProfileView";
 import { loadGlobalPocketPrompts, saveGlobalPocketPrompts, subscribeGlobalPocketPrompts } from "./pocketPhonePromptStorage";
 import type { PocketPromptOverrides } from "./pocketPhonePrompts";
-import { isPocketTtsReady, loadGlobalPocketTts, saveGlobalPocketTts, subscribeGlobalPocketTts, type PocketTtsSettings } from "./pocketTts";
+import { isPocketBreezeTtsActive, isPocketTtsReady, loadGlobalPocketTts, saveGlobalPocketTts, subscribeGlobalPocketTts, type PocketTtsSettings } from "./pocketTts";
 import { addPocketMomentComment, applyPocketMomentFeedback, applyPocketMomentsGeneration, applyPocketMomentsInteraction, canSeePocketMoment, makePocketMoment, normalizePocketMoments, pocketMomentActors, pocketMomentsGenerationPrompt, pocketMomentsTask, POCKET_MOMENTS_ID, POCKET_MOMENTS_USER_ID, togglePocketMomentLike, visiblePocketMoments, type MomentDraft, type PocketMoment } from "./pocketMomentsState";
 import { readPocketSessionState, readRedSessionState, subscribePocketStorageUpdates, writePocketSessionState } from "./pocketPhoneStorage";
 import { abortAllPocketTasks, abortPocketTask, abortPocketTasksForOwnerSwitch, commitPocketRootState, getPocketSessionRuntime, runPocketTask, setPocketGroupRoundProgress, setPocketRuntimeDraft, setPocketRuntimeError, setPocketRuntimeMomentFeedback, subscribePocketRuntime } from "./pocketPhoneRuntime";
@@ -59,7 +59,7 @@ type PocketPhoneProps = {
 type PhoneApp = "home" | "wechat" | "xiaohongshu" | "settings" | "character" | "calendar" | "notes" | "browser" | "moments" | "profile";
 type ProfileTarget = { kind: "self" } | { kind: "contact"; id: string } | { kind: "member"; member: PocketGroupMember };
 type WechatTab = "chats" | "contacts" | "discover" | "me";
-type ContactDraft = Pick<PocketContact, "uid" | "name" | "nickname" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId" | "age" | "birthday" | "zodiac" | "signature" | "ttsVoiceId" | "indexTtsVoiceId"> & { gender: PocketGender };
+type ContactDraft = Pick<PocketContact, "uid" | "name" | "nickname" | "avatar" | "personality" | "greeting" | "sourceLabel" | "sourceCharacterCardId" | "age" | "birthday" | "zodiac" | "signature" | "ttsVoiceId" | "indexTtsVoiceId" | "breezeTtsVoiceId"> & { gender: PocketGender };
 type Confirmation = { title: string; description: string; action: () => void };
 
 function Avatar({ avatar, name, self = false, onClick }: { avatar: string; name: string; self?: boolean; onClick?: () => void }) {
@@ -293,7 +293,7 @@ export function PocketPhone(props: PocketPhoneProps) {
   function editContact(contact: PocketContact) {
     setEditorError("");
     const gender = resolvePocketGender(contact.gender, contact.personality, contact.avatar);
-    setEditor({ id: contact.id, draft: { uid: contact.uid, name: contact.name, nickname: contact.nickname, gender, age: contact.age, birthday: contact.birthday, zodiac: contact.zodiac ?? contact.emotionProfile?.zodiac, signature: contact.signature, ttsVoiceId: contact.ttsVoiceId, indexTtsVoiceId: contact.indexTtsVoiceId, avatar: safePocketAvatar(contact.avatar, gender), personality: contact.personality, greeting: contact.greeting, sourceLabel: contact.sourceLabel, sourceCharacterCardId: contact.sourceCharacterCardId } });
+    setEditor({ id: contact.id, draft: { uid: contact.uid, name: contact.name, nickname: contact.nickname, gender, age: contact.age, birthday: contact.birthday, zodiac: contact.zodiac ?? contact.emotionProfile?.zodiac, signature: contact.signature, ttsVoiceId: contact.ttsVoiceId, indexTtsVoiceId: contact.indexTtsVoiceId, breezeTtsVoiceId: contact.breezeTtsVoiceId, avatar: safePocketAvatar(contact.avatar, gender), personality: contact.personality, greeting: contact.greeting, sourceLabel: contact.sourceLabel, sourceCharacterCardId: contact.sourceCharacterCardId } });
   }
   function editGroup(group?: PocketGroup) {
     setEditorError(""); setEditor(null);
@@ -477,11 +477,12 @@ export function PocketPhone(props: PocketPhoneProps) {
           const signature = normalizePocketSignature(editor.draft.signature);
           const ttsVoiceId = editor.draft.ttsVoiceId?.trim() || undefined;
           const indexTtsVoiceId = editor.draft.indexTtsVoiceId?.trim() || undefined;
+          const breezeTtsVoiceId = editor.draft.breezeTtsVoiceId?.trim() || undefined;
           return {
             ...contact, ...editor.draft,
             uid: contact.uid || validated.uid,
             name: validated.name, nickname: validated.nickname, gender: validated.gender,
-            age, birthday, zodiac, signature, ttsVoiceId, indexTtsVoiceId,
+            age, birthday, zodiac, signature, ttsVoiceId, indexTtsVoiceId, breezeTtsVoiceId,
             personality: validated.personality, avatar: validated.avatar, greeting: validated.greeting, emotionProfile,
           };
         });
@@ -801,6 +802,7 @@ export function PocketPhone(props: PocketPhoneProps) {
     };
 
     const nowIso = pocketWechatNow(rootRef.current.wechatClock!);
+    const breezeVocalTags = call.ttsEnabled && isPocketBreezeTtsActive(ttsRef.current, contactTtsVoiceId(contact, ttsRef.current));
     const baseMessages = withWechatTime(buildConversation(props.sessionId, contact, userPromptInfo, "continue"));
     const requestMessages = buildPocketVoiceCallMessages(baseMessages, transcriptSnapshot, {
       userName: userPromptInfo.nickname,
@@ -810,12 +812,21 @@ export function PocketPhone(props: PocketPhoneProps) {
       nowIso,
       previousInnerState: contact.innerState,
       prompts: activePrompts,
+      breezeVocalTags,
     });
 
     runPocketTask(props.sessionId, taskKey, { ownerId: activeOwnerId }, async ({ signal }) => {
       const timeout = setTimeout(() => abortPocketTask(props.sessionId, taskKey, new Error("对方暂时没接通，请重试。")), 120000);
       try {
-        const turn = await requestPocketVoiceCallTurn(activeProvider, activeModelId, requestMessages, signal, contact.innerState, activePrompts);
+        const turn = await requestPocketVoiceCallTurn(
+          activeProvider,
+          activeModelId,
+          requestMessages,
+          signal,
+          contact.innerState,
+          activePrompts,
+          { breezeVocalTags },
+        );
         clearTimeout(timeout);
         if (signal.aborted || activeCallRef.current?.callId !== callId) return;
 
@@ -963,8 +974,10 @@ export function PocketPhone(props: PocketPhoneProps) {
     });
   }
 
-  function contactTtsVoiceId(contact: Pick<PocketContact, "ttsVoiceId" | "indexTtsVoiceId">, tts = ttsRef.current) {
-    return tts.provider === "indextts" ? contact.indexTtsVoiceId : contact.ttsVoiceId;
+  function contactTtsVoiceId(contact: Pick<PocketContact, "ttsVoiceId" | "indexTtsVoiceId" | "breezeTtsVoiceId">, tts = ttsRef.current) {
+    if (tts.provider === "indextts") return contact.indexTtsVoiceId;
+    if (tts.provider === "breeze") return contact.breezeTtsVoiceId;
+    return contact.ttsVoiceId;
   }
 
   function speakVoiceCallText(callId: string, text: string, contact: PocketContact, actorGender: PocketGender) {
@@ -1304,21 +1317,40 @@ export function PocketPhone(props: PocketPhoneProps) {
             </div>
             <label className="pocket-field">星座<select value={editor.draft.zodiac || ""} onChange={event => patchDraft({ zodiac: (event.target.value || undefined) as PocketZodiac | undefined })}><option value="">自动/未设</option>{POCKET_ZODIACS.map(sign => <option key={sign} value={sign}>{sign}</option>)}</select></label>
             <label className="pocket-field">个性简介 <span>公开显示</span><textarea rows={2} maxLength={200} placeholder="角色想公开的个性简介或签名" value={editor.draft.signature || ""} onChange={event => patchDraft({ signature: event.target.value || undefined })} /></label>
-            {(ttsStore.settings.provider === "indextts" ? ttsStore.settings.indexTtsVoices : ttsStore.settings.voices).length > 0 && (
-              <label className="pocket-field">语音音色
-                <select
-                  value={(ttsStore.settings.provider === "indextts" ? editor.draft.indexTtsVoiceId : editor.draft.ttsVoiceId) || ""}
-                  onChange={event => patchDraft(ttsStore.settings.provider === "indextts"
-                    ? { indexTtsVoiceId: event.target.value || undefined }
-                    : { ttsVoiceId: event.target.value || undefined })}
-                >
-                  <option value="">跟随默认音色</option>
-                  {(ttsStore.settings.provider === "indextts" ? ttsStore.settings.indexTtsVoices : ttsStore.settings.voices).map(voice => (
-                    <option key={voice.id} value={voice.id}>{voice.name}</option>
-                  ))}
-                </select>
-              </label>
-            )}
+            {(() => {
+              const ttsProvider = ttsStore.settings.provider;
+              const voiceOptions = ttsProvider === "indextts"
+                ? ttsStore.settings.indexTtsVoices
+                : ttsProvider === "breeze"
+                  ? ttsStore.settings.breezeVoices
+                  : ttsStore.settings.voices;
+              if (!voiceOptions.length) return null;
+              const selectedVoice = ttsProvider === "indextts"
+                ? editor.draft.indexTtsVoiceId
+                : ttsProvider === "breeze"
+                  ? editor.draft.breezeTtsVoiceId
+                  : editor.draft.ttsVoiceId;
+              return (
+                <label className="pocket-field">语音音色
+                  <select
+                    value={selectedVoice || ""}
+                    onChange={event => {
+                      const val = event.target.value || undefined;
+                      patchDraft(ttsProvider === "indextts"
+                        ? { indexTtsVoiceId: val }
+                        : ttsProvider === "breeze"
+                          ? { breezeTtsVoiceId: val }
+                          : { ttsVoiceId: val });
+                    }}
+                  >
+                    <option value="">跟随默认音色</option>
+                    {voiceOptions.map(voice => (
+                      <option key={voice.id} value={voice.id}>{voice.name}</option>
+                    ))}
+                  </select>
+                </label>
+              );
+            })()}
             <label className="pocket-field">角色设定 <span>性格、身份，以及你们的关系</span><textarea required rows={4} placeholder="TA 是谁？说话是什么语气？和你有什么关系？越具体，聊天就越有角色的感觉。" value={editor.draft.personality} onChange={event => patchDraft({ personality: event.target.value })} /></label>
             <label className="pocket-field">第一句招呼 <span>可选</span><textarea rows={2} placeholder="嗨，今天有没有想我呀？" value={editor.draft.greeting} onChange={event => patchDraft({ greeting: event.target.value })} /></label>
             <button type="submit" className="pocket-primary"><Heart size={16} />{editor.id ? "保存小档案" : "添加到通讯录"}</button>
