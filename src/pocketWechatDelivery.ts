@@ -11,7 +11,9 @@ import { getPocketGenerationMode, getPocketPendingMessages, isPocketGroup, pocke
 import { readPocketSessionState } from "./pocketPhoneStorage";
 import { pocketLastRound, replacePocketRound } from "./pocketWechatActions";
 import { ensurePocketWechatClock, pocketWechatNow, pocketWechatTimePrompt, type PocketWechatClock } from "./pocketWechatClock";
-import { applyPocketTransferReplies, pocketMessagePreview, pocketReplyMessages } from "./pocketWechatMedia";
+import { applyPocketTransferReplies, pocketAttachmentContent, pocketMessagePreview, pocketReplyMessages } from "./pocketWechatMedia";
+import { analyzePocketWavBlob, isPocketTtsReady, loadGlobalPocketTts, resolveContactTtsVoiceId, synthesizePocketSpeechWithPauses } from "./pocketTts";
+import { cachePocketVoiceAudio, playPocketVoiceMessage, type PocketCachedVoiceAudio } from "./pocketVoiceAudio";
 
 type WechatHost = {
   sessionId: string;
@@ -113,6 +115,31 @@ function waitForBubble(ms: number, signal: AbortSignal) {
   });
 }
 
+function markVoiceMessagePlayed(
+  sessionId: string,
+  conversationId: string,
+  messageId: string,
+  ownerId: string,
+  userProfile: PocketPhoneUser,
+) {
+  const current = readPocketSessionState(sessionId);
+  const view = ownerId ? characterPhoneView(current, ownerId, userProfile) : current;
+  const chat = [...view.contacts, ...view.groups].find(item => item.id === conversationId);
+  const target = chat?.messages.find(item => item.id === messageId);
+  if (!target || target.attachment?.kind !== "voice" || !target.attachment.unplayed) return;
+  commitPocketRootState(sessionId, latestView => {
+    const update = <T extends PocketConversation>(item: T): T => item.id !== conversationId ? item : {
+      ...item,
+      messages: item.messages.map(entry => {
+        if (entry.id !== messageId || entry.attachment?.kind !== "voice" || !entry.attachment.unplayed) return entry;
+        const { unplayed: _unplayed, ...rest } = entry.attachment;
+        return { ...entry, attachment: rest };
+      }),
+    };
+    return { ...latestView, contacts: latestView.contacts.map(update), groups: latestView.groups.map(update) };
+  }, { ownerId, userProfile });
+}
+
 export function startPocketReply(host: WechatHost, original: PocketConversation, options: {
   ownerId?: string; storyKey?: string; idle?: boolean; regenerate?: boolean; prompts?: PocketPromptOverrides;
 } = {}) {
@@ -181,7 +208,7 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
   const participants = group ? chat.members : [chat];
   setError("");
 
-  return runPocketTask(sessionId, id, { ownerId }, async ({ signal, setPendingSpeaker }) => {
+  return runPocketTask(sessionId, id, { ownerId }, async ({ signal, setPendingSpeaker, setPendingActivity }) => {
     let hadReply = !!resumed?.hadReply;
     let firstDelivery = true;
     const replies: PocketMessage[] = [];
@@ -245,6 +272,44 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
         if (i) await waitForBubble(Math.round(delay * 1000), signal);
         signal.throwIfAborted();
         const message = parts[i];
+        let preparedAudio: PocketCachedVoiceAudio | null = null;
+        if (message?.attachment?.kind === "voice") {
+          const tts = loadGlobalPocketTts().settings;
+          const voiceContact = viewOf(readRoot()).contacts.find(c => c.id === speaker.id) || speaker;
+          const preferredVoiceId = resolveContactTtsVoiceId(voiceContact, tts);
+          if (isPocketTtsReady(tts, preferredVoiceId)) {
+            setPendingActivity("voice");
+            try {
+              const synth = await synthesizePocketSpeechWithPauses(message.attachment.text, tts, preferredVoiceId, signal);
+              signal.throwIfAborted();
+              const analysis = synth.mergedBlob ? await analyzePocketWavBlob(synth.mergedBlob) : null;
+              signal.throwIfAborted();
+              const seconds = analysis?.durationSeconds
+                ? Math.max(1, Math.min(60, Math.round(analysis.durationSeconds)))
+                : message.attachment.seconds;
+              preparedAudio = {
+                mergedBlob: synth.mergedBlob,
+                segments: synth.segments,
+                durationSeconds: analysis?.durationSeconds ?? seconds,
+                ...(analysis?.waveform ? { waveform: analysis.waveform } : {}),
+              };
+              await cachePocketVoiceAudio(message.id, preparedAudio);
+              message.attachment = {
+                ...message.attachment,
+                seconds,
+                hasAudio: true,
+                unplayed: true,
+                ...(analysis?.waveform ? { waveform: analysis.waveform } : {}),
+              };
+              message.content = pocketAttachmentContent(message.attachment, message.id);
+            } catch (error) {
+              if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+              // Degrade gracefully: keep the voice bar with estimated duration if TTS fails.
+            } finally {
+              setPendingActivity(null);
+            }
+          }
+        }
         const batch = message ? [message] : [];
         if (message) {
           message.createdAt = new Date().toISOString();
@@ -285,6 +350,22 @@ export function startPocketReply(host: WechatHost, original: PocketConversation,
           }
         }
         firstDelivery = false;
+        if (message?.attachment?.kind === "voice" && preparedAudio && runtime.visibleChat === `${ownerId}:${id}` && !signal.aborted) {
+          setPendingActivity("playing");
+          try {
+            await playPocketVoiceMessage(message.id, {
+              text: message.attachment.text,
+              durationHint: message.attachment.seconds,
+              cached: preparedAudio,
+              autoPlay: true,
+              signal,
+              onPlayStart: () => markVoiceMessagePlayed(sessionId, id, message.id, ownerId, userProfile),
+            });
+          } finally {
+            setPendingActivity(null);
+          }
+          signal.throwIfAborted();
+        }
       }
       if (group) {
         completed.add(speaker.id);

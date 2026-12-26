@@ -90,7 +90,7 @@ export type PocketContact = {
 export type PocketPhoneOwner = Pick<PocketContact, "id" | "uid" | "name" | "nickname" | "gender" | "age" | "birthday" | "zodiac" | "signature" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile"> & { userName?: string };
 export type PocketCharacterPhone = { favorites?: PocketFavorite[]; contacts: PocketContact[]; groups: PocketGroup[]; wallet: PocketWallet; notes?: PocketNote[]; browserHistory?: PocketBrowserEntry[]; userInnerState?: PocketInnerState; userInnerHistory?: PocketInnerEntry[] };
 
-export type PocketGroupMember = Pick<PocketContact, "id" | "uid" | "name" | "nickname" | "gender" | "age" | "birthday" | "zodiac" | "signature" | "avatar" | "personality" | "sourceCharacterCardId" | "innerState" | "emotionProfile">;
+export type PocketGroupMember = Pick<PocketContact, "id" | "uid" | "name" | "nickname" | "gender" | "age" | "birthday" | "zodiac" | "signature" | "avatar" | "personality" | "sourceCharacterCardId" | "ttsVoiceId" | "indexTtsVoiceId" | "breezeTtsVoiceId" | "innerState" | "emotionProfile">;
 export function pocketDisplayName(person: { name: string; nickname?: string }) { return person.nickname?.trim() || person.name; }
 export type PocketGroup = {
   id: string;
@@ -665,6 +665,9 @@ export function normalizePocketState(value: unknown): PocketState {
         ...(innerState ? { innerState } : {}),
         ...(emotionProfile ? { emotionProfile } : {}),
         ...(text(member.sourceCharacterCardId) ? { sourceCharacterCardId: text(member.sourceCharacterCardId) } : {}),
+        ...(text(member.ttsVoiceId).trim() ? { ttsVoiceId: text(member.ttsVoiceId).trim() } : {}),
+        ...(text(member.indexTtsVoiceId).trim() ? { indexTtsVoiceId: text(member.indexTtsVoiceId).trim() } : {}),
+        ...(text(member.breezeTtsVoiceId).trim() ? { breezeTtsVoiceId: text(member.breezeTtsVoiceId).trim() } : {}),
       }];
     });
     if (!members.length) continue;

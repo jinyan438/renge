@@ -314,6 +314,60 @@ export function isPocketBreezeTtsActive(settings: PocketTtsSettings, preferredVo
   return settings.provider === "breeze" && isPocketTtsReady(settings, preferredVoiceId);
 }
 
+export function resolveContactTtsVoiceId(
+  contact: { ttsVoiceId?: string; indexTtsVoiceId?: string; breezeTtsVoiceId?: string } | null | undefined,
+  settings: PocketTtsSettings,
+): string | undefined {
+  if (!contact) return undefined;
+  if (settings.provider === "indextts") return contact.indexTtsVoiceId;
+  if (settings.provider === "breeze") return contact.breezeTtsVoiceId;
+  return contact.ttsVoiceId;
+}
+
+export function buildBreezeVoiceBarTagHint(): string {
+  return [
+    "【Breeze 语音条声音标签（当前已启用）】",
+    "发送 `[语音:秒数:内容]` 语音条时，可在语音内容里自然穿插 0~2 个以下官方 `[标签]`（如 `[轻笑]` `[笑]` `[叹气]` `[打哈欠]` `[耳语]` `[吸气]` `[哼歌]` `[咳嗽]` `[清嗓]` `[惊呼]`）；普通文字气泡中严禁使用这些标签。",
+  ].join("\n");
+}
+
+export function estimatePocketVoiceSeconds(text: string): number {
+  const raw = String(text ?? "");
+  const vocalMatches = raw.match(BREEZE_VOCAL_TAG_PATTERN);
+  const vocalTagCount = vocalMatches ? vocalMatches.length : 0;
+  const cleaned = stripBreezeVocalTags(raw);
+  const cjkCount = (cleaned.match(/[\u3400-\u9fff\uf900-\ufaff]/g) || []).length;
+  const wordCount = (cleaned.match(/[a-zA-Z0-9]+/g) || []).length;
+  const pauseCount = (cleaned.match(/[，,、。？！?!；;…—\n]+/g) || []).length;
+  const total = cjkCount / 4.0 + wordCount / 2.4 + pauseCount * 0.32 + vocalTagCount * 0.55;
+  return Math.max(1, Math.min(60, Math.round(total)));
+}
+
+export function buildPocketVoiceWaveformFallback(seed: string, barCount = 20): number[] {
+  const count = Math.max(6, Math.min(28, Math.round(barCount)));
+  let hash = 2166136261;
+  const source = String(seed ?? "voice");
+  for (let i = 0; i < source.length; i += 1) {
+    hash = Math.imul(hash ^ source.charCodeAt(i), 16777619);
+  }
+  const nextRand = () => {
+    hash ^= hash << 13;
+    hash ^= hash >>> 17;
+    hash ^= hash << 5;
+    return (hash >>> 0) / 4294967295;
+  };
+  const bars: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const pos = count <= 1 ? 0.5 : i / (count - 1);
+    const envelope = 0.45 + 0.55 * Math.sin(Math.PI * pos);
+    const syllabic = 0.58 + 0.42 * Math.abs(Math.sin(pos * Math.PI * (2.6 + (nextRand() * 1.4))));
+    const jitter = 0.65 + nextRand() * 0.65;
+    const height = Math.round(20 + 76 * Math.min(1, envelope * syllabic * jitter));
+    bars.push(Math.max(20, Math.min(96, height)));
+  }
+  return bars;
+}
+
 export function buildGptSovitsTtsPayload(
   text: string,
   voice: PocketGptSovitsVoice,
@@ -1359,4 +1413,81 @@ export async function synthesizePocketSpeechWithPauses(
   }
   const mergedBlob = await mergeWavBlobsWithPauses(synthesized);
   return { mergedBlob, segments: synthesized };
+}
+
+export async function analyzePocketWavBlob(
+  blob: Blob,
+  barCount = 20,
+): Promise<{ durationSeconds: number; waveform: number[] } | null> {
+  const wav = parsePcmWav(await blob.arrayBuffer());
+  if (!wav) return null;
+  const { audioFormat, numChannels, sampleRate, bitsPerSample, blockAlign, data } = wav;
+  const bytesPerSample = Math.floor(bitsPerSample / 8);
+  const isFloat32 = audioFormat === 3 && bitsPerSample === 32;
+  const isPcm16 = audioFormat === 1 && bitsPerSample === 16;
+  const isPcm24 = audioFormat === 1 && bitsPerSample === 24;
+  const isPcm32 = audioFormat === 1 && bitsPerSample === 32;
+  if (!isFloat32 && !isPcm16 && !isPcm24 && !isPcm32) return null;
+
+  const totalFrames = Math.floor(data.length / blockAlign);
+  if (totalFrames <= 0 || sampleRate <= 0) return null;
+  const durationSeconds = totalFrames / sampleRate;
+  const count = Math.max(6, Math.min(28, Math.round(barCount)));
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const rmsValues: number[] = new Array(count).fill(0);
+
+  for (let i = 0; i < count; i += 1) {
+    const startFrame = Math.floor((i * totalFrames) / count);
+    const endFrame = Math.max(startFrame + 1, Math.floor(((i + 1) * totalFrames) / count));
+    const frameCount = Math.min(totalFrames, endFrame) - startFrame;
+    if (frameCount <= 0) continue;
+    const stride = Math.max(1, Math.floor(frameCount / 512));
+    let sumSq = 0;
+    let samples = 0;
+    for (let f = startFrame; f < startFrame + frameCount; f += stride) {
+      const base = f * blockAlign;
+      for (let ch = 0; ch < numChannels; ch += 1) {
+        const offset = base + ch * bytesPerSample;
+        if (offset + bytesPerSample > data.byteLength) continue;
+        let sample = 0;
+        if (isFloat32) {
+          sample = view.getFloat32(offset, true);
+        } else if (isPcm16) {
+          sample = view.getInt16(offset, true) / 32768;
+        } else if (isPcm24) {
+          const b0 = data[offset];
+          const b1 = data[offset + 1];
+          const b2 = data[offset + 2];
+          let val = (b2 << 16) | (b1 << 8) | b0;
+          if (val & 0x800000) val |= ~0xffffff;
+          sample = val / 8388608;
+        } else if (isPcm32) {
+          sample = view.getInt32(offset, true) / 2147483648;
+        }
+        if (Number.isFinite(sample)) {
+          sumSq += sample * sample;
+          samples += 1;
+        }
+      }
+    }
+    rmsValues[i] = samples > 0 ? Math.sqrt(sumSq / samples) : 0;
+  }
+
+  const sorted = [...rmsValues].sort((a, b) => a - b);
+  const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0;
+  const maxRms = sorted[sorted.length - 1] ?? 0;
+  const ref = p95 > 0 ? p95 : maxRms;
+  if (ref < 0.001) {
+    const gentle = Array.from({ length: count }, (_, i) => {
+      const pos = count <= 1 ? 0.5 : i / (count - 1);
+      return Math.round(22 + 12 * Math.sin(Math.PI * pos));
+    });
+    return { durationSeconds, waveform: gentle };
+  }
+
+  const waveform = rmsValues.map(value => {
+    const norm = Math.pow(Math.min(1, value / ref), 0.72);
+    return Math.max(16, Math.min(100, Math.round(16 + norm * 84)));
+  });
+  return { durationSeconds, waveform };
 }

@@ -12,6 +12,9 @@ export function pocketGroupMember(contact: PocketGroupMember): PocketGroupMember
     ...(contact.innerState ? { innerState: contact.innerState } : {}),
     ...(contact.emotionProfile ? { emotionProfile: contact.emotionProfile } : {}),
     ...(contact.sourceCharacterCardId ? { sourceCharacterCardId: contact.sourceCharacterCardId } : {}),
+    ...(contact.ttsVoiceId ? { ttsVoiceId: contact.ttsVoiceId } : {}),
+    ...(contact.indexTtsVoiceId ? { indexTtsVoiceId: contact.indexTtsVoiceId } : {}),
+    ...(contact.breezeTtsVoiceId ? { breezeTtsVoiceId: contact.breezeTtsVoiceId } : {}),
   };
 }
 

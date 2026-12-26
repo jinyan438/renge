@@ -43,7 +43,8 @@ import { PocketPhoneSettings } from "./PocketPhoneSettings";
 import { PocketProfileView } from "./PocketProfileView";
 import { loadGlobalPocketPrompts, saveGlobalPocketPrompts, subscribeGlobalPocketPrompts } from "./pocketPhonePromptStorage";
 import type { PocketPromptOverrides } from "./pocketPhonePrompts";
-import { isPocketBreezeTtsActive, isPocketTtsReady, loadGlobalPocketTts, saveGlobalPocketTts, subscribeGlobalPocketTts, type PocketTtsSettings } from "./pocketTts";
+import { isPocketBreezeTtsActive, isPocketTtsReady, loadGlobalPocketTts, resolveContactTtsVoiceId, saveGlobalPocketTts, subscribeGlobalPocketTts, type PocketTtsSettings } from "./pocketTts";
+import { deletePocketVoiceAudio, getPocketVoicePlaybackState, hasMemoryPocketVoiceAudio, playPocketVoiceMessage, stopPocketVoicePlayback } from "./pocketVoiceAudio";
 import { addPocketMomentComment, applyPocketMomentFeedback, applyPocketMomentsGeneration, applyPocketMomentsInteraction, canSeePocketMoment, makePocketMoment, normalizePocketMoments, pocketMomentActors, pocketMomentsGenerationPrompt, pocketMomentsTask, POCKET_MOMENTS_ID, POCKET_MOMENTS_USER_ID, togglePocketMomentLike, visiblePocketMoments, type MomentDraft, type PocketMoment } from "./pocketMomentsState";
 import { readPocketSessionState, readRedSessionState, subscribePocketStorageUpdates, writePocketSessionState } from "./pocketPhoneStorage";
 import { abortAllPocketTasks, abortPocketTask, abortPocketTasksForOwnerSwitch, commitPocketRootState, getPocketSessionRuntime, runPocketTask, setPocketGroupRoundProgress, setPocketRuntimeDraft, setPocketRuntimeError, setPocketRuntimeMomentFeedback, subscribePocketRuntime } from "./pocketPhoneRuntime";
@@ -161,6 +162,7 @@ export function PocketPhone(props: PocketPhoneProps) {
   const activeTask = activeContact ? runtime.tasks.get(activeContact.id) : undefined;
   const receiveTitle = activeContact && { reply: "生成回复", continue: "让对方接着说", proactive: "让对方主动发消息" }[getPocketGenerationMode(activeContact)];
   const pendingSpeaker = activeTask?.pendingSpeaker || null;
+  const pendingActivity = activeTask?.pendingActivity || "typing";
   const retryTarget = activeContact && runtime.regenerationTargets.get(activeContact.id);
   const retryRegeneration = !!retryTarget && retryTarget === activeContact?.messages.at(-1)?.id;
   const anyPhoneTaskRunning = Array.from(runtime.tasks.keys()).some(key => !key.startsWith("xhs:"));
@@ -270,6 +272,7 @@ export function PocketPhone(props: PocketPhoneProps) {
     setApp("profile");
   }
   function switchOwner(id: string) {
+    stopPocketVoicePlayback();
     if (activeCallRef.current) {
       abortPocketTask(props.sessionId, `call:${activeCallRef.current.contactId}`);
       callAudioRef.current?.stopRingback();
@@ -300,7 +303,13 @@ export function PocketPhone(props: PocketPhoneProps) {
     setGroupEditor({ id: group?.id, name: group?.name || "", memberIds: group?.members.map(member => member.id) || [], members: group?.members || [] });
   }
 
-  useEffect(() => { setAttachOpen(false); setAttachmentKind(null); setBubble(null); setQuote(null); }, [contactId, app, ownerId]);
+  useEffect(() => {
+    stopPocketVoicePlayback();
+    setAttachOpen(false);
+    setAttachmentKind(null);
+    setBubble(null);
+    setQuote(null);
+  }, [contactId, app, ownerId]);
   useEffect(() => { if (quote) composerRef.current?.focus(); }, [quote]);
   useLayoutEffect(() => {
     // Electron renders the phone in the chat portal, separate from the timer's home window.
@@ -337,6 +346,7 @@ export function PocketPhone(props: PocketPhoneProps) {
   }, [activeCall?.callId, activeCall?.phase, activeCall?.connectedAt]);
   useEffect(() => {
     return () => {
+      stopPocketVoicePlayback();
       const current = activeCallRef.current;
       if (current) abortPocketTask(props.sessionId, `call:${current.contactId}`);
       callAudioRef.current?.dispose();
@@ -802,7 +812,7 @@ export function PocketPhone(props: PocketPhoneProps) {
     };
 
     const nowIso = pocketWechatNow(rootRef.current.wechatClock!);
-    const breezeVocalTags = call.ttsEnabled && isPocketBreezeTtsActive(ttsRef.current, contactTtsVoiceId(contact, ttsRef.current));
+    const breezeVocalTags = call.ttsEnabled && isPocketBreezeTtsActive(ttsRef.current, resolveContactTtsVoiceId(contact, ttsRef.current));
     const baseMessages = withWechatTime(buildConversation(props.sessionId, contact, userPromptInfo, "continue"));
     const requestMessages = buildPocketVoiceCallMessages(baseMessages, transcriptSnapshot, {
       userName: userPromptInfo.nickname,
@@ -923,7 +933,7 @@ export function PocketPhone(props: PocketPhoneProps) {
         };
 
         const currentTts = ttsRef.current;
-        const preferredVoiceId = contactTtsVoiceId(contact, currentTts);
+        const preferredVoiceId = resolveContactTtsVoiceId(contact, currentTts);
         const waitForTts = latestCall.ttsEnabled && isPocketTtsReady(currentTts, preferredVoiceId);
 
         if (!waitForTts) {
@@ -974,16 +984,10 @@ export function PocketPhone(props: PocketPhoneProps) {
     });
   }
 
-  function contactTtsVoiceId(contact: Pick<PocketContact, "ttsVoiceId" | "indexTtsVoiceId" | "breezeTtsVoiceId">, tts = ttsRef.current) {
-    if (tts.provider === "indextts") return contact.indexTtsVoiceId;
-    if (tts.provider === "breeze") return contact.breezeTtsVoiceId;
-    return contact.ttsVoiceId;
-  }
-
   function speakVoiceCallText(callId: string, text: string, contact: PocketContact, actorGender: PocketGender) {
     const audio = getCallAudio();
     const currentTts = ttsRef.current;
-    const preferredVoiceId = contactTtsVoiceId(contact, currentTts);
+    const preferredVoiceId = resolveContactTtsVoiceId(contact, currentTts);
     if (isPocketTtsReady(currentTts, preferredVoiceId)) {
       void audio.speakTts(text, currentTts, preferredVoiceId, {
         onStatus(status, error) {
@@ -1000,6 +1004,7 @@ export function PocketPhone(props: PocketPhoneProps) {
   }
 
   function startVoiceCall(contact: PocketContact) {
+    stopPocketVoicePlayback();
     if (activeCallRef.current && activeCallRef.current.contactId === contact.id && activeCallRef.current.phase !== "ended") {
       patchCall(activeCallRef.current.callId, { minimized: false });
       return;
@@ -1009,7 +1014,7 @@ export function PocketPhone(props: PocketPhoneProps) {
     }
     abortPocketTask(props.sessionId, contact.id);
     const callId = pocketId();
-    const autoTts = isPocketTtsReady(ttsRef.current, contactTtsVoiceId(contact));
+    const autoTts = isPocketTtsReady(ttsRef.current, resolveContactTtsVoiceId(contact, ttsRef.current));
     const call: PocketVoiceCallState = {
       callId,
       contactId: contact.id,
@@ -1095,6 +1100,80 @@ export function PocketPhone(props: PocketPhoneProps) {
   function toggleVoice(messageId: string) {
     const update = <T extends PocketConversation>(conversation: T): T => conversation.id === contactId ? { ...conversation, messages: conversation.messages.map(message => message.id === messageId && message.attachment?.kind === "voice" ? { ...message, attachment: { ...message.attachment, shown: !message.attachment.shown } } : message) } : conversation;
     updateState(previous => ({ ...previous, contacts: previous.contacts.map(update), groups: previous.groups.map(update) }));
+  }
+  function updateVoiceAttachmentMeta(
+    conversationId: string,
+    messageId: string,
+    patch: { seconds?: number; waveform?: number[]; hasAudio?: boolean; unplayed?: boolean | undefined },
+  ) {
+    updateState(previous => {
+      const update = <T extends PocketConversation>(conversation: T): T => conversation.id !== conversationId ? conversation : {
+        ...conversation,
+        messages: conversation.messages.map(entry => {
+          if (entry.id !== messageId || entry.attachment?.kind !== "voice") return entry;
+          const next = { ...entry.attachment };
+          if (typeof patch.seconds === "number") next.seconds = Math.max(1, Math.min(60, Math.round(patch.seconds)));
+          if (patch.waveform?.length) next.waveform = patch.waveform;
+          if (patch.hasAudio === true) next.hasAudio = true;
+          if ("unplayed" in patch) {
+            if (patch.unplayed) next.unplayed = true;
+            else delete next.unplayed;
+          }
+          return { ...entry, attachment: next, content: pocketAttachmentContent(next, entry.id) };
+        }),
+      };
+      return { ...previous, contacts: previous.contacts.map(update), groups: previous.groups.map(update) };
+    });
+  }
+  function isVoicePlayable(message: PocketMessage, conversation: PocketConversation): boolean {
+    if (message.attachment?.kind !== "voice" || message.role === "user") return false;
+    if (message.attachment.hasAudio || hasMemoryPocketVoiceAudio(message.id)) return true;
+    const speakerId = message.speaker?.id || (!isPocketGroup(conversation) ? conversation.id : "");
+    const speakerContact = state.contacts.find(c => c.id === speakerId)
+      || (isPocketGroup(conversation) ? conversation.members.find(m => m.id === speakerId) : conversation);
+    return isPocketTtsReady(ttsStore.settings, resolveContactTtsVoiceId(speakerContact, ttsStore.settings));
+  }
+  function handleVoicePlay(message: PocketMessage, conversation: PocketConversation) {
+    if (message.attachment?.kind !== "voice") return;
+    if (message.role === "user") {
+      toggleVoice(message.id);
+      return;
+    }
+    const playback = getPocketVoicePlaybackState();
+    if (playback.messageId === message.id && (playback.status === "playing" || playback.status === "loading")) {
+      stopPocketVoicePlayback();
+      return;
+    }
+    const speakerId = message.speaker?.id || (!isPocketGroup(conversation) ? conversation.id : "");
+    const speakerContact = stateRef.current.contacts.find(c => c.id === speakerId)
+      || (isPocketGroup(conversation) ? conversation.members.find(m => m.id === speakerId) : conversation);
+    const preferredVoiceId = resolveContactTtsVoiceId(speakerContact, ttsRef.current);
+    const ttsReady = isPocketTtsReady(ttsRef.current, preferredVoiceId);
+    const hasAudio = Boolean(message.attachment.hasAudio || hasMemoryPocketVoiceAudio(message.id));
+    if (!hasAudio && !ttsReady) {
+      toggleVoice(message.id);
+      return;
+    }
+    callAudioRef.current?.stopSpeech();
+    const text = message.attachment.text;
+    const durationHint = message.attachment.seconds;
+    const hadUnplayed = Boolean(message.attachment.unplayed);
+    void playPocketVoiceMessage(message.id, {
+      text,
+      durationHint,
+      tts: ttsReady ? ttsRef.current : undefined,
+      preferredVoiceId,
+      onSynthesized: ({ seconds, waveform }) => {
+        updateVoiceAttachmentMeta(conversation.id, message.id, { seconds, waveform, hasAudio: true });
+      },
+      onPlayStart: () => {
+        if (hadUnplayed) updateVoiceAttachmentMeta(conversation.id, message.id, { unplayed: undefined });
+      },
+    }).then(result => {
+      if (result === "aborted" && !ttsReady && !hasAudio) {
+        toggleVoice(message.id);
+      }
+    });
   }
 
   const searchedContacts = conversations.filter(contact => [contact.name, pocketDisplayName(contact)].some(name => name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
@@ -1222,7 +1301,7 @@ export function PocketPhone(props: PocketPhoneProps) {
                   </button>
                 ) : (
                   <strong>{(activeContact ? pocketDisplayName(activeContact) : "") || (tab === "discover" ? "发现" : tab === "contacts" ? "通讯录" : owner ? `${pocketDisplayName(owner)}的微信` : "微信")}{activeContact && isPocketGroup(activeContact) && <em> ({activeContact.members.length + 1})</em>}</strong>
-                )}{activeContact && isContactPending(activeContact.id) ? <small>{pendingSpeaker ? `${pocketDisplayName(pendingSpeaker)}正在输入…` : "对方正在输入…"}</small> : activeContactMood ? <small className={`pocket-header-mood is-${activeContactMood.tone}`} onClick={() => setInnerPersonId(activeContact!.id)}><i />{activeContactMood.outer}</small> : null}</span>
+                )}{activeContact && isContactPending(activeContact.id) && pendingActivity !== "playing" ? <small>{pendingActivity === "voice" ? (pendingSpeaker ? `${pocketDisplayName(pendingSpeaker)}正在讲话…` : "正在讲话…") : (pendingSpeaker ? `${pocketDisplayName(pendingSpeaker)}正在输入…` : "对方正在输入…")}</small> : activeContactMood ? <small className={`pocket-header-mood is-${activeContactMood.tone}`} onClick={() => setInnerPersonId(activeContact!.id)}><i />{activeContactMood.outer}</small> : null}</span>
                 {owner && !activeContact && tab !== "discover" && <>
                   <button type="button" disabled={isContactPending(`generate:${owner.id}`)} aria-label="生成联系人" title="生成联系人和群聊" aria-busy={isContactPending(`generate:${owner.id}`)} onClick={() => void generateCharacterWechat(true)}><UserRoundPlus size={20} /></button>
                   <button type="button" disabled={isContactPending(`generate:${owner.id}`)} aria-label="生成聊天记录" title={isContactPending(`generate:${owner.id}`) ? "正在生成…" : "生成私聊和群聊记录"} aria-busy={isContactPending(`generate:${owner.id}`)} onClick={() => void generateCharacterWechat()}><Sparkles size={20} /></button>
@@ -1248,14 +1327,14 @@ export function PocketPhone(props: PocketPhoneProps) {
                         <div className="pocket-message-body">
                           {isPocketGroup(activeContact) && message.role === "assistant" && <button className="pocket-speaker-name" type="button" title={`@${pocketSpeakerName(activeContact, message)}`} onClick={() => setDraft(activeContact.id, `${drafts[activeContact.id] || ""}@${pocketSpeakerName(activeContact, message)} `)}>{pocketSpeakerName(activeContact, message)}</button>}
                           <PocketBubbleContent onOpen={() => setBubble({ message, index: segmentIndex })}>
-                            <PocketWechatMessage message={{ ...message, content }} onVoice={() => toggleVoice(message.id)} onTransfer={action => settleTransfer(message.id, action)} onOpenRedNote={!owner ? openRedNoteFromWechat : undefined} />
+                            <PocketWechatMessage message={{ ...message, content }} onVoice={() => toggleVoice(message.id)} onVoicePlay={() => handleVoicePlay(message, activeContact)} voicePlayable={isVoicePlayable(message, activeContact)} onTransfer={action => settleTransfer(message.id, action)} onOpenRedNote={!owner ? openRedNoteFromWechat : undefined} />
                             {message.quote && segmentIndex === 0 && <div className="pocket-quote">{message.quote.name}：{message.quote.text}</div>}
                           </PocketBubbleContent>
                         </div>
                       </div>
                     ))}
                   </div>)}
-                  {isContactPending(activeContact.id) && <div className="pocket-message assistant"><Avatar avatar={isPocketGroup(activeContact) ? pendingSpeaker?.avatar || DEFAULT_POCKET_AVATAR : activeContact.avatar} name={pendingSpeaker ? pocketDisplayName(pendingSpeaker) : pocketDisplayName(activeContact)} onClick={() => setInnerPersonId(pendingSpeaker?.id || activeContact.id)} /><div className="pocket-typing" aria-label="对方正在输入"><i /><i /><i /></div></div>}
+                  {isContactPending(activeContact.id) && pendingActivity !== "playing" && <div className="pocket-message assistant"><Avatar avatar={isPocketGroup(activeContact) ? pendingSpeaker?.avatar || DEFAULT_POCKET_AVATAR : activeContact.avatar} name={pendingSpeaker ? pocketDisplayName(pendingSpeaker) : pocketDisplayName(activeContact)} onClick={() => setInnerPersonId(pendingSpeaker?.id || activeContact.id)} />{pendingActivity === "voice" ? <div className="pocket-typing is-voice" aria-label="对方正在讲话"><i /><i /><i /><i /><i /></div> : <div className="pocket-typing" aria-label="对方正在输入"><i /><i /><i /></div>}</div>}
                   {errors[activeContact.id] && <div className="pocket-chat-error" role="alert"><span>{errors[activeContact.id]}</span><div>{canChat && <button type="button" disabled={isContactPending(activeContact.id)} onClick={() => generateReply(retryRegeneration)}>重试回复</button>}<button type="button" onClick={() => setApp("settings")}>手机设置</button></div></div>}
                   {!canChat && !errors[activeContact.id] && <button className="pocket-model-hint" type="button" onClick={() => setApp("settings")}>选一个聊天模型，收到 TA 的回复 <ChevronRight size={14} /></button>}
                 </div>
@@ -1290,7 +1369,7 @@ export function PocketPhone(props: PocketPhoneProps) {
                   <label className="pocket-search"><Search size={15} /><input aria-label="搜索联系人" placeholder="搜索" value={query} onChange={event => setQuery(event.target.value)} /></label>
                   {tab === "contacts" && <button className="pocket-new-friend" type="button" onClick={addContact}><span><Plus size={21} /></span><strong>新的朋友</strong><small>添加</small><ChevronRight size={15} /></button>}
                   {!!listedContacts.length && <div className="pocket-list-label">{tab === "contacts" ? `我的朋友 · ${listedContacts.length}` : "最近的聊天"}</div>}
-                  {listedContacts.map(contact => <button className="pocket-contact-row" type="button" key={contact.id} onClick={() => openContact(contact)}><span className="pocket-contact-icon"><ConversationAvatar conversation={contact} /><UnreadBadge count={pocketUnreadCount(contact)} /></span><span><strong>{pocketDisplayName(contact)}</strong>{(isContactPending(contact.id) || tab !== "contacts" || isPocketGroup(contact)) && <small>{isContactPending(contact.id) ? "对方正在输入…" : tab === "contacts" && isPocketGroup(contact) ? `${contact.members.length + 1} 位群成员` : contact.messages.at(-1) ? `${isPocketGroup(contact) && contact.messages.at(-1)?.speaker ? `${pocketSpeakerName(contact, contact.messages.at(-1)!)}：` : ""}${pocketMessagePreview(contact.messages.at(-1)!)}` : "轻轻打个招呼吧 ♡"}</small>}</span><time>{tab === "contacts" ? <ChevronRight size={14} /> : formatTime(contact.messages.at(-1) ? pocketWechatMessageTime(contact.messages.at(-1)!) : "")}</time></button>)}
+                  {listedContacts.map(contact => <button className="pocket-contact-row" type="button" key={contact.id} onClick={() => openContact(contact)}><span className="pocket-contact-icon"><ConversationAvatar conversation={contact} /><UnreadBadge count={pocketUnreadCount(contact)} /></span><span><strong>{pocketDisplayName(contact)}</strong>{(isContactPending(contact.id) || tab !== "contacts" || isPocketGroup(contact)) && <small>{isContactPending(contact.id) && runtime.tasks.get(contact.id)?.pendingActivity !== "playing" ? (runtime.tasks.get(contact.id)?.pendingActivity === "voice" ? "对方正在讲话…" : "对方正在输入…") : tab === "contacts" && isPocketGroup(contact) ? `${contact.members.length + 1} 位群成员` : contact.messages.at(-1) ? `${isPocketGroup(contact) && contact.messages.at(-1)?.speaker ? `${pocketSpeakerName(contact, contact.messages.at(-1)!)}：` : ""}${pocketMessagePreview(contact.messages.at(-1)!)}` : "轻轻打个招呼吧 ♡"}</small>}</span><time>{tab === "contacts" ? <ChevronRight size={14} /> : formatTime(contact.messages.at(-1) ? pocketWechatMessageTime(contact.messages.at(-1)!) : "")}</time></button>)}
                   {!listedContacts.length && <div className="pocket-empty">{query ? <span>还没有找到这位朋友</span> : <button className="pocket-primary" type="button" onClick={addContact}><Plus size={16} /> 添加第一位朋友</button>}</div>}
                 </div>}
                 {(tab !== "me" || mePage === "me") && <nav className="pocket-wechat-tabs" aria-label="微信导航">{([{ id: "chats", label: "微信", icon: MessageCircle }, { id: "contacts", label: "通讯录", icon: Users }, { id: "discover", label: "发现", icon: Compass }, { id: "me", label: "我", icon: UserRound }] as const).map(item => <button type="button" key={item.id} className={tab === item.id ? "is-active" : ""} aria-current={tab === item.id ? "page" : undefined} onClick={() => { setTab(item.id); setMePage("me"); setQuery(""); }}><item.icon size={21} />{item.id === "chats" && <UnreadBadge count={unread} />}<span>{item.label}</span></button>)}</nav>}
@@ -1378,8 +1457,11 @@ export function PocketPhone(props: PocketPhoneProps) {
               updateState(view => ({ ...view, favorites: favorite ? view.favorites?.filter(item => item.id !== selected.favorite.id) : [selected.favorite, ...view.favorites || []] }));
               setBubble(null);
             }}
-            onRegenerate={pocketLastRound(activeContact)?.messageIds.has(bubble.message.id) ? () => { setBubble(null); generateReply(true); } : undefined}
+            onRegenerate={pocketLastRound(activeContact)?.messageIds.has(bubble.message.id) ? () => { if (bubble.message.attachment?.kind === "voice") void deletePocketVoiceAudio(bubble.message.id); setBubble(null); generateReply(true); } : undefined}
             onChange={change => {
+              if ((change.kind === "delete" || change.kind === "recall") && bubble.message.attachment?.kind === "voice") {
+                void deletePocketVoiceAudio(bubble.message.id);
+              }
               setPocketGroupRoundProgress(props.sessionId, contactId, null);
               updateState(view => changePocketBubble(view, contactId, bubble, change));
               if (quote?.id === bubble.message.id) setQuote(null);

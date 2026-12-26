@@ -116,3 +116,40 @@ test("characters can send locations alongside other media in direct and group ch
     assert.equal(message.attachment, undefined); assert.equal(message.content, token);
   }
 });
+
+test("voice replies parse flexible formats, estimate omitted duration, preserve optional metadata and add Breeze hints", () => {
+  const withUnit = pocketReplyMessages(["[语音:5秒:刚到楼下啦]"], "2026-10-08T09:00:00Z", "r1")[0];
+  assert.deepEqual(withUnit.attachment, { kind: "voice", seconds: 5, text: "刚到楼下啦" });
+  const withShortUnit = pocketReplyMessages(["【语音： 4s ：快下来吧】"], "2026-10-08T09:00:00Z", "r1")[0];
+  assert.deepEqual(withShortUnit.attachment, { kind: "voice", seconds: 4, text: "快下来吧" });
+  const omittedSec = pocketReplyMessages(["[语音:这么晚了还没睡呀，是不是在想我呢]"], "2026-10-08T09:00:00Z", "r1")[0];
+  assert.equal(omittedSec.attachment.kind, "voice");
+  assert.ok(omittedSec.attachment.seconds >= 3 && omittedSec.attachment.seconds <= 60);
+  assert.equal(omittedSec.attachment.text, "这么晚了还没睡呀，是不是在想我呢");
+
+  const normalized = normalizePocketAttachment({
+    kind: "voice",
+    text: "测试",
+    seconds: 3,
+    waveform: [18, 45, 88, 60, 32, 20, 74, 55],
+    hasAudio: true,
+    unplayed: true,
+  });
+  assert.deepEqual(normalized, {
+    kind: "voice",
+    text: "测试",
+    seconds: 3,
+    waveform: [18, 45, 88, 60, 32, 20, 74, 55],
+    hasAudio: true,
+    unplayed: true,
+  });
+  const plain = normalizePocketAttachment({ kind: "voice", text: "普通", seconds: 2, hasAudio: false, unplayed: false });
+  assert.deepEqual(plain, { kind: "voice", text: "普通", seconds: 2 });
+
+  const state = fixture();
+  const basePrompt = pocketMediaPrompt(state.contacts[0]);
+  const breezePrompt = pocketMediaPrompt(state.contacts[0], undefined, undefined, { breezeVocalTags: true });
+  assert.doesNotMatch(basePrompt, /Breeze 语音条声音标签/);
+  assert.match(breezePrompt, /Breeze 语音条声音标签/);
+  assert.match(breezePrompt, /\[轻笑\]/);
+});

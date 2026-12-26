@@ -10,12 +10,16 @@ import {
   BREEZE_VOCAL_TAGS,
   buildBreezeTtsPayload,
   buildBreezeVocalTagPrompt,
+  buildBreezeVoiceBarTagHint,
   buildGptSovitsTtsPayload,
   buildIndexTtsPayload,
+  buildPocketVoiceWaveformFallback,
   defaultPocketTtsSettings,
   enhanceWavNaturalPauses,
+  estimatePocketVoiceSeconds,
   fetchBreezeTtsVoices,
   fetchIndexTtsVoices,
+  analyzePocketWavBlob,
   isPocketBreezeTtsActive,
   isPocketGptSovitsReady,
   isPocketTtsReady,
@@ -25,6 +29,7 @@ import {
   POCKET_TTS_STORAGE_KEY,
   readPocketTtsSettings,
   resetLoadedGptSovitsVoice,
+  resolveContactTtsVoiceId,
   resolvePocketBreezeVoice,
   resolvePocketIndexTtsVoice,
   resolvePocketTtsVoice,
@@ -782,4 +787,63 @@ test("synthesizePocketSpeechWithPauses sends Breeze multi-sentence turn in one r
   assert.ok(result.mergedBlob);
   assert.equal(result.segments.length, 1);
   assert.equal(result.mergedBlob.size, mockWav.length + Math.round((sampleRate * 220) / 1000) * 2);
+});
+
+test("voice bar helpers analyze WAV waveform/duration, estimate seconds, generate deterministic fallback and resolve contact voice IDs", async () => {
+  const sampleRate = 8000;
+  const totalSamples = sampleRate * 3; // exact 3.0 seconds
+  const dataSize = totalSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < totalSamples; i += 1) {
+    // Loud in middle third, soft in outer thirds
+    const env = i >= sampleRate && i < sampleRate * 2 ? 0.8 : 0.15;
+    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 32767 * env);
+    buf.writeInt16LE(sample, 44 + i * 2);
+  }
+  const analyzed = await analyzePocketWavBlob(new Blob([buf], { type: "audio/wav" }), 18);
+  assert.ok(analyzed);
+  assert.ok(Math.abs(analyzed.durationSeconds - 3) < 0.001);
+  assert.equal(analyzed.waveform.length, 18);
+  assert.ok(analyzed.waveform.every(v => v >= 16 && v <= 100));
+  assert.ok(analyzed.waveform[9] > analyzed.waveform[0]);
+
+  const silent = await analyzePocketWavBlob(new Blob([makeSilentWav(1000, 8000)], { type: "audio/wav" }), 12);
+  assert.ok(silent);
+  assert.equal(silent.waveform.length, 12);
+  assert.ok(silent.waveform.every(v => v >= 22 && v <= 34));
+
+  assert.equal(await analyzePocketWavBlob(new Blob(["not a wav"], { type: "audio/wav" }), 12), null);
+
+  assert.equal(estimatePocketVoiceSeconds("嗨"), 1);
+  assert.ok(estimatePocketVoiceSeconds("你好呀，[轻笑] 今天天气真不错，要不要一起去散步？") >= 4);
+  assert.equal(estimatePocketVoiceSeconds("好".repeat(400)), 60);
+  assert.ok(estimatePocketVoiceSeconds("hello world this is a voice message") >= 2);
+
+  const wf1 = buildPocketVoiceWaveformFallback("msg-1:你好", 16);
+  const wf2 = buildPocketVoiceWaveformFallback("msg-1:你好", 16);
+  const wf3 = buildPocketVoiceWaveformFallback("msg-2:再见", 16);
+  assert.deepEqual(wf1, wf2);
+  assert.notDeepEqual(wf1, wf3);
+  assert.equal(wf1.length, 16);
+  assert.ok(wf1.every(v => v >= 20 && v <= 96));
+
+  const contactVoices = { ttsVoiceId: "gpt-v", indexTtsVoiceId: "idx-v", breezeTtsVoiceId: "brz-v" };
+  assert.equal(resolveContactTtsVoiceId(contactVoices, normalizePocketTtsSettings({ provider: "gptsovits" })), "gpt-v");
+  assert.equal(resolveContactTtsVoiceId(contactVoices, normalizePocketTtsSettings({ provider: "indextts" })), "idx-v");
+  assert.equal(resolveContactTtsVoiceId(contactVoices, normalizePocketTtsSettings({ provider: "breeze" })), "brz-v");
+  assert.equal(resolveContactTtsVoiceId(null, normalizePocketTtsSettings({ provider: "breeze" })), undefined);
+  assert.match(buildBreezeVoiceBarTagHint(), /语音条/);
 });

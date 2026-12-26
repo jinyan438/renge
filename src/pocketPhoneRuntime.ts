@@ -16,6 +16,7 @@ export type PocketRunningTask = {
   ownerId: string;
   controller: AbortController;
   pendingSpeaker: PocketGroupMember | null;
+  pendingActivity?: "typing" | "voice" | "playing";
   redTask?: RedTask;
 };
 
@@ -54,6 +55,7 @@ export type PocketSessionRuntime = {
 export type PocketRuntimeTaskContext = {
   signal: AbortSignal;
   setPendingSpeaker: (member: PocketGroupMember | null) => void;
+  setPendingActivity: (activity: "typing" | "voice" | "playing" | null) => void;
 };
 
 export type PocketProactiveNotification = {
@@ -225,6 +227,11 @@ export function runPocketTask(
     setPendingSpeaker(member) {
       if (runtime.tasks.get(taskKey) !== task) return;
       task.pendingSpeaker = member;
+      notifyPocketRuntime(sessionId);
+    },
+    setPendingActivity(activity) {
+      if (runtime.tasks.get(taskKey) !== task) return;
+      task.pendingActivity = activity || undefined;
       notifyPocketRuntime(sessionId);
     },
   };

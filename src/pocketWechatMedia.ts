@@ -1,6 +1,7 @@
 import { applyPocketInteraction } from "./pocketPhoneInner.ts";
 import { pocketWechatNow } from "./pocketWechatClock.ts";
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
+import { buildBreezeVoiceBarTagHint, estimatePocketVoiceSeconds } from "./pocketTts.ts";
 import type { PocketConversation, PocketGroupMember, PocketMessage, PocketState } from "./pocketPhoneState";
 
 export type PocketCallTranscriptEntry = { role: "user" | "assistant"; text: string; createdAt: string };
@@ -8,7 +9,7 @@ export type PocketAttachment =
   | { kind: "transfer"; amount: number; note: string; status: "pending" | "received" | "returned"; recipientId?: string; recipientName?: string }
   | { kind: "image"; description: string; url?: string }
   | { kind: "location"; name: string; address: string }
-  | { kind: "voice"; text: string; seconds: number; shown?: boolean }
+  | { kind: "voice"; text: string; seconds: number; shown?: boolean; waveform?: number[]; hasAudio?: boolean; unplayed?: boolean }
   | { kind: "red_note"; noteId: string; title: string; author: string; excerpt: string; coverUrl?: string }
   | { kind: "call"; status: "completed" | "cancelled" | "ended_by_peer"; durationSeconds: number; callerName?: string; calleeName?: string; transcript: PocketCallTranscriptEntry[] };
 export function formatPocketCallDuration(seconds: number): string {
@@ -59,7 +60,24 @@ export function normalizePocketAttachment(value: unknown): PocketAttachment | un
   };
   if (value.kind === "image" && typeof value.description === "string" && value.description.trim()) return { kind: "image", description: value.description.trim().slice(0, 2000), ...(safePocketImageUrl(value.url) ? { url: safePocketImageUrl(value.url) } : {}) };
   if (value.kind === "location" && typeof value.name === "string" && value.name.trim()) return { kind: "location", name: value.name.trim().slice(0, 80), address: typeof value.address === "string" ? value.address.trim().slice(0, 200) : "" };
-  if (value.kind === "voice" && typeof value.text === "string" && value.text.trim() && typeof value.seconds === "number" && Number.isInteger(value.seconds) && value.seconds >= 1 && value.seconds <= 60) return { kind: "voice", text: value.text.trim().slice(0, 2000), seconds: value.seconds, ...(value.shown === true ? { shown: true } : {}) };
+  if (value.kind === "voice" && typeof value.text === "string" && value.text.trim() && typeof value.seconds === "number" && Number.isInteger(value.seconds) && value.seconds >= 1 && value.seconds <= 60) {
+    const waveform = Array.isArray(value.waveform) && value.waveform.length >= 6
+      ? value.waveform.slice(0, 28).flatMap(item =>
+        typeof item === "number" && Number.isFinite(item)
+          ? [Math.max(10, Math.min(100, Math.round(item)))]
+          : [],
+      )
+      : undefined;
+    return {
+      kind: "voice",
+      text: value.text.trim().slice(0, 2000),
+      seconds: value.seconds,
+      ...(value.shown === true ? { shown: true } : {}),
+      ...(waveform && waveform.length >= 6 ? { waveform } : {}),
+      ...(value.hasAudio === true ? { hasAudio: true } : {}),
+      ...(value.unplayed === true ? { unplayed: true } : {}),
+    };
+  }
   if (value.kind === "red_note" && typeof value.title === "string" && value.title.trim()) return {
     kind: "red_note",
     noteId: typeof value.noteId === "string" ? value.noteId.trim().slice(0, 100) : "",
@@ -159,11 +177,16 @@ export function pocketReplyMessages(texts: string[], createdAt: string, replyCon
     let attachment: PocketAttachment | undefined;
     const transfer = content.match(/^[\[【]转账[:：](\d+(?:\.\d{1,2})?)(?:[:：]([^\]】]*))?[\]】]$/);
     const image = content.match(/^[\[【]图片[:：]([\s\S]+)[\]】]$/);
-    const voice = content.match(/^[\[【]语音[:：](\d+)[:：]([\s\S]+)[\]】]$/);
+    const voice = content.match(/^[\[【]语音\s*[:：]\s*(?:(\d{1,3})\s*(?:秒|s|S|"|''|″)?\s*[:：]\s*)?([\s\S]+)[\]】]$/);
     const location = content.match(/^[\[【]位置[:：]([^:：\]】\r\n]+)(?:[:：]([^\]】]*))?[\]】]$/);
     if (transfer) { try { attachment = { kind: "transfer", amount: parsePocketMoney(transfer[1]), note: (transfer[2] || "").slice(0, 100), status: "pending" }; } catch { /* Invalid tokens remain ordinary text. */ } }
     if (image) attachment = normalizePocketAttachment({ kind: "image", description: image[1] });
-    if (voice) attachment = normalizePocketAttachment({ kind: "voice", seconds: Number(voice[1]), text: voice[2] });
+    if (voice) {
+      const voiceText = voice[2].trim();
+      const parsedSec = voice[1] ? Number(voice[1]) : 0;
+      const seconds = parsedSec >= 1 ? Math.min(60, parsedSec) : estimatePocketVoiceSeconds(voiceText);
+      attachment = normalizePocketAttachment({ kind: "voice", seconds, text: voiceText });
+    }
     if (location) attachment = normalizePocketAttachment({ kind: "location", name: location[1], address: location[2] });
     return { id, role: "assistant", generated: true, content: attachment ? pocketAttachmentContent(attachment, id) : content, createdAt, replyContextMessageId, ...(attachment ? { attachment } : {}), ...(speaker ? { speaker: { id: speaker.id, name: speaker.nickname || speaker.name, avatar: speaker.avatar } } : {}) };
   });
@@ -181,7 +204,13 @@ export function applyPocketTransferReplies(state: PocketState, conversationId: s
   return next;
 }
 
-export function pocketMediaPrompt(conversation: PocketConversation, speakerId?: string, prompts?: PocketPromptOverrides) {
+export function pocketMediaPrompt(
+  conversation: PocketConversation,
+  speakerId?: string,
+  prompts?: PocketPromptOverrides,
+  options?: { breezeVocalTags?: boolean },
+) {
   const pending = conversation.messages.filter(message => message.role === "user" && message.attachment?.kind === "transfer" && message.attachment.status === "pending" && (!message.attachment.recipientId || message.attachment.recipientId === (speakerId || conversation.id)));
-  return renderPocketPrompt("wechat.media", prompts, { transfers: pending.length ? `待你处理的用户转账编号：${JSON.stringify(pending.map(message => ({ id: message.id, content: message.content })))}。愿意收款则在 texts 单独发送 [收款:准确编号]，拒收则发送 [退还:准确编号]；仅实际输出此码才会改变收款状态。` : "没有需要你处理的用户转账，不要编造收款或退还编号。" });
+  const base = renderPocketPrompt("wechat.media", prompts, { transfers: pending.length ? `待你处理的用户转账编号：${JSON.stringify(pending.map(message => ({ id: message.id, content: message.content })))}。愿意收款则在 texts 单独发送 [收款:准确编号]，拒收则发送 [退还:准确编号]；仅实际输出此码才会改变收款状态。` : "没有需要你处理的用户转账，不要编造收款或退还编号。" });
+  return options?.breezeVocalTags ? `${base}\n${buildBreezeVoiceBarTagHint()}` : base;
 }

@@ -415,7 +415,7 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
         aria-checked={ttsSettings.enabled}
         onClick={() => patchTts({ enabled: !ttsSettings.enabled })}
       >
-        <span><strong>语音通话自动播报</strong></span>
+        <span><strong>通话与语音条自动播报</strong></span>
         <i className={ttsSettings.enabled ? "is-on" : ""} />
       </button>
       <div className="pocket-settings-group">

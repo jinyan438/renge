@@ -5,6 +5,7 @@ import { buildSharedRedConversation } from "./pocketXiaohongshuContext";
 import { getPocketContextRecords, normalizePocketHormones, pocketInnerGenerationPrompt, type PocketInnerState, type PocketContextRecord } from "./pocketPhoneInner";
 import { computePocketEmotionSnapshot, effectiveEmotionProfileForGender } from "./pocketEmotionEngine";
 import { pocketMediaPrompt } from "./pocketWechatMedia";
+import { isPocketBreezeTtsActive, loadGlobalPocketTts, resolveContactTtsVoiceId } from "./pocketTts";
 import { formatPocketWechatTime } from "./pocketWechatClock";
 import type { PocketCalendarJump } from "./pocketCalendarState";
 import { pocketMomentContextAllowed, pocketMomentViewerIds, POCKET_MOMENTS_USER_ID } from "./pocketMomentsState";
@@ -816,6 +817,8 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
     return insertWorldBookPromptAtDepth<PocketRequestMessage>([{ role: "system", content: systemPrompt }, ...history], placements.atDepth);
   }
   const activeActor = group ? speaker! : contact;
+  const ttsSettings = loadGlobalPocketTts().settings;
+  const breezeVocalTags = isPocketBreezeTtsActive(ttsSettings, resolveContactTtsVoiceId(activeActor, ttsSettings));
   const activeGender = resolvePocketGender(activeActor.gender, activeActor.personality, activeActor.avatar);
   const selfPublicLine = formatPocketPublicProfile({
     name: activeActor.name,
@@ -863,7 +866,7 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
     }),
     renderPocketPrompt("phone.epistemic", prompts),
     group ? renderPocketPrompt("wechat.groupRules", prompts) : "",
-    pocketMediaPrompt(contact, speaker?.id, prompts),
+    pocketMediaPrompt(contact, speaker?.id, prompts, { breezeVocalTags }),
     pocketInnerGenerationPrompt(group ? speaker!.innerState : contact.innerState, group, prompts, {
       profile: effectiveEmotionProfileForGender(group ? speaker!.emotionProfile : contact.emotionProfile, activeGender),
       personalityText: group ? speaker!.personality : contact.personality,
