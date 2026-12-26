@@ -143,3 +143,12 @@ test("default character and red community prompts forbid identity labels in name
   assert.match(redPeople, /严禁把“高一女生”/);
   assert.match(redPeople, /生成自然的纯姓名（name）和独立昵称（nickname）/);
 });
+
+test("default WeChat prompts encourage spontaneous voice bars without waiting for user requests", () => {
+  const media = POCKET_PROMPTS.find(p => p.id === "wechat.media").defaultText;
+  const output = POCKET_PROMPTS.find(p => p.id === "wechat.output").defaultText;
+  assert.match(media, /不必等对方主动要语音/);
+  assert.match(media, /\[语音:口语化语音内容\]/);
+  assert.match(output, /\[语音:秒数:口语内容\]/);
+  assert.match(output, /不必等对方要求/);
+});

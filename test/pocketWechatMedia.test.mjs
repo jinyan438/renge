@@ -148,8 +148,13 @@ test("voice replies parse flexible formats, estimate omitted duration, preserve 
 
   const state = fixture();
   const basePrompt = pocketMediaPrompt(state.contacts[0]);
-  const breezePrompt = pocketMediaPrompt(state.contacts[0], undefined, undefined, { breezeVocalTags: true });
+  const ttsPrompt = pocketMediaPrompt(state.contacts[0], undefined, undefined, { ttsReady: true });
+  const breezePrompt = pocketMediaPrompt(state.contacts[0], undefined, undefined, { ttsReady: true, breezeVocalTags: true });
+  assert.match(basePrompt, /不必等对方主动要语音/);
+  assert.doesNotMatch(basePrompt, /语音播报已开启/);
   assert.doesNotMatch(basePrompt, /Breeze 语音条声音标签/);
+  assert.match(ttsPrompt, /语音播报已开启/);
+  assert.match(breezePrompt, /语音播报已开启/);
   assert.match(breezePrompt, /Breeze 语音条声音标签/);
   assert.match(breezePrompt, /\[轻笑\]/);
 });

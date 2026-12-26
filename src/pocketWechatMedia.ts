@@ -208,9 +208,17 @@ export function pocketMediaPrompt(
   conversation: PocketConversation,
   speakerId?: string,
   prompts?: PocketPromptOverrides,
-  options?: { breezeVocalTags?: boolean },
+  options?: { ttsReady?: boolean; breezeVocalTags?: boolean },
 ) {
   const pending = conversation.messages.filter(message => message.role === "user" && message.attachment?.kind === "transfer" && message.attachment.status === "pending" && (!message.attachment.recipientId || message.attachment.recipientId === (speakerId || conversation.id)));
-  const base = renderPocketPrompt("wechat.media", prompts, { transfers: pending.length ? `待你处理的用户转账编号：${JSON.stringify(pending.map(message => ({ id: message.id, content: message.content })))}。愿意收款则在 texts 单独发送 [收款:准确编号]，拒收则发送 [退还:准确编号]；仅实际输出此码才会改变收款状态。` : "没有需要你处理的用户转账，不要编造收款或退还编号。" });
-  return options?.breezeVocalTags ? `${base}\n${buildBreezeVoiceBarTagHint()}` : base;
+  const parts = [
+    renderPocketPrompt("wechat.media", prompts, { transfers: pending.length ? `待你处理的用户转账编号：${JSON.stringify(pending.map(message => ({ id: message.id, content: message.content })))}。愿意收款则在 texts 单独发送 [收款:准确编号]，拒收则发送 [退还:准确编号]；仅实际输出此码才会改变收款状态。` : "没有需要你处理的用户转账，不要编造收款或退还编号。" }),
+  ];
+  if (options?.ttsReady) {
+    parts.push("【语音播报已开启】你发出的 [语音:...] 语音条会被对方真实听见声音；只要当下想亲口说、语气有起伏或更适合开口表达，都可以自然主动发语音条，不必等对方开口要。");
+  }
+  if (options?.breezeVocalTags) {
+    parts.push(buildBreezeVoiceBarTagHint());
+  }
+  return parts.join("\n");
 }
