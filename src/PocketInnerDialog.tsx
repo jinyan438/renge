@@ -1,5 +1,6 @@
 import { useState, type CSSProperties, type RefObject } from "react";
-import { Activity, Heart, History, RotateCcw, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { Activity, Heart, History, MapPin, RotateCcw, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { resolvePocketCurrentLifeStatus, type PocketCharacterLife } from "./pocketCharacterLifeState";
 import { POCKET_HORMONES, type PocketInnerEntry } from "./pocketPhoneInner";
 import { pocketDisplayName, resolvePocketGender, safePocketAvatar, type PocketGroupMember } from "./pocketPhoneState";
 import {
@@ -70,6 +71,7 @@ export function PocketPhoneInner({
   history,
   dialogRef,
   nowIso,
+  life,
   onUpdateProfile,
   onClose,
 }: {
@@ -77,6 +79,7 @@ export function PocketPhoneInner({
   history: (PocketInnerEntry & { group?: string })[];
   dialogRef: RefObject<HTMLDivElement | null>;
   nowIso?: string;
+  life?: PocketCharacterLife;
   onUpdateProfile?: (profile: PocketEmotionProfile | undefined) => void;
   onClose: () => void;
 }) {
@@ -93,6 +96,7 @@ export function PocketPhoneInner({
     state?.emotion?.lastAt || state?.updatedAt,
   );
   const effective = effectivePocketPersonality(emotionProfile, person.personality);
+  const lifeStatus = life ? resolvePocketCurrentLifeStatus(life, nowIso || state?.updatedAt || new Date().toISOString(), effective.sleepTime, effective.wakeTime) : undefined;
   const normalizedCycleStart = normalizePocketCycleStart(emotionProfile?.cycleStart);
   const cycleEnabled = gender !== "male" && (emotionProfile?.cycleEnabled ?? !!normalizedCycleStart);
   const cycleParts = normalizedCycleStart ? normalizedCycleStart.split("-") : ["", ""];
@@ -317,6 +321,12 @@ export function PocketPhoneInner({
           </section>
         ) : (
           <>
+            {lifeStatus && (
+              <div className="pocket-inner-life-pill">
+                <MapPin size={12} />
+                <span>{lifeStatus.location ? `${lifeStatus.location} · ` : ""}{lifeStatus.status}</span>
+              </div>
+            )}
             <section className="pocket-inner-monologue"><h4><Heart size={13} />内心独白</h4><p>{state?.monologue || "…"}</p></section>
             <section className="pocket-inner-emotion">
               <h4><Sparkles size={13} />情绪引擎</h4>

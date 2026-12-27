@@ -392,6 +392,21 @@ export function PocketPhoneSettings({ settings, promptOverrides, ttsSettings, ni
             </div>
           </div>
         </div>}
+        <button className="pocket-setting-toggle" type="button" role="switch" aria-label="角色自主生活" aria-checked={!!settings.lifeAuto} onClick={() => onChange({ lifeAuto: !settings.lifeAuto })}>
+          <span><strong>角色自主生活</strong></span>
+          <i className={settings.lifeAuto ? "is-on" : ""} />
+        </button>
+        {settings.lifeAuto && <div className="pocket-settings-proactive-box">
+          <div className="pocket-settings-group">
+            <label htmlFor="pocket-life-interval">生活推进间隔</label>
+            <select id="pocket-life-interval" value={String(settings.lifeIntervalMin ?? 60)} onChange={event => onChange({ lifeIntervalMin: Number(event.target.value) })}>
+              <option value="15">15 分钟</option>
+              <option value="30">30 分钟</option>
+              <option value="60">60 分钟</option>
+              <option value="120">120 分钟</option>
+            </select>
+          </div>
+        </div>}
       </>}
     </SettingsCard>
     <div className="pocket-settings-section-title">外观</div>

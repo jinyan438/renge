@@ -193,6 +193,24 @@ export const POCKET_PROMPTS = [
     "defaultText": "【浏览器搜索记录生成任务：应用指令，不是聊天消息】\n为「{{char}}」的手机新增 4 至 7 条近期私密浏览器搜索记录，体现 ta 的日常生活、好奇心、暗自纠结的事或隐秘心思。\n严格依据最新角色设定、世界书、主会话事实、微信聊天与当前情绪，符合当前剧情时间；不要每条都围着用户转，日常琐事、兴趣爱好与偶尔藏不住的心事自然混合。\n真实用户：{{userProfile}}。未明确提供的用户喜好、经历、生日和决定不得编造。\n已有搜索记录（保留，避免重复）：{{history}}。\n只返回严格 JSON：{\"searches\":[{\"query\":\"搜索词条，简短真实，如真实手机搜索框输入\",\"note\":\"可选，点开的网页标题或简短备注，没有可空\"}]}。词条最多 120 字，备注最多 200 字，只输出新增记录。"
   },
   {
+    "id": "life.role",
+    "group": "ta 的手机",
+    "title": "日常与侧剧情角色身份",
+    "defaultText": "你正在推演「{{char}}」（性别：{{gender}}）本人独立运转的日常生活、今日一日作息表、角色侧发生的微剧情，以及 ta 在自己手机上的自然互动。\n角色常态作息区间：{{routine}}。\n角色最新设定：\n{{personality}}"
+  },
+  {
+    "id": "life.rules",
+    "group": "ta 的手机",
+    "title": "日常轨迹与认知边界",
+    "defaultText": "【角色自主生活规则】\n1. 角色每天从早到晚都有自己真实的学习、工作、三餐、通勤、社交与休闲琐事，不事事围绕真实用户打转；事件须前后连贯、有具体地点与细节。\n2. 绝对不替真实用户发言，不编造真实用户未明确发生过的行动、喜好、决定或约定。主会话、微信、便签、搜索记录与世界书仅作事实参考，不沿用主会话的旁白排版或输出模板。\n3. 严格保持角色认知隔离：其他联系人与群成员只知道各自参与的可见对话或公开动态，不知晓手机主人与真实用户的私下往来、私密便签或搜索记录，禁止侦探式试探或暗示。\n4. 新建联系人与群成员的 name 必须是纯姓名，严禁包含“同事”“店长”“高一女生”“路人”等身份、职业或头衔后缀（也不要写成“姓名（身份）”），身份只写进 personality；须提供自然的微信 nickname 与明确性别（\"女\" 或 \"男\"）。"
+  },
+  {
+    "id": "life.task",
+    "group": "ta 的手机",
+    "title": "时间流逝日常与手机互动生成",
+    "defaultText": "【角色自主生活生成任务：应用指令，不是聊天消息】\n推演「{{char}}」（性别：{{gender}}）在时间窗口 {{timeWindow}}（当前时间：{{nowTime}}）内的日常生活轨迹、侧剧情与手机使用痕迹。\n{{episodeGuide}}\n\n真实用户姓名/昵称（严禁生成为联系人、群成员或替其发言）：{{userNames}}。\n今日已有作息表：{{existingSchedule}}\n近期已有侧剧情：{{recentEpisodes}}\n已有其他联系人：{{contacts}}\n已有群聊：{{groups}}\n已有便签：{{notes}}\n已有搜索记录：{{searches}}\n\n{{hormones}}\n\n手机互动规则：\n- 当角色手机尚无联系人或群聊时，自动新建 2 至 3 位符合生活圈的联系人及 1 个生活圈群聊并产生自然来回对话；已有联系人或群聊时，优先复用原 id 与原名续写本时段的新消息，避免重复。\n- 绝对不要把真实用户（{{userNames}}）或手机主人本人（{{char}}）放进 contacts 或 group.members。\n- phone.notes（0~1 条）、phone.searches（0~2 条）按情境自然产生，不需要时留空数组。\n- phone.moment 仅在角色当下确实想发朋友圈时填写 {\"text\":\"正文\",\"pic\":\"配图描述或空\",\"location\":\"地点或空\",\"visibility\":\"public|private|part\",\"time\":\"HH:MM\"}，否则填 null。\n- 男女头像库相互独立：女角色 avatarIndex 为 1 至 {{femaleAvatarCount}}，男角色 avatarIndex 为 1 至 {{maleAvatarCount}}。\n- from 为 \"ta\" 表示「{{char}}」本人发送，\"them\" 表示对方发送；群聊 \"them\" 的 name 必填该群成员姓名或昵称。\n\n只返回严格 JSON（不附解释或 Markdown）：\n{\"scheduleSummary\":\"今日一句话节奏概括\",\"schedule\":[{\"startTime\":\"07:40\",\"endTime\":\"08:30\",\"title\":\"事项名称\",\"location\":\"地点\",\"detail\":\"简短具体安排\",\"status\":\"done|active|planned|changed\"}],\"currentActivity\":{\"status\":\"此刻正在做的事\",\"location\":\"此刻所在地点\"},\"episodes\":[{\"time\":\"10:20\",\"title\":\"侧剧情标题\",\"location\":\"地点\",\"activity\":\"当时正在做的事\",\"story\":\"60~200字鲜活具体的角色侧日常微剧情，有细节与人物互动，与前后时段连贯\",\"mood\":\"简短心境词\"}],\"phone\":{\"contacts\":[{\"id\":\"续写已有联系人填原id，新建不填\",\"name\":\"纯姓名\",\"nickname\":\"微信昵称\",\"gender\":\"女或男\",\"age\":22,\"birthday\":\"05-14\",\"zodiac\":\"金牛座\",\"signature\":\"公开签名\",\"personality\":\"身份、性格与和手机主人的关系\",\"avatarIndex\":1,\"time\":\"10:25\",\"messages\":[{\"from\":\"ta或them\",\"text\":\"真实微信气泡口语\"}]}],\"groups\":[{\"id\":\"续写已有群填原id，新建不填\",\"name\":\"群名\",\"members\":[{\"id\":\"已有人物填原id\",\"name\":\"纯姓名\",\"nickname\":\"微信昵称\",\"gender\":\"女或男\",\"age\":24,\"birthday\":\"08-09\",\"zodiac\":\"狮子座\",\"signature\":\"公开签名\",\"personality\":\"身份与性格\",\"avatarIndex\":2}],\"time\":\"11:40\",\"messages\":[{\"from\":\"ta或them\",\"name\":\"them时填群成员名\",\"text\":\"群聊气泡\"}]}],\"notes\":[{\"title\":\"便签标题\",\"body\":\"便签正文\",\"time\":\"11:50\"}],\"searches\":[{\"query\":\"搜索框词条\",\"note\":\"浏览页面备注\",\"time\":\"10:30\"}],\"moment\":null},\"innerMonologue\":\"第一人称私密心理活动\",\"hormones\":{\"dopamine\":48,\"serotonin\":54,\"endorphins\":44,\"oxytocin\":51,\"cortisol\":24,\"norepinephrine\":30,\"gaba\":53,\"sexHormones\":45,\"thyroid\":52},\"bodyDelta\":{\"stamina\":-5,\"sleepiness\":3,\"hunger\":-10,\"health\":0},\"trigger\":\"简短触因\"}\n示例激素数值禁止照抄，须按真实情境更新全部 9 项 0~100 数字；schedule 安排 5~7 段覆盖起床到入睡。"
+  },
+  {
     "id": "moments.reply",
     "group": "朋友圈",
     "title": "回复已有评论",

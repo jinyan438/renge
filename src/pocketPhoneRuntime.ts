@@ -43,6 +43,8 @@ export type PocketSessionRuntime = {
   activeOwnerId?: string;
   lastProactiveKey?: string;
   lastIdleProactiveAt?: number;
+  lastLifeStoryKey?: string;
+  lastIdleLifeAt?: number;
   regenerationTargets: Map<string, string>;
   drafts: Record<string, string>;
   errors: Record<string, string>;
@@ -304,6 +306,7 @@ export function commitPocketRootState(
     userProfile: { nickname: string; bio: string; avatarImage: string };
     calendarJump?: PocketCalendarJump;
     syncContext?: PocketContextSync;
+    rootTransform?: (root: PocketState) => PocketState;
   },
 ): { next: PocketState; syncPromise: void | Promise<void> } {
   const previous = stampPocketWechatTimes(ensurePocketWechatClock(readPocketSessionState(sessionId)));
@@ -316,9 +319,10 @@ export function commitPocketRootState(
   const merged = owner
     ? commitCharacterPhoneView(previous, owner.id, resolved)
     : { ...resolved, characterPhones: previous.characterPhones };
+  const transformed = options.rootTransform ? options.rootTransform(merged) : merged;
   const timed = options.calendarJump
-    ? { ...merged, wechatClock: jumpPocketCalendarClock(previous.wechatClock!, options.calendarJump) }
-    : merged;
+    ? { ...transformed, wechatClock: jumpPocketCalendarClock(previous.wechatClock!, options.calendarJump) }
+    : transformed;
   const next = ensurePocketStateUids(stampPocketWechatTimes(recordPocketContextDeletions(previous, syncCharacterPhoneWallets(previous, timed))));
   const warning = writePocketSessionState(sessionId, next);
   const runtime = getPocketSessionRuntime(sessionId);

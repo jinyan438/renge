@@ -3,7 +3,8 @@ import { DEFAULT_POCKET_AVATAR, buildPocketConversation, buildPocketUserBioBlock
 import { buildWorldBookPromptPlacements, insertWorldBookPromptAtDepth, type WorldBook } from "./worldbookUtils";
 import { buildSharedRedConversation } from "./pocketXiaohongshuContext";
 import { getPocketContextRecords, normalizePocketHormones, pocketInnerGenerationPrompt, type PocketInnerState, type PocketContextRecord } from "./pocketPhoneInner";
-import { computePocketEmotionSnapshot, effectiveEmotionProfileForGender } from "./pocketEmotionEngine";
+import { computePocketEmotionSnapshot, effectiveEmotionProfileForGender, effectivePocketPersonality } from "./pocketEmotionEngine";
+import { formatPocketCharacterLifePromptContext } from "./pocketCharacterLifeState";
 import { pocketMediaPrompt } from "./pocketWechatMedia";
 import { isPocketBreezeTtsActive, isPocketTtsReady, loadGlobalPocketTts, resolveContactTtsVoiceId } from "./pocketTts";
 import { formatPocketWechatTime } from "./pocketWechatClock";
@@ -15,7 +16,7 @@ export type PocketContextMessage = {
   role: "user" | "assistant";
   content: string;
   createdAt: string;
-  source?: "wechat" | "xiaohongshu" | "notes" | "moments" | "browser" | "heartbeat" | "roleplay-greeting" | "calendar";
+  source?: "wechat" | "xiaohongshu" | "notes" | "moments" | "browser" | "life" | "heartbeat" | "roleplay-greeting" | "calendar";
   extra?: Record<string, unknown>;
 };
 export type PocketMessageIdentity = {
@@ -26,7 +27,7 @@ export type PocketMessageIdentity = {
   userName: string;
   groupName?: string;
   speakerId?: string;
-  app?: "xiaohongshu" | "notes" | "moments" | "browser";
+  app?: "xiaohongshu" | "notes" | "moments" | "browser" | "life";
   kind?: "inner-monologue";
   phoneOwnerId?: string;
 };
@@ -35,7 +36,7 @@ export type PocketConversationBuilder = (sessionId: string, contact: PocketConve
 
 export function getPocketMessageIdentity(message: Pick<PocketContextMessage, "source" | "extra">): PocketMessageIdentity | null {
   const value = message.extra?.pocketPhone;
-  if (!["wechat", "xiaohongshu", "notes", "moments", "browser"].includes(message.source || "") || !value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (!["wechat", "xiaohongshu", "notes", "moments", "browser", "life"].includes(message.source || "") || !value || typeof value !== "object" || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
   if (![item.contactId, item.messageId, item.contactName, item.userName].every(value => typeof value === "string" && value)) return null;
   return { contactId: item.contactId as string, messageId: item.messageId as string, contactName: item.contactName as string, userName: item.userName as string, contactAvatar: safePocketAvatar(item.contactAvatar),
@@ -45,6 +46,7 @@ export function getPocketMessageIdentity(message: Pick<PocketContextMessage, "so
     ...(message.source === "notes" ? { app: "notes" as const } : {}),
     ...(message.source === "moments" ? { app: "moments" as const } : {}),
     ...(message.source === "browser" ? { app: "browser" as const } : {}),
+    ...(message.source === "life" ? { app: "life" as const } : {}),
     ...(item.kind === "inner-monologue" ? { kind: "inner-monologue" as const } : {}),
     ...(typeof item.phoneOwnerId === "string" ? { phoneOwnerId: item.phoneOwnerId } : {}),
   };
@@ -68,6 +70,7 @@ export function formatPocketContextMessage(message: PocketContextMessage) {
   if (identity.app === "xiaohongshu") return `【小红书 · ${sender}】\n${message.content}`;
   if (identity.app === "notes") return `【便签 · ${identity.contactName}${time}】\n${message.content}`;
   if (identity.app === "browser") return `【浏览器记录 · ${identity.contactName}${time}】\n${message.content}`;
+  if (identity.app === "life") return `【角色日常 · ${identity.contactName}${time}】\n${message.content}`;
   if (identity.app === "moments") {
     const meta = message.extra?.pocketMoment as Record<string, unknown> | undefined;
     const action = meta?.kind === "like" ? "点赞" : meta?.kind === "comment" ? `评论${meta.replyTo ? ` · 回复${meta.replyTo}` : ""}` : "发布";
@@ -89,7 +92,7 @@ export function buildPocketHistoryMessage(message: PocketContextMessage, contact
     role: message.role === "assistant" && identity.speakerId === groupSpeakerId ? "assistant" : "user",
     content: JSON.stringify({ 发言者: message.role === "user" ? identity.userName : identity.contactName, 内容: quotedContent(message) }),
   } : { role: reverse ? message.role === "user" ? "assistant" : "user" : message.role, content: quotedContent(message) };
-  const label = identity?.app === "moments" ? "朋友圈背景资料" : identity?.app === "notes" ? "便签背景资料" : identity?.app === "browser" ? "浏览器搜索记录背景资料" : identity?.app === "xiaohongshu" ? "小红书背景资料" : identity ? "其他微信聊天背景资料" : "主会话背景资料";
+  const label = identity?.app === "moments" ? "朋友圈背景资料" : identity?.app === "notes" ? "便签背景资料" : identity?.app === "browser" ? "浏览器搜索记录背景资料" : identity?.app === "life" ? "角色自身日程与经历背景资料" : identity?.app === "xiaohongshu" ? "小红书背景资料" : identity ? "其他微信聊天背景资料" : "主会话背景资料";
   const speaker = identity ? (message.role === "user" ? identity.userName : identity.contactName) : speakerName;
   return {
     role: "user",
@@ -125,6 +128,7 @@ export function syncPocketContext<T extends PocketContextMessage>(history: T[], 
     ...(!isPocketGroup(contact) && contact.app === "xiaohongshu" ? { app: "xiaohongshu" as const } : {}),
     ...(!isPocketGroup(contact) && contact.app === "notes" ? { app: "notes" as const } : {}),
     ...(!isPocketGroup(contact) && contact.app === "browser" ? { app: "browser" as const } : {}),
+    ...(!isPocketGroup(contact) && contact.app === "life" ? { app: "life" as const } : {}),
     ...(!isPocketGroup(contact) && contact.app === "moments" ? { app: "moments" as const } : {}),
     ...(isPocketGroup(contact) ? { groupName: contact.name, ...(message.speaker ? { speakerId: message.speaker.id } : {}) } : {}),
     ...(message.innerMonologue ? { kind: "inner-monologue" as const, speakerId: message.speaker!.id } : {}),
@@ -313,7 +317,7 @@ function buildAllowedMainMessageIndices<T extends PocketContextMessage>(
   const targetActorIds: string[] = flags.isMoments
     ? momentViewers.filter(Boolean)
     : flags.isOwnerApp
-      ? [!isPocketGroup(contact) ? (contact.phoneOwner?.id || contact.id.replace(/^(?:notes|browser):/, "")) : ""].filter(Boolean)
+      ? [!isPocketGroup(contact) ? (contact.phoneOwner?.id || contact.id.replace(/^(?:notes|browser|life):/, "")) : ""].filter(Boolean)
       : flags.group
         ? (speaker ? [speaker.id] : [])
         : [contact.id];
@@ -500,7 +504,7 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
   const group = isPocketGroup(contact);
 
   const isSyncedUser = !group && Boolean(contact.syncedOwnerId);
-  const isOwnerApp = !group && (contact.app === "notes" || contact.app === "browser");
+  const isOwnerApp = !group && (contact.app === "notes" || contact.app === "browser" || contact.app === "life");
   const isGenerateContacts = !group && contact.id.startsWith("generate-contacts:");
   const isGenerateRecords = !group && contact.id.startsWith("generate:") && !isGenerateContacts;
   const isMoments = !group && contact.app === "moments";
@@ -529,7 +533,7 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
       : "";
 
   const ownerAppId = isOwnerApp
-    ? (contact.phoneOwner?.id || contact.id.replace(/^(?:notes|browser):/, ""))
+    ? (contact.phoneOwner?.id || contact.id.replace(/^(?:notes|browser|life):/, ""))
     : "";
 
   const primaryActorTokens: string[] = group
@@ -690,6 +694,12 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
       return allowedActorIds.has(browserOwnerId);
     }
 
+    if (identity.app === "life") {
+      if (isSyncedUser || isXiaohongshu || isMultiActorMoments || isGenerateContacts || isGenerateRecords || isCharacterPhoneNpc) return false;
+      const lifeOwnerId = identity.phoneOwnerId || identity.contactId.replace(/^life:/, "");
+      return allowedActorIds.has(lifeOwnerId);
+    }
+
     if (identity.app === "xiaohongshu") {
       if (isCharacterPhoneNpc || isGenerateContacts || isGenerateRecords || isTaPhoneNpcMoments) return false;
       return true;
@@ -758,7 +768,7 @@ export function filterPocketConversationHistory<T extends PocketContextMessage>(
   return surviving.filter((_, index) => keepIndices.has(index));
 }
 
-export function buildSharedPocketConversation(contact: PocketConversation, user: PocketPromptUser, history: PocketRequestMessage[], books: WorldBook[], activeBookIds: string[], mode: PocketGenerationMode = "reply", speaker?: PocketGroupMember, prompts?: PocketPromptOverrides, nowIso?: string): PocketRequestMessage[] {
+export function buildSharedPocketConversation(contact: PocketConversation, user: PocketPromptUser, history: PocketRequestMessage[], books: WorldBook[], activeBookIds: string[], mode: PocketGenerationMode = "reply", speaker?: PocketGroupMember, prompts?: PocketPromptOverrides, nowIso?: string, state?: PocketState): PocketRequestMessage[] {
   if (!isPocketGroup(contact) && contact.app === "xiaohongshu") return buildSharedRedConversation(contact, user, history, books, activeBookIds, prompts);
   const group = isPocketGroup(contact);
   if (group && !speaker) throw new Error("请选择发言的群成员。");
@@ -816,6 +826,28 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
     ].filter(Boolean).join("\n\n");
     return insertWorldBookPromptAtDepth<PocketRequestMessage>([{ role: "system", content: systemPrompt }, ...history], placements.atDepth);
   }
+  if (!group && contact.app === "life") {
+    const owner = contact.phoneOwner || contact;
+    const ownerGender = resolvePocketGender(owner.gender, owner.personality, owner.avatar);
+    const effectiveProfile = effectiveEmotionProfileForGender(owner.emotionProfile, ownerGender);
+    const { sleepTime, wakeTime } = effectivePocketPersonality(effectiveProfile, owner.personality);
+    const ownerSnap = owner.innerState?.hormones
+      ? computePocketEmotionSnapshot(owner.innerState.hormones, owner.innerState.emotion, effectiveProfile, nowIso || owner.innerState.updatedAt, owner.personality, owner.innerState.updatedAt)
+      : undefined;
+    const ownerMoodNote = ownerSnap
+      ? `手机主人当前心绪：内心真实情绪「${ownerSnap.inner}」${ownerSnap.masked ? `（外显「${ownerSnap.outer}」）` : ""}，体力 ${ownerSnap.body.stamina}、困倦 ${ownerSnap.body.sleepiness}、饥饿 ${ownerSnap.body.hunger}。`
+      : "";
+    const systemPrompt = [placements.beforeCharacter,
+      renderPocketPrompt("life.role", prompts, { char: owner.name, gender: pocketGenderLabel(ownerGender), routine: `${wakeTime} 起床 ~ ${sleepTime} 入睡`, personality: expand(owner.personality, owner.name) }),
+      owner.nickname ? `手机主人的昵称是「${pocketDisplayName(owner)}」，与「${owner.name}」指同一人物。` : "",
+      ownerMoodNote,
+      user.bio.trim() ? `真实用户「${user.nickname}」的个人简介（禁止替真实用户编造新行为或决定）：\n${user.bio.trim()}` : "",
+      placements.afterCharacter, placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,
+      renderPocketPrompt("life.rules", prompts),
+      renderPocketPrompt("phone.epistemic", prompts),
+    ].filter(Boolean).join("\n\n");
+    return insertWorldBookPromptAtDepth<PocketRequestMessage>([{ role: "system", content: systemPrompt }, ...history], placements.atDepth);
+  }
   const activeActor = group ? speaker! : contact;
   const ttsSettings = loadGlobalPocketTts().settings;
   const preferredVoiceId = resolveContactTtsVoiceId(activeActor, ttsSettings);
@@ -856,9 +888,15 @@ export function buildSharedPocketConversation(contact: PocketConversation, user:
   const pending = mode === "reply" ? getPocketPendingMessages(contact) : [];
   const ownerGender = contact.phoneOwner ? pocketGenderLabel(resolvePocketGender(contact.phoneOwner.gender, contact.phoneOwner.personality, contact.phoneOwner.avatar)) : "";
   const charGender = !group && contact.syncedOwnerId ? "以用户资料为准" : pocketGenderLabel(activeGender);
+  const activeLife = (!group && contact.syncedOwnerId) ? undefined : state?.characterPhones?.[activeActor.id]?.life;
+  const activeRoutine = activeLife ? effectivePocketPersonality(effectiveEmotionProfileForGender(activeActor.emotionProfile, activeGender), activeActor.personality) : undefined;
+  const activeLifeContext = activeLife && activeRoutine
+    ? formatPocketCharacterLifePromptContext(activeActor, activeLife, nowIso || new Date().toISOString(), activeRoutine.sleepTime, activeRoutine.wakeTime)
+    : "";
   const systemPrompt = [
     placements.beforeCharacter, rolePrompt,
     !group && selfHasPublicFields && selfPublicLine ? `你的公开个人资料（双方互相可见）：\n${selfPublicLine}` : "",
+    activeLifeContext,
     placements.afterCharacter,
     contact.phoneOwner ? renderPocketPrompt("character.identity", prompts, { owner: contact.phoneOwner.name, ownerGender, ownerNickname: pocketDisplayName(contact.phoneOwner), char: characterName, charGender, personality: contact.phoneOwner.personality.replace(/\{\{char\}\}/gi, contact.phoneOwner.name).replace(/\{\{user\}\}/gi, contact.phoneOwner.userName || "真实用户"), identityRule: !group && contact.syncedOwnerId ? "当前联系人是真实用户，记录由用户手机实时同步；只按用户资料和已发生的聊天模拟其微信回复，不编造新的经历、重大决定或行为。" : "只以当前联系人或群成员身份回复手机主人，不代替真实用户发言。" }) : "",
     placements.beforeExamples, placements.afterExamples, placements.beforeAuthorNote, placements.afterAuthorNote,

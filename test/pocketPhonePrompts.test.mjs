@@ -6,6 +6,7 @@ import { characterPhoneGenerationPrompt, characterPhoneView, commitCharacterPhon
 import { buildSharedPocketConversation } from "../src/pocketPhoneContext.ts";
 import { pocketNotesConversation, pocketNotesGenerationPrompt } from "../src/pocketNotesState.ts";
 import { pocketBrowserConversation, pocketBrowserGenerationPrompt } from "../src/pocketBrowserState.ts";
+import { pocketCharacterLifeGenerationPrompt, pocketLifeConversation } from "../src/pocketCharacterLife.ts";
 import { pocketMomentsGenerationPrompt, pocketMomentsTask, makePocketMoment } from "../src/pocketMomentsState.ts";
 import { pocketWechatTimePrompt, createPocketWechatClock } from "../src/pocketWechatClock.ts";
 import { buildPocketVoiceCallTaskPrompt } from "../src/pocketWechatCall.ts";
@@ -110,10 +111,12 @@ test("every editable application template reaches the matching generation contex
     ...buildSharedPocketConversation(group, user, [], [], [], "proactive", owner, prompts),
     ...buildSharedPocketConversation(pocketNotesConversation(owner, []), user, [], [], [], "reply", undefined, prompts),
     ...buildSharedPocketConversation(pocketBrowserConversation(owner, []), user, [], [], [], "reply", undefined, prompts),
+    ...buildSharedPocketConversation(pocketLifeConversation(owner), user, [], [], [], "reply", undefined, prompts),
     ...buildSharedPocketConversation(pocketMomentsTask(viewer, [friend], [viewer.id]), user, [], [], [], "reply", undefined, prompts),
     ...[false, true].map(only => ({ content: characterPhoneGenerationPrompt(owner, state, user, only, prompts) })),
     { content: pocketNotesGenerationPrompt(owner, [], user, prompts) },
     { content: pocketBrowserGenerationPrompt(owner, [], user, prompts) },
+    { content: pocketCharacterLifeGenerationPrompt(owner, state, undefined, [user.nickname], { fromIso: new Date(Date.now() - 3600_000).toISOString(), nowIso: new Date().toISOString(), prompts }) },
     ...[false, true].flatMap(self => [undefined, post].flatMap(target => [false, true].map(reply => ({ content: pocketMomentsGenerationPrompt(viewer, [friend], [], self, target, reply, prompts) })))),
     { content: pocketWechatTimePrompt(createPocketWechatClock(), Date.now(), prompts) },
     { content: buildPocketVoiceCallTaskPrompt({ userName: user.nickname, charName: owner.name, mode: "pickup", durationSeconds: 0, nowIso: new Date().toISOString(), prompts }) },

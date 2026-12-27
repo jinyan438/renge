@@ -1,12 +1,14 @@
 import {
   computePocketEmotionSnapshot,
   effectiveEmotionProfileForGender,
+  effectivePocketPersonality,
   finalizePocketEmotionTurn,
   formatPocketMainStoryEmotionContext,
   POCKET_HORMONE_REST,
   type PocketEmotionBody,
   type PocketEmotionRelation,
 } from "./pocketEmotionEngine.ts";
+import { formatPocketMainStoryLifeContext } from "./pocketCharacterLifeState.ts";
 import { requestPocketReply, resolvePocketModel, type PocketProvider } from "./pocketPhoneChat.ts";
 import {
   extractPocketJsonCandidates,
@@ -347,11 +349,20 @@ export function buildMainChatPocketEmotionPrompt(
       inner?.emotion?.lastAt || inner?.updatedAt,
     );
     if (snapshot.cycle.day > 0 && snapshot.cycle.stage) hasActiveCycle = true;
-    return formatPocketMainStoryEmotionContext(
+    const emotionText = formatPocketMainStoryEmotionContext(
       { name: contact.name, nickname: contact.nickname },
       snapshot,
       { latestMonologue: inner?.monologue },
     );
+    const { sleepTime, wakeTime } = effectivePocketPersonality(profile, contact.personality);
+    const lifeText = formatPocketMainStoryLifeContext(
+      { name: contact.name, nickname: contact.nickname },
+      state.characterPhones?.[contact.id]?.life,
+      nowIso,
+      sleepTime,
+      wakeTime,
+    );
+    return lifeText ? `${emotionText}\n${lifeText}` : emotionText;
   });
 
   const cycleHint = hasActiveCycle

@@ -5,6 +5,7 @@ import { RED_CONTEXT_ID } from "./pocketXiaohongshuState";
 import { getPocketContextRecords } from "./pocketPhoneInner";
 import { applyPocketNoteChanges, pocketNotesContextId } from "./pocketNotesState";
 import { applyPocketBrowserChanges, pocketBrowserContextId } from "./pocketBrowserState";
+import { applyPocketLifeChanges, pocketLifeContextId } from "./pocketCharacterLifeState";
 import { applyPocketMomentChanges, pocketMomentsConversation, POCKET_MOMENTS_ID, type PocketMoment } from "./pocketMomentsState";
 import { readPocketSessionState, readRedSessionState, writePocketSessionState, writeRedSessionState } from "./pocketPhoneStorage";
 
@@ -107,16 +108,20 @@ export function applyPocketContextChanges(state: PocketState, changes: PocketCon
     const relevant = changes.filter(change => ids.has(change.contactId));
     const noteChanges = changes.filter(change => change.contactId === pocketNotesContextId(id));
     const browserChanges = changes.filter(change => change.contactId === pocketBrowserContextId(id));
+    const lifeChanges = changes.filter(change => change.contactId === pocketLifeContextId(id));
     const previousNotes = phone.notes || [];
     const previousBrowser = phone.browserHistory || [];
+    const previousLife = phone.life;
     const notes = applyPocketNoteChanges(previousNotes, noteChanges);
     const browserHistory = applyPocketBrowserChanges(previousBrowser, browserChanges);
-    if (!relevant.length && !noteChanges.length && !browserChanges.length) return [id, phone];
+    const life = applyPocketLifeChanges(previousLife, lifeChanges);
+    if (!relevant.length && !noteChanges.length && !browserChanges.length && !lifeChanges.length) return [id, phone];
     const base = { ...emptyPocketState(), contacts: phone.contacts, groups: phone.groups };
     const next = applyPocketContextChanges(base, relevant);
-    if (next === base && notes === previousNotes && browserHistory === previousBrowser) return [id, phone];
+    if (next === base && notes === previousNotes && browserHistory === previousBrowser && life === previousLife) return [id, phone];
     nestedChanged = true;
-    return [id, { ...phone, contacts: next.contacts, groups: next.groups, notes, browserHistory }];
+    const { life: _oldLife, ...restPhone } = phone;
+    return [id, { ...restPhone, contacts: next.contacts, groups: next.groups, notes, browserHistory, ...(life ? { life } : {}) }];
   })) : undefined;
   const next = nestedChanged || moments !== state.moments || deletedContextMessages !== state.deletedContextMessages || contacts.some((contact, index) => contact !== state.contacts[index]) || groups.some((group, index) => group !== state.groups[index])
     ? { ...state, contacts, groups, deletedContextMessages, ...(state.moments ? { moments } : {}), ...(characterPhones ? { characterPhones } : {}) } : state;

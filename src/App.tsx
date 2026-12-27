@@ -237,6 +237,7 @@ import { reversePocketMessage } from "./pocketCharacterPhone";
 import { syncPocketPhoneFromContext } from "./pocketPhoneSync";
 import { syncPocketWechatClock } from "./pocketWechatClockSync";
 import { schedulePocketIdleProactive, schedulePocketProactive } from "./pocketWechatDelivery";
+import { schedulePocketIdleLife, schedulePocketLifeOnTimeAdvance } from "./pocketCharacterLife";
 import { buildMainChatPocketEmotionPrompt, cancelMainChatEmotionSync, injectPocketEmotionConversationContext, syncPocketEmotionFromMainChat } from "./pocketMainEmotionSync";
 import { syncPocketCalendarContext } from "./pocketCalendarState";
 import {
@@ -841,7 +842,7 @@ type ChatMessage = {
   createdAt: string;
   sender?: ChatSenderIdentity;
   attachments?: ChatAttachment[];
-  source?: "heartbeat" | "roleplay-greeting" | "wechat" | "xiaohongshu" | "notes" | "moments" | "browser" | "calendar";
+  source?: "heartbeat" | "roleplay-greeting" | "wechat" | "xiaohongshu" | "notes" | "moments" | "browser" | "life" | "calendar";
   choiceRequest?: ChatChoiceRequest;
   toolVisualization?: ToolVisualization;
   dialogueRewritePending?: boolean;
@@ -3037,7 +3038,7 @@ function normalizeChatMessage(
     ...(attachments.length > 0 ? { attachments } : {}),
     ...(rawMessage.source === "heartbeat" ||
     rawMessage.source === "roleplay-greeting" ||
-    rawMessage.source === "wechat" || rawMessage.source === "xiaohongshu" || rawMessage.source === "notes" || rawMessage.source === "moments" || rawMessage.source === "browser" || rawMessage.source === "calendar"
+    rawMessage.source === "wechat" || rawMessage.source === "xiaohongshu" || rawMessage.source === "notes" || rawMessage.source === "moments" || rawMessage.source === "browser" || rawMessage.source === "life" || rawMessage.source === "calendar"
       ? { source: rawMessage.source }
       : {}),
     ...(role === "assistant" && choiceRequest ? { choiceRequest } : {}),
@@ -14975,9 +14976,10 @@ export function App() {
     const visibleStaged = staged.filter(message =>
       !isTavernHiddenMessage(message) && (message.content.trim() || message.attachments?.length),
     );
+    const phoneState = readPocketSessionState(sessionId);
     const history = filterPocketConversationHistory(visibleStaged, contact, {
       speaker,
-      state: readPocketSessionState(sessionId),
+      state: phoneState,
       excludedMessageIds,
       mainSession: {
         mode: session?.mode,
@@ -15005,7 +15007,7 @@ export function App() {
       const book = card ? resolveSessionCharacterWorldBook(session, card, worldBooks) : null;
       if (book) { books.set(book.id, book); activeIds.add(book.id); }
     }
-    return buildSharedPocketConversation(contact, user, history, filterPromptTemplateSpecialEntries([...books.values()], promptTemplateEnabled), [...activeIds], mode, speaker, prompts, nowIso);
+    return buildSharedPocketConversation(contact, user, history, filterPromptTemplateSpecialEntries([...books.values()], promptTemplateEnabled), [...activeIds], mode, speaker, prompts, nowIso, phoneState);
   };
 
   useEffect(() => {
@@ -15080,12 +15082,13 @@ export function App() {
     const advanced = syncPocketWechatClock(activeChatSessionId, chatMessages);
     // Hydration and session switches only calibrate the clock.
     if (advanced && pocketClockSession.current === activeChatSessionId) {
-      schedulePocketProactive({ sessionId: activeChatSessionId, providers, activeProviderId, userProfile, onBuildConversation: buildPhoneConversation }, advanced);
+      const host = { sessionId: activeChatSessionId, providers, activeProviderId, userProfile, onBuildConversation: buildPhoneConversation };
+      schedulePocketLifeOnTimeAdvance(host, advanced, () => schedulePocketProactive(host, advanced));
     }
     pocketClockSession.current = activeChatSessionId;
   }, [appDataLoaded, activeChatSessionId, chatMessages, chatStatus.status]);
 
-  const pocketIdleEnabled = chatSessions.some(session => session.pocketPhone?.settings.proactiveAuto);
+  const pocketIdleEnabled = chatSessions.some(session => session.pocketPhone?.settings.proactiveAuto || session.pocketPhone?.settings.lifeAuto);
   const pocketIdleHost = { providers, activeProviderId, userProfile, onBuildConversation: buildPhoneConversation };
   const pocketIdleHostRef = useRef(pocketIdleHost);
   pocketIdleHostRef.current = pocketIdleHost;
@@ -15094,13 +15097,18 @@ export function App() {
     let lastSessionId = "";
     const runIdleCheck = () => {
       // Start with the active session, rotating after each request without resetting the timer on navigation.
-      const sessions = chatSessionsRef.current.filter(session => session.pocketPhone?.settings.proactiveAuto);
+      const sessions = chatSessionsRef.current.filter(session => session.pocketPhone?.settings.proactiveAuto || session.pocketPhone?.settings.lifeAuto);
       const previous = sessions.findIndex(session => session.id === lastSessionId);
       const start = previous >= 0 ? previous + 1 : Math.max(0, sessions.findIndex(session => session.id === activeChatSessionIdRef.current));
       for (let i = 0; i < sessions.length; i++) {
-        const { id: sessionId } = sessions[(start + i) % sessions.length];
-        if (schedulePocketIdleProactive({ ...pocketIdleHostRef.current, sessionId })) {
-          lastSessionId = sessionId;
+        const session = sessions[(start + i) % sessions.length];
+        const host = { ...pocketIdleHostRef.current, sessionId: session.id };
+        if (session.pocketPhone?.settings.lifeAuto && schedulePocketIdleLife(host)) {
+          lastSessionId = session.id;
+          return;
+        }
+        if (session.pocketPhone?.settings.proactiveAuto && schedulePocketIdleProactive(host)) {
+          lastSessionId = session.id;
           return;
         }
       }
@@ -16447,7 +16455,8 @@ export function App() {
       ) {
         const advanced = syncPocketWechatClock(sessionId, messages);
         if (advanced && pocketClockSession.current === sessionId) {
-          schedulePocketProactive({ sessionId, ...pocketIdleHostRef.current }, advanced);
+          const host = { sessionId, ...pocketIdleHostRef.current };
+          schedulePocketLifeOnTimeAdvance(host, advanced, () => schedulePocketProactive(host, advanced));
         }
         let latestUserIndex = -1;
         for (let i = assistantIndex - 1; i >= 0; i -= 1) {
@@ -41142,7 +41151,7 @@ export function App() {
                       )
                     : null;
                 const messageName =
-                  (pocketIdentity ? `${pocketIdentity.app === "moments" ? "朋友圈" : pocketIdentity.app === "notes" ? "便签" : pocketIdentity.app === "browser" ? "浏览器" : pocketIdentity.app === "xiaohongshu" ? "小红书" : "微信"} · ${pocketIdentity.groupName ? `${pocketIdentity.groupName} · ` : ""}${message.role === "user" ? pocketIdentity.app ? pocketIdentity.userName : `${pocketIdentity.userName} → ${pocketIdentity.contactName}` : pocketIdentity.contactName}` : "") || tavernMessageName || (message.role === "user"
+                  (pocketIdentity ? `${pocketIdentity.app === "moments" ? "朋友圈" : pocketIdentity.app === "notes" ? "便签" : pocketIdentity.app === "browser" ? "浏览器" : pocketIdentity.app === "life" ? "日常" : pocketIdentity.app === "xiaohongshu" ? "小红书" : "微信"} · ${pocketIdentity.groupName ? `${pocketIdentity.groupName} · ` : ""}${message.role === "user" ? pocketIdentity.app ? pocketIdentity.userName : `${pocketIdentity.userName} → ${pocketIdentity.contactName}` : pocketIdentity.contactName}` : "") || tavernMessageName || (message.role === "user"
                     ? getChatSenderName(messageSender, personas, userProfile)
                     : chatMode === "roleplay" && activeSessionRoleplayCard
                       ? activeSessionRoleplayCard.name
@@ -41542,7 +41551,9 @@ export function App() {
                       ? "便签"
                       : id?.app === "browser"
                         ? "浏览器"
-                        : id?.app === "xiaohongshu"
+                        : id?.app === "life"
+                          ? "日常"
+                          : id?.app === "xiaohongshu"
                           ? "小红书"
                           : id?.kind === "inner-monologue"
                             ? "心绪"

@@ -95,7 +95,7 @@ export function parsePocketStoryTime(content: string, base: string): string | un
 export function updatePocketStoryClock(clock: PocketWechatClock, messages: PocketStoryMessage[], realNow = Date.now()): PocketWechatClock {
   let storyTime = clock.initialTime; let storyKey: string | undefined;
   for (const message of messages) {
-    if (["wechat", "xiaohongshu", "notes", "moments", "browser"].includes(message.source || "") || message.outputStatus === "running" || message.extra?.tavernIsHidden || message.extra?.tavernIsSystem) continue;
+    if (["wechat", "xiaohongshu", "notes", "moments", "browser", "life"].includes(message.source || "") || message.outputStatus === "running" || message.extra?.tavernIsHidden || message.extra?.tavernIsSystem) continue;
     const parsed = parsePocketStoryTime(message.content, storyTime);
     if (!parsed) continue;
     storyTime = parsed; storyKey = JSON.stringify([message.id, parsed]);
@@ -138,8 +138,11 @@ export function stampPocketWechatTimes(state: PocketState): PocketState {
   let changed = wallet !== state.wallet || contacts.some((contact, index) => contact !== state.contacts[index]) || groups.some((group, index) => group !== state.groups[index]);
   const characterPhones = state.characterPhones ? Object.fromEntries(Object.entries(state.characterPhones).map(([id, phone]) => {
     const contacts = phone.contacts.map(stampConversation); const groups = phone.groups.map(stampConversation); const wallet = stampWallet(phone.wallet);
-    if (wallet === phone.wallet && contacts.every((contact, index) => contact === phone.contacts[index]) && groups.every((group, index) => group === phone.groups[index])) return [id, phone];
-    changed = true; return [id, { ...phone, contacts, groups, wallet }];
+    const episodes = phone.life?.episodes.map(episode => episode.wechatTime ? episode : { ...episode, wechatTime: wechatTime(episode.createdAt) });
+    const lifeChanged = !!(episodes && phone.life && episodes.some((episode, index) => episode !== phone.life!.episodes[index]));
+    if (!lifeChanged && wallet === phone.wallet && contacts.every((contact, index) => contact === phone.contacts[index]) && groups.every((group, index) => group === phone.groups[index])) return [id, phone];
+    changed = true;
+    return [id, { ...phone, contacts, groups, wallet, ...(lifeChanged && phone.life && episodes ? { life: { ...phone.life, episodes } } : {}) }];
   })) : undefined;
   return changed ? { ...state, contacts, groups, wallet, ...(characterPhones ? { characterPhones } : {}) } : state;
 }
