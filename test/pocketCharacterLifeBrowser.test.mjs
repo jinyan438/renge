@@ -79,7 +79,21 @@ function makeLifeJson(run) {
         mood: "惬意",
       },
     ],
-    phone: { contacts: [], groups: [], notes: [], searches: [], moment: null },
+    proactiveToUser: {
+      time: "14:40",
+      texts: ["刚送完花束，我在街角咖啡歇口气呢"],
+    },
+    phone: {
+      contacts: [{
+        name: "小月（女朋友）",
+        personality: "主角",
+        messages: [{ from: "them", text: "绝不该出现的代回" }],
+      }],
+      groups: [],
+      notes: [],
+      searches: [],
+      moment: null,
+    },
     innerMonologue: "下午终于能喘口气了，有点想问问小月在干嘛。",
     hormones: { dopamine: 60, serotonin: 70, endorphins: 56, oxytocin: 60, cortisol: 16, norepinephrine: 28, gaba: 64, sexHormones: 46, thyroid: 56 },
     bodyDelta: { stamina: -10, sleepiness: 6, hunger: 12, health: 0 },
@@ -201,12 +215,18 @@ try {
   await button("跳转到选定时间").click();
   await phone.locator(".pocket-calendar-feedback").waitFor();
 
-  // Wait for life update + chained proactive chat
+  // Wait for life update + unilateral proactive message (no second proactive call needed)
   await phone.locator(".pocket-island.has-notice").filter({ hasText: "街角咖啡" }).waitFor();
   const savedAfterJump = await read();
   assert.equal(savedAfterJump.characterPhones[owner.id].life.episodes.length, 2);
   assert.equal(savedAfterJump.characterPhones[owner.id].life.currentActivity.location, "街角咖啡");
   assert.ok(lifeRun >= 2);
+  // Protagonist must never be duplicated in character's phone contacts or replied to automatically.
+  const ownerNpcs = savedAfterJump.characterPhones[owner.id].contacts;
+  assert.equal(ownerNpcs.some(c => c.name.includes("小月")), false);
+  assert.equal(savedAfterJump.contacts[0].messages.some(m => m.content.includes("绝不该出现的代回")), false);
+  assert.equal(savedAfterJump.contacts[0].messages.filter(m => m.role === "assistant").length, 1);
+  assert.equal(savedAfterJump.contacts[0].messages.filter(m => m.role === "user").length, 0);
 
   // Inner dialog shows live life status pill
   await phone.locator(".pocket-island.has-notice").click();

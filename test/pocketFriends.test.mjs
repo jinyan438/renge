@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { availablePocketFriends, isIdentityLabelName, mergePocketFriends, parsePocketFriends, pocketCardSources, pocketFriendBatches, pocketFriendGenerationMessages } from "../src/pocketFriendGeneration.ts";
+import { availablePocketFriends, isIdentityLabelName, mergePocketFriends, parsePocketFriends, pocketCardSources, pocketFriendBatches, pocketFriendGenerationMessages, stripIdentityFromName } from "../src/pocketFriendGeneration.ts";
 import { changedPocketLibraryContacts, mergePocketLibraryContacts, POCKET_FRIEND_LIBRARY_KEY, readPocketFriendLibrary, writePocketFriendLibrary } from "../src/pocketFriendLibrary.ts";
 import { emptyPocketState, makePocketContact, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, resetPocketContactChat } from "../src/pocketPhoneState.ts";
 import { requestPocketFriends } from "../src/pocketFriendRequest.ts";
@@ -198,9 +198,11 @@ test("friend recognition prompt forbids identity labels in names and requires ge
 });
 
 test("isIdentityLabelName distinguishes identity labels from real names", () => {
-  for (const label of ["高一女生", "黑衣男子", "花店店员", "班主任", "主神空间新人", "神秘少女", "路人甲"]) {
+  for (const label of ["高一女生", "黑衣男子", "花店店员", "班主任", "主神空间新人", "神秘少女", "路人甲", "主角", "男朋友", "女朋友", "恋人", "老公", "老婆"]) {
     assert.equal(isIdentityLabelName(label), true, `expected ${label} to be detected as an identity label`);
   }
+  assert.deepEqual(stripIdentityFromName("小月（女朋友）"), { name: "小月", extractedIdentity: "女朋友" });
+  assert.deepEqual(stripIdentityFromName("林风（主角）"), { name: "林风", extractedIdentity: "主角" });
   for (const realName of ["阿禾", "林霖", "林风", "白露", "季北", "高明", "沈枝", "顾晚晴", "小满", "林姐", "周哥", "Alice"]) {
     assert.equal(isIdentityLabelName(realName), false, `expected ${realName} not to be flagged as an identity label`);
   }

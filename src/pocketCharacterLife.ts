@@ -9,10 +9,11 @@ import { makePocketGroup, pocketGroupMember } from "./pocketPhoneGroup.ts";
 import { extractPocketJsonCandidates, parsePocketHormoneFields, parsePocketSemanticEmotionDelta, pocketHormoneUpdatePrompt, type PocketInnerState } from "./pocketPhoneInner.ts";
 import { loadGlobalPocketPrompts } from "./pocketPhonePromptStorage.ts";
 import { renderPocketPrompt, type PocketPromptOverrides } from "./pocketPhonePrompts.ts";
-import { abortPocketTask, commitPocketRootState, getPocketSessionRuntime, runPocketTask, setPocketRuntimeError } from "./pocketPhoneRuntime.ts";
-import { generatePocketUid, makePocketContact, normalizePocketAge, normalizePocketBirthday, normalizePocketSignature, normalizePocketZodiac, pickPocketAvatarForGender, pocketDisplayName, pocketGenderLabel, pocketId, pocketStorageKey, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, resolvePocketGender, type PocketCharacterPhone, type PocketContact, type PocketGroupMember, type PocketMessage, type PocketRequestMessage, type PocketState } from "./pocketPhoneState.ts";
+import { abortPocketTask, commitPocketRootState, getPocketSessionRuntime, notifyPocketProactiveMessage, runPocketTask, setPocketRuntimeError } from "./pocketPhoneRuntime.ts";
+import { generatePocketUid, getPocketPendingMessages, makePocketContact, normalizePocketAge, normalizePocketBirthday, normalizePocketSignature, normalizePocketZodiac, pickPocketAvatarForGender, pocketDisplayName, pocketGenderLabel, pocketId, pocketStorageKey, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS, resolvePocketGender, type PocketCharacterPhone, type PocketContact, type PocketGroupMember, type PocketMessage, type PocketRequestMessage, type PocketState } from "./pocketPhoneState.ts";
 import { readPocketSessionState } from "./pocketPhoneStorage.ts";
 import { ensurePocketWechatClock, formatPocketWechatTime, pocketWechatNow, pocketWechatTimePrompt, type PocketWechatClock } from "./pocketWechatClock.ts";
+import { applyPocketTransferReplies, pocketMessagePreview, pocketReplyMessages } from "./pocketWechatMedia.ts";
 import type { PocketPhoneUser } from "./pocketCharacterPhone.ts";
 import {
   MAX_EPISODES,
@@ -47,6 +48,192 @@ const isObject = (value: unknown): value is Record<string, unknown> => !!value &
 const validIso = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
 const identity = (name: string) => name.normalize("NFKC").trim().toLocaleLowerCase();
 
+const GENERIC_PROTAGONIST_NAMES = new Set([
+  "我", "你", "用户", "玩家", "主角", "男主", "女主", "男主角", "女主角",
+  "小小的我", "对方", "真实用户", "玩家本人",
+  "user", "player", "protagonist", "{{user}}", "<user>",
+]);
+const PROTAGONIST_PERSONALITY_RE = /(?:真实用户|玩家本人|主会话主角|故事主角|本剧主角|男主角|女主角|主角本人|双向同步|\{\{user\}\}|<user>)/i;
+const BIO_NAME_RE = /(?:^|[\n，。；;\s])(?:姓名|名字|本名|真名|昵称|称呼|我是|我叫|名叫)\s*[:：为是]?\s*([^\s，。；;,、\n（(【\[]{1,16})/g;
+const TRAILING_PAREN_RE = /\s*[（(【\[][^（）()【\]]+[)）】\]]\s*$/;
+
+function stripAllTrailingParens(raw: string): string {
+  let current = raw.trim();
+  while (TRAILING_PAREN_RE.test(current)) {
+    const next = current.replace(TRAILING_PAREN_RE, "").trim();
+    if (!next || next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isQuietHoursForLife(nowIso: string, quietStart?: string, quietEnd?: string): boolean {
+  if (!quietStart || !quietEnd || quietStart === quietEnd) return false;
+  const date = new Date(Number.isFinite(Date.parse(nowIso)) ? nowIso : Date.now());
+  return isRoutineNight(date, quietStart, quietEnd);
+}
+
+function proactiveCountOnDay(contact: PocketContact, nowIso: string): number {
+  const sent = contact.proactive;
+  return sent && new Date(sent.lastAt).toDateString() === new Date(nowIso).toDateString() ? sent.count : 0;
+}
+
+export function collectPocketProtagonistNames(options: {
+  userProfile?: Pick<PocketPhoneUser, "nickname" | "bio">;
+  settingsNickname?: string;
+  view?: PocketState;
+  owner?: Pick<PocketContact, "name" | "nickname">;
+  contextMessages?: PocketRequestMessage[];
+}): string[] {
+  const collected = new Set<string>();
+  const ownerNorms = new Set(
+    [options.owner?.name, options.owner?.nickname]
+      .filter((value): value is string => typeof value === "string" && !!value.trim())
+      .map(identity),
+  );
+  const add = (value: unknown) => {
+    if (typeof value !== "string") return;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === "系统提示词" || trimmed === "助手") return;
+    if (ownerNorms.has(identity(trimmed))) return;
+    collected.add(trimmed);
+  };
+
+  add(options.userProfile?.nickname);
+  add(options.settingsNickname);
+  for (const contact of options.view?.contacts || []) {
+    if (contact.syncedOwnerId) {
+      add(contact.name);
+      add(contact.nickname);
+    }
+  }
+
+  const bio = options.userProfile?.bio || "";
+  if (bio.trim()) {
+    BIO_NAME_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = BIO_NAME_RE.exec(bio)) !== null) {
+      const candidate = match[1]?.trim();
+      if (candidate && candidate.length <= 16 && !/^(?:一个|一名|一位|喜欢|讨厌|正在|今年|来自|性格|温柔|高冷|开朗)$/.test(candidate)) {
+        add(candidate);
+      }
+    }
+  }
+
+  for (const msg of options.contextMessages || []) {
+    if (typeof msg.content !== "string" || !msg.content.includes("【主会话背景资料】")) continue;
+    const jsonLine = msg.content.split("\n").slice(1).join("\n").trim();
+    if (!jsonLine) continue;
+    try {
+      const parsed = JSON.parse(jsonLine) as Record<string, unknown>;
+      if (parsed?.["原始身份"] === "user" && typeof parsed["发言者"] === "string") {
+        add(parsed["发言者"]);
+      }
+    } catch { /* Ignore non-JSON background entries. */ }
+  }
+
+  return [...collected];
+}
+
+function buildExcludedUserSet(userNames: string[], view: PocketState): Set<string> {
+  const excluded = new Set<string>(GENERIC_PROTAGONIST_NAMES);
+  const addNameVariants = (raw: unknown) => {
+    if (typeof raw !== "string" || !raw.trim()) return;
+    const trimmed = raw.trim();
+    excluded.add(identity(trimmed));
+    const stripped = stripIdentityFromName(trimmed).name;
+    if (stripped) excluded.add(identity(stripped));
+    const base = stripAllTrailingParens(trimmed);
+    if (base) excluded.add(identity(base));
+  };
+  for (const name of userNames) addNameVariants(name);
+  for (const contact of view.contacts) {
+    if (contact.syncedOwnerId) {
+      addNameVariants(contact.name);
+      addNameVariants(contact.nickname);
+    }
+  }
+  return excluded;
+}
+
+export function isProtagonistPersonEntry(
+  entry: { id?: unknown; name?: unknown; nickname?: unknown; personality?: unknown },
+  excludedUsers: ReadonlySet<string>,
+  ownerId: string,
+  syncedIds: ReadonlySet<string>,
+): boolean {
+  if (typeof entry.id === "string" && entry.id) {
+    if (entry.id === ownerId || entry.id === "pocket:real-user" || syncedIds.has(entry.id)) return true;
+  }
+
+  const checkName = (raw: unknown) => {
+    if (typeof raw !== "string" || !raw.trim()) return false;
+    const trimmed = raw.trim();
+    const candidates = [trimmed, stripIdentityFromName(trimmed).name, stripAllTrailingParens(trimmed)];
+    return candidates.some(candidate => candidate && excludedUsers.has(identity(candidate)));
+  };
+  if (checkName(entry.name) || checkName(entry.nickname)) return true;
+
+  if (typeof entry.personality === "string" && entry.personality.trim()) {
+    const personality = entry.personality;
+    if (PROTAGONIST_PERSONALITY_RE.test(personality)) return true;
+    for (const userName of excludedUsers) {
+      if (userName.length < 2 || GENERIC_PROTAGONIST_NAMES.has(userName)) continue;
+      const explicitAliasRe = new RegExp(`(?:^|[，。；;\\s（(])(?:即|就是|本名|真名|原名)\\s*${escapeRegExp(userName)}(?:本人|[，。；;\\s）)]|$)`, "i");
+      if (explicitAliasRe.test(personality)) return true;
+    }
+  }
+  return false;
+}
+
+function extractProactiveToUserSpec(
+  data: Record<string, unknown>,
+  phoneData: Record<string, unknown>,
+  fallback: { timeHint?: unknown; texts: string[] } | null,
+): { timeHint?: unknown; texts: string[] } | null {
+  const raw = data.proactiveToUser ?? data.messageToUser ?? phoneData.proactiveToUser ?? phoneData.messageToUser;
+  const cleanTexts = (items: unknown[]): string[] => {
+    const out: string[] = [];
+    for (const item of items) {
+      if (typeof item === "string" && item.trim()) {
+        out.push(item.trim().slice(0, 2000));
+      } else if (isObject(item) && typeof item.text === "string" && item.text.trim()) {
+        if (item.from === "them") continue;
+        out.push(item.text.trim().slice(0, 2000));
+      }
+      if (out.length >= 4) break;
+    }
+    return out;
+  };
+
+  if (raw !== undefined && raw !== null) {
+    if (typeof raw === "string" && raw.trim()) {
+      return { texts: [raw.trim().slice(0, 2000)] };
+    }
+    if (Array.isArray(raw)) {
+      const texts = cleanTexts(raw);
+      return texts.length ? { texts } : null;
+    }
+    if (isObject(raw)) {
+      const timeHint = raw.time;
+      const list = Array.isArray(raw.texts) ? raw.texts
+        : Array.isArray(raw.messages) ? raw.messages
+          : typeof raw.text === "string" ? [raw.text]
+            : typeof raw.message === "string" ? [raw.message]
+              : [];
+      const texts = cleanTexts(list);
+      return texts.length ? { timeHint, texts } : null;
+    }
+    return null;
+  }
+
+  return fallback && fallback.texts.length ? fallback : null;
+}
+
 function daySegment(iso: string): string {
   const hour = new Date(Number.isFinite(Date.parse(iso)) ? iso : Date.now()).getHours();
   if (hour < 6) return "late-night";
@@ -63,9 +250,9 @@ export function pocketCharacterLifeGenerationPrompt(
   view: PocketState,
   life: PocketCharacterLife | undefined,
   userNames: string[],
-  options: { fromIso: string; nowIso: string; prompts?: PocketPromptOverrides },
+  options: { fromIso: string; nowIso: string; prompts?: PocketPromptOverrides; rootOwner?: PocketContact },
 ): string {
-  const { fromIso, nowIso, prompts } = options;
+  const { fromIso, nowIso, prompts, rootOwner } = options;
   const elapsedMin = Math.max(0, Math.round((Date.parse(nowIso) - Date.parse(fromIso)) / 60_000));
   const gender = pocketGenderLabel(resolvePocketGender(owner.gender, owner.personality, owner.avatar));
   const todayKey = pocketLifeDateKey(nowIso);
@@ -80,6 +267,11 @@ export function pocketCharacterLifeGenerationPrompt(
     location: ep.location,
     story: ep.story,
   })));
+  const mirroredProtagonist = view.contacts.find(contact => contact.syncedOwnerId);
+  const rawProtagonistMsgs = rootOwner
+    ? rootOwner.messages.slice(-4).map(m => ({ from: m.role === "assistant" ? "ta" : "protagonist", text: m.content }))
+    : (mirroredProtagonist?.messages || []).slice(-4).map(m => ({ from: m.role === "user" ? "ta" : "protagonist", text: m.content }));
+  const protagonistRecent = rawProtagonistMsgs.length ? JSON.stringify(rawProtagonistMsgs) : "暂无近期消息";
   const contacts = JSON.stringify(view.contacts.filter(contact => !contact.syncedOwnerId).map(contact => ({
     id: contact.id,
     name: contact.name,
@@ -106,6 +298,7 @@ export function pocketCharacterLifeGenerationPrompt(
     episodeGuide,
     existingSchedule,
     recentEpisodes,
+    protagonistRecent,
     userNames: JSON.stringify(userNames.filter(Boolean)),
     contacts,
     groups,
@@ -157,24 +350,24 @@ export function applyPocketCharacterLifeGeneration(
     rootMoments?: PocketState["moments"];
     userProfile?: PocketPhoneUser;
     rootForMomentActors?: PocketState;
+    rootOwner?: PocketContact;
+    allowProactive?: boolean;
   },
 ): {
   nextView: PocketState;
   updatedOwnerInnerState?: PocketInnerState;
   addedEpisodes: PocketLifeEpisode[];
   traces: PocketLifeTrace[];
+  proactiveMessages: PocketMessage[];
 } {
-  const { owner, userNames, fromIso, nowIso, storyKey } = options;
+  const { owner, userNames, fromIso, nowIso, storyKey, rootOwner, allowProactive = true } = options;
   const data = parseLifePayload(raw);
   const createdAt = new Date().toISOString();
   const todayKey = pocketLifeDateKey(nowIso);
   const previousLife = view.life || { episodes: [] };
 
-  const excludedUsers = new Set(
-    [...userNames, "我", "用户", "user", "{{user}}", ...view.contacts.filter(c => c.syncedOwnerId).flatMap(c => [c.name, c.nickname || ""])]
-      .filter(Boolean)
-      .map(identity),
-  );
+  const excludedUsers = buildExcludedUserSet(userNames, view);
+  const syncedIds = new Set(view.contacts.filter(c => c.syncedOwnerId).map(c => c.id));
   const ownerNames = new Set([owner.name, owner.nickname || "", "{{char}}"].filter(Boolean).map(identity));
   const excluded = new Set([...excludedUsers, ...ownerNames]);
 
@@ -260,11 +453,17 @@ export function applyPocketCharacterLifeGeneration(
   for (const group of view.groups) for (const member of group.members) if (member.uid) usedUids.add(member.uid);
 
   const traceEntries: Array<{ wechatTime: string; trace: PocketLifeTrace }> = [];
-  const contacts = [...view.contacts];
+  const autoContactLabel = `${owner.name}的联系人`;
+  const contacts = view.contacts.filter(contact => {
+    if (contact.syncedOwnerId) return true;
+    if (contact.sourceLabel !== autoContactLabel) return true;
+    return !isProtagonistPersonEntry(contact, excludedUsers, owner.id, syncedIds);
+  });
   const groups = [...view.groups];
   let notes = [...(view.notes || [])];
   let browserHistory = [...(view.browserHistory || [])];
   let moments = [...(view.moments || [])];
+  let fallbackProactive: { timeHint?: unknown; texts: string[] } | null = null;
 
   // Contacts & private chats
   const rawContacts = Array.isArray(phoneData.contacts) ? phoneData.contacts.slice(0, 6) : [];
@@ -274,9 +473,29 @@ export function applyPocketCharacterLifeGeneration(
     const rawName = typeof entry.name === "string" ? entry.name : "";
     const strippedName = stripIdentityFromName(rawName);
     const name = strippedName.name.slice(0, 30);
-    if (!name) continue;
     const strippedNick = typeof entry.nickname === "string" ? stripIdentityFromName(entry.nickname) : undefined;
     const nickname = strippedNick ? strippedNick.name.slice(0, 30) : "";
+
+    // Block any attempt to create/update the protagonist as a separate contact.
+    // Never keep simulated protagonist replies ("them"); only salvage leading
+    // unilateral "ta" messages as a fallback proactive message candidate.
+    if (isProtagonistPersonEntry(entry, excludedUsers, owner.id, syncedIds)) {
+      if (!fallbackProactive && Array.isArray(entry.messages)) {
+        const leadingTaTexts: string[] = [];
+        for (const msg of entry.messages) {
+          if (!isObject(msg) || typeof msg.text !== "string" || !msg.text.trim()) continue;
+          if (msg.from === "them") break;
+          if (msg.from === "ta") leadingTaTexts.push(msg.text.trim().slice(0, 2000));
+          if (leadingTaTexts.length >= 3) break;
+        }
+        if (leadingTaTexts.length) {
+          fallbackProactive = { timeHint: entry.time, texts: leadingTaTexts };
+        }
+      }
+      continue;
+    }
+
+    if (!name) continue;
     if (excluded.has(identity(name)) || (nickname && excluded.has(identity(nickname)))) continue;
 
     const existingIndex = typeof entry.id === "string" && entry.id
@@ -356,13 +575,14 @@ export function applyPocketCharacterLifeGeneration(
       const memberName = strippedMemberName.name.slice(0, 30);
       const strippedMemberNick = typeof mObj.nickname === "string" ? stripIdentityFromName(mObj.nickname) : undefined;
       const nickname = strippedMemberNick ? strippedMemberNick.name.slice(0, 30) : "";
+      if (isProtagonistPersonEntry(mObj, excludedUsers, owner.id, syncedIds)) continue;
       if (!memberName || excluded.has(identity(memberName)) || (nickname && excluded.has(identity(nickname)))) continue;
 
       const people = [...contacts.filter(c => !c.syncedOwnerId), ...groups.flatMap(g => g.members), ...members];
       const known = typeof mObj.id === "string" && mObj.id
         ? people.find(p => p.id === mObj.id)
         : people.find(p => [p.name, p.nickname || ""].some(n => identity(n) === identity(memberName)));
-      if (known && (excluded.has(identity(known.name)) || (known.nickname && excluded.has(identity(known.nickname))))) continue;
+      if (known && (isProtagonistPersonEntry(known, excludedUsers, owner.id, syncedIds) || excluded.has(identity(known.name)) || (known.nickname && excluded.has(identity(known.nickname))))) continue;
 
       let profile: PocketGroupMember;
       if (known) {
@@ -411,7 +631,9 @@ export function applyPocketCharacterLifeGeneration(
       if (rawMsg.from === "ta") {
         parsedMsgs.push({ role: "user", text: rawMsg.text.trim().slice(0, 2000) });
       } else {
-        const speakerName = typeof rawMsg.name === "string" ? stripIdentityFromName(rawMsg.name).name : "";
+        const rawSpeakerName = typeof rawMsg.name === "string" ? rawMsg.name : "";
+        if (rawSpeakerName && isProtagonistPersonEntry({ name: rawSpeakerName }, excludedUsers, owner.id, syncedIds)) continue;
+        const speakerName = rawSpeakerName ? stripIdentityFromName(rawSpeakerName).name : "";
         const matches = speakerName ? members.filter(m => [m.name, m.nickname || ""].some(n => identity(n) === identity(speakerName))) : [];
         if (matches.length !== 1) continue;
         parsedMsgs.push({ role: "assistant", text: rawMsg.text.trim().slice(0, 2000), speaker: matches[0] });
@@ -534,6 +756,58 @@ export function applyPocketCharacterLifeGeneration(
     }
   }
 
+  // Unilateral proactive messages from owner to the real protagonist (never fabricate user replies).
+  const proactiveMessages: PocketMessage[] = [];
+  const proactiveSpec = allowProactive ? extractProactiveToUserSpec(data, phoneData, fallbackProactive) : null;
+  if (proactiveSpec && proactiveSpec.texts.length) {
+    const baseOwner = rootOwner || owner;
+    const hasPendingUser = getPocketPendingMessages(baseOwner).length > 0;
+    let replyAnchor = "";
+    if (hasPendingUser) {
+      let lastAssistantIdx = -1;
+      baseOwner.messages.forEach((msg, idx) => { if (msg.role === "assistant") lastAssistantIdx = idx; });
+      replyAnchor = lastAssistantIdx >= 0 ? (baseOwner.messages[lastAssistantIdx].replyContextMessageId ?? "") : "";
+    } else {
+      replyAnchor = baseOwner.messages.at(-1)?.id || "";
+    }
+    const recentSelfTexts = new Set(
+      baseOwner.messages
+        .slice(-10)
+        .filter(msg => msg.role === "assistant")
+        .map(msg => msg.content.trim()),
+    );
+    const dedupedTexts = proactiveSpec.texts.filter(text => !recentSelfTexts.has(text.trim()));
+    if (dedupedTexts.length) {
+      const baseTime = resolveWindowIso(proactiveSpec.timeHint, 0.9, fromIso, nowIso);
+      const timestamps = assignStaggeredTimestamps(baseTime, dedupedTexts.length, nowIso);
+      const roundId = pocketId();
+      dedupedTexts.forEach((text, idx) => {
+        const built = pocketReplyMessages([text], createdAt, replyAnchor);
+        for (const msg of built) {
+          msg.roundId = roundId;
+          msg.wechatTime = timestamps[idx] || baseTime;
+          proactiveMessages.push(msg);
+        }
+      });
+      if (proactiveMessages.length) {
+        const mirroredUser = view.contacts.find(c => c.syncedOwnerId);
+        const protagonistName = mirroredUser
+          ? pocketDisplayName(mirroredUser)
+          : (options.userProfile?.nickname?.trim() || userNames.find(name => name.trim()) || "主角");
+        traceEntries.push({
+          wechatTime: proactiveMessages.at(-1)!.wechatTime || baseTime,
+          trace: {
+            kind: "chat",
+            targetId: owner.id,
+            targetName: protagonistName,
+            preview: pocketMessagePreview(proactiveMessages.at(-1)!),
+            count: proactiveMessages.length,
+          },
+        });
+      }
+    }
+  }
+
   // Attach traces to the nearest added episode in time.
   const episodesWithTraces = addedEpisodes.map(ep => ({ ...ep, traces: [...(ep.traces || [])] }));
   if (episodesWithTraces.length && traceEntries.length) {
@@ -608,6 +882,7 @@ export function applyPocketCharacterLifeGeneration(
     updatedOwnerInnerState,
     addedEpisodes: uniqueAdded,
     traces: traceEntries.map(item => item.trace),
+    proactiveMessages,
   };
 }
 
@@ -709,14 +984,14 @@ export async function runSinglePocketCharacterLife(
   ownerId: string,
   signal: AbortSignal,
   options: { fromIso?: string; storyKey?: string; prompts?: PocketPromptOverrides; manual?: boolean } = {},
-): Promise<boolean> {
+): Promise<{ ran: boolean; sentProactive: boolean }> {
   const root = ensurePocketWechatClock(readPocketSessionState(host.sessionId));
   const owner = root.contacts.find(c => c.id === ownerId);
-  if (!owner || owner.app || owner.syncedOwnerId) return false;
+  if (!owner || owner.app || owner.syncedOwnerId) return { ran: false, sentProactive: false };
   const { provider, modelId } = resolvePocketModel(host.providers, host.activeProviderId, root.settings.providerId, root.settings.modelId);
   if (!provider?.apiBaseUrl.trim() || !modelId.trim()) {
     if (options.manual) setPocketRuntimeError(host.sessionId, `life:${ownerId}`, "先到手机设置选择聊天模型，就可以演绎角色日常啦。");
-    return false;
+    return { ran: false, sentProactive: false };
   }
 
   const clock = root.wechatClock!;
@@ -725,11 +1000,12 @@ export async function runSinglePocketCharacterLife(
   const info = characterLifePriority(owner, phone, clock, nowIso, options.manual ? 0 : ADVANCE_MIN_GAP_MIN);
   const fromIso = options.fromIso && validIso(options.fromIso) ? options.fromIso : info.fromIso;
   const prompts = options.prompts || loadGlobalPocketPrompts(pocketStorageKey(host.sessionId)).prompts;
+  const protagonistLabel = root.settings.nickname.trim() || host.userProfile.nickname.trim() || "小小的我";
 
   const view: PocketState = {
     ...root,
     contacts: [
-      { ...owner, syncedOwnerId: owner.id, name: root.settings.nickname.trim() || host.userProfile.nickname.trim() || "小小的我", messages: [] },
+      { ...owner, syncedOwnerId: owner.id, name: protagonistLabel, messages: [] },
       ...(phone?.contacts || []).map(c => ({ ...c, phoneOwner: owner })),
     ],
     groups: (phone?.groups || []).map(g => ({ ...g, phoneOwner: owner })),
@@ -739,15 +1015,22 @@ export async function runSinglePocketCharacterLife(
     life: phone?.life,
   };
 
-  const realUser = { nickname: root.settings.nickname.trim() || host.userProfile.nickname, bio: host.userProfile.bio };
+  const realUser = { nickname: protagonistLabel, bio: host.userProfile.bio };
   const virtualConversation = pocketLifeConversation(owner, phone?.life);
   const contextMessages = withClockTime(
     host.onBuildConversation(host.sessionId, virtualConversation, realUser, "reply", undefined, [], prompts, nowIso),
     clock,
     prompts,
   );
-  const userNames = [host.userProfile.nickname, root.settings.nickname].filter(Boolean);
-  const promptBody = pocketCharacterLifeGenerationPrompt(owner, view, phone?.life, userNames, { fromIso, nowIso, prompts });
+  const userNames = collectPocketProtagonistNames({
+    userProfile: host.userProfile,
+    settingsNickname: root.settings.nickname,
+    view,
+    owner,
+    contextMessages,
+  });
+  const allowProactive = !!options.manual || !isQuietHoursForLife(nowIso, root.settings.proactiveQuietStart, root.settings.proactiveQuietEnd);
+  const promptBody = pocketCharacterLifeGenerationPrompt(owner, view, phone?.life, userNames, { fromIso, nowIso, prompts, rootOwner: owner });
   const requestMessages: PocketRequestMessage[] = [...contextMessages, { role: "user", content: promptBody }];
 
   const raw = await requestPocketReply(provider, modelId, requestMessages, signal, 6144);
@@ -756,7 +1039,7 @@ export async function runSinglePocketCharacterLife(
   let finalRaw = raw;
   let parsedResult: ReturnType<typeof applyPocketCharacterLifeGeneration> | undefined;
   try {
-    parsedResult = applyPocketCharacterLifeGeneration(view, finalRaw, { owner, userNames, fromIso, nowIso, storyKey: options.storyKey, userProfile: host.userProfile, rootForMomentActors: root });
+    parsedResult = applyPocketCharacterLifeGeneration(view, finalRaw, { owner, userNames, fromIso, nowIso, storyKey: options.storyKey, userProfile: host.userProfile, rootForMomentActors: root, rootOwner: owner, allowProactive });
   } catch (error) {
     if (!(error instanceof PocketLifeFormatError)) throw error;
     signal.throwIfAborted();
@@ -768,39 +1051,77 @@ export async function runSinglePocketCharacterLife(
       6144,
     );
     signal.throwIfAborted();
-    parsedResult = applyPocketCharacterLifeGeneration(view, finalRaw, { owner, userNames, fromIso, nowIso, storyKey: options.storyKey, userProfile: host.userProfile, rootForMomentActors: root });
+    parsedResult = applyPocketCharacterLifeGeneration(view, finalRaw, { owner, userNames, fromIso, nowIso, storyKey: options.storyKey, userProfile: host.userProfile, rootForMomentActors: root, rootOwner: owner, allowProactive });
   }
 
   let latestInnerState = parsedResult.updatedOwnerInnerState;
+  let deliveredProactive: PocketMessage[] = [];
+  const runtime = getPocketSessionRuntime(host.sessionId);
   commitPocketRootState(host.sessionId, (latestView, latestRoot) => {
     const latestOwner = latestRoot.contacts.find(c => c.id === ownerId);
     if (!latestOwner) return latestView;
+    const latestAllowProactive = !!options.manual || !isQuietHoursForLife(nowIso, latestRoot.settings.proactiveQuietStart, latestRoot.settings.proactiveQuietEnd);
+    const latestUserNames = collectPocketProtagonistNames({
+      userProfile: host.userProfile,
+      settingsNickname: latestRoot.settings.nickname,
+      view: latestView,
+      owner: latestOwner,
+      contextMessages,
+    });
     const latestApplied = applyPocketCharacterLifeGeneration(latestView, finalRaw, {
       owner: latestOwner,
-      userNames: [host.userProfile.nickname, latestRoot.settings.nickname].filter(Boolean),
+      userNames: latestUserNames,
       fromIso,
       nowIso,
       storyKey: options.storyKey,
       userProfile: host.userProfile,
       rootForMomentActors: latestRoot,
+      rootOwner: latestOwner,
+      allowProactive: latestAllowProactive,
     });
     if (latestApplied.updatedOwnerInnerState) latestInnerState = latestApplied.updatedOwnerInnerState;
+    deliveredProactive = latestApplied.proactiveMessages.map(msg => (
+      runtime.visibleChat !== `:${ownerId}` ? { ...msg, unread: true as const } : msg
+    ));
     return latestApplied.nextView;
   }, {
     ownerId,
     userProfile: host.userProfile,
     rootTransform: (latestRoot) => {
-      if (!latestInnerState) return latestRoot;
-      const nextInner = latestInnerState;
-      return {
-        ...latestRoot,
-        contacts: latestRoot.contacts.map(c => c.id === ownerId ? { ...c, innerState: nextInner } : c),
-        groups: latestRoot.groups.map(g => ({ ...g, members: g.members.map(m => m.id === ownerId ? { ...m, innerState: nextInner } : m) })),
-      };
+      let next = latestRoot;
+      if (deliveredProactive.length) {
+        next = applyPocketTransferReplies(next, ownerId, deliveredProactive);
+        next = {
+          ...next,
+          contacts: next.contacts.map(c => c.id === ownerId ? {
+            ...c,
+            messages: [...c.messages, ...deliveredProactive],
+            proactive: { lastAt: nowIso, count: proactiveCountOnDay(c, nowIso) + 1 },
+          } : c),
+        };
+      }
+      if (latestInnerState) {
+        const nextInner = latestInnerState;
+        next = {
+          ...next,
+          contacts: next.contacts.map(c => c.id === ownerId ? { ...c, innerState: nextInner } : c),
+          groups: next.groups.map(g => ({ ...g, members: g.members.map(m => m.id === ownerId ? { ...m, innerState: nextInner } : m) })),
+        };
+      }
+      return next;
     },
   });
 
-  return true;
+  if (!options.manual && deliveredProactive.some(msg => msg.unread)) {
+    notifyPocketProactiveMessage({
+      sessionId: host.sessionId,
+      senderId: ownerId,
+      senderName: pocketDisplayName(owner),
+      preview: pocketMessagePreview(deliveredProactive.at(-1)!),
+    });
+  }
+
+  return { ran: true, sentProactive: deliveredProactive.length > 0 };
 }
 
 export function startPocketCharacterLife(
@@ -877,19 +1198,21 @@ export function schedulePocketLifeOnTimeAdvance(
   }
 
   const started = runPocketTask(host.sessionId, "life:advance", {}, async ({ signal }) => {
+    let anySentProactive = false;
     try {
       for (const item of selected) {
         if (signal.aborted) break;
         const latest = readPocketSessionState(host.sessionId);
         if (!latest.settings.lifeAuto) break;
         try {
-          await runSinglePocketCharacterLife(host, item.ownerId, signal, { fromIso: item.fromIso, storyKey });
+          const result = await runSinglePocketCharacterLife(host, item.ownerId, signal, { fromIso: item.fromIso, storyKey });
+          if (result.sentProactive) anySentProactive = true;
         } catch (error) {
           if (signal.aborted || (error instanceof DOMException && error.name === "AbortError")) break;
         }
       }
     } finally {
-      onComplete?.();
+      if (!anySentProactive) onComplete?.();
     }
   });
   if (!started) {

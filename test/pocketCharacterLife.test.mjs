@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emptyPocketState, getPocketConversations, makePocketContact, normalizePocketState, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS } from "../src/pocketPhoneState.ts";
+import { emptyPocketState, getPocketConversations, getPocketPendingMessages, makePocketContact, normalizePocketState, POCKET_FEMALE_AVATARS, POCKET_MALE_AVATARS } from "../src/pocketPhoneState.ts";
 import { characterPhoneView, commitCharacterPhoneView } from "../src/pocketCharacterPhone.ts";
 import {
   applyPocketCharacterLifeGeneration,
   applyPocketLifeChanges,
   characterLifePriority,
+  collectPocketProtagonistNames,
   formatPocketCharacterLifePromptContext,
   normalizePocketCharacterLife,
+  pocketCharacterLifeGenerationPrompt,
   pocketLifeContextId,
   pocketLifeDateKey,
   resolvePocketCurrentLifeStatus,
@@ -355,4 +357,137 @@ test("time-advance and idle life schedulers skip when disabled, avoid API calls 
   // Idle scheduler respects interval cooldown.
   getPocketSessionRuntime(sessionId).lastIdleLifeAt = Date.now();
   assert.equal(schedulePocketIdleLife(host, Date.now()), false);
+});
+
+test("life generation blocks every protagonist contact variant, drops fabricated replies, and routes unilateral proactive messages to the synced chat", () => {
+  const owner = makePocketContact({ name: "奶糖", gender: "female", avatar: "/touxiang/9.png", personality: "花店店员", greeting: "", sourceLabel: "自定义" });
+  owner.messages = [
+    { id: "u-old", role: "user", content: "中午好", createdAt: localIso(2026, 5, 1, 12, 0), wechatTime: localIso(2026, 5, 1, 12, 0) },
+    { id: "a-old", role: "assistant", content: "中午好呀", createdAt: localIso(2026, 5, 1, 12, 1), wechatTime: localIso(2026, 5, 1, 12, 1), replyContextMessageId: "u-old" },
+    { id: "u-pending", role: "user", content: "晚上想吃什么", createdAt: localIso(2026, 5, 1, 12, 5), wechatTime: localIso(2026, 5, 1, 12, 5) },
+  ];
+  const root = { ...emptyPocketState(), contacts: [owner] };
+  const legacyDupProtagonist = {
+    ...makePocketContact({ name: "小月（女朋友）", gender: "female", avatar: "/touxiang/2.png", personality: "主角", greeting: "", sourceLabel: "奶糖的联系人" }),
+    phoneOwner: owner,
+  };
+  const viewBase = characterPhoneView(root, owner.id, user);
+  const view = { ...viewBase, contacts: [...viewBase.contacts, legacyDupProtagonist] };
+  const collected = collectPocketProtagonistNames({
+    userProfile: { nickname: "User", bio: "姓名：林风，性格温柔" },
+    settingsNickname: "小月",
+    view,
+    owner,
+    contextMessages: [
+      { role: "user", content: `【主会话背景资料】\n${JSON.stringify({ 发言者: "阿辰", 原始身份: "user", 内容: "你好" })}` },
+    ],
+  });
+  assert.ok(collected.includes("林风"));
+  assert.ok(collected.includes("小月"));
+  assert.ok(collected.includes("阿辰"));
+
+  const prompt = pocketCharacterLifeGenerationPrompt(owner, view, undefined, collected, {
+    fromIso: localIso(2026, 5, 1, 12, 0),
+    nowIso: localIso(2026, 5, 1, 14, 0),
+    rootOwner: owner,
+  });
+  assert.match(prompt, /晚上想吃什么/);
+  assert.match(prompt, /proactiveToUser/);
+
+  const raw = JSON.stringify(sampleLifePayload({
+    proactiveToUser: {
+      time: "13:50",
+      texts: [
+        "刚忙完花束，歇口气",
+        { from: "them", text: "不该出现的代回对象" },
+        "你下午别太累啦",
+      ],
+    },
+    phone: {
+      contacts: [
+        { name: "小月（女朋友）", personality: "温柔", messages: [{ from: "ta", text: "早" }, { from: "them", text: "假回复1" }] },
+        { name: "主角", personality: "开朗", messages: [{ from: "them", text: "假回复2" }] },
+        { name: "陈屿", personality: "故事主角本人，与奶糖双向同步", messages: [{ from: "them", text: "假回复3" }] },
+        { name: "林风", nickname: "风哥", personality: "大学同学", messages: [{ from: "them", text: "假回复4" }] },
+        { name: "阿禾", nickname: "禾禾", gender: "女", personality: "花店同事", messages: [{ from: "ta", text: "下午见" }, { from: "them", text: "好哒" }] },
+      ],
+      groups: [
+        {
+          name: "花店小群",
+          members: [
+            { name: "阿禾", personality: "同事" },
+            { name: "小月（主角）", personality: "女朋友" },
+          ],
+          messages: [
+            { from: "ta", text: "大家好" },
+            { from: "them", name: "小月（主角）", text: "绝不该进群的发言" },
+            { from: "them", name: "阿禾", text: "收到" },
+          ],
+        },
+      ],
+      notes: [],
+      searches: [],
+      moment: null,
+    },
+  }));
+
+  const res = applyPocketCharacterLifeGeneration(view, raw, {
+    owner,
+    userNames: collected,
+    fromIso: localIso(2026, 5, 1, 12, 0),
+    nowIso: localIso(2026, 5, 1, 14, 0),
+    userProfile: user,
+    rootOwner: owner,
+    rootForMomentActors: root,
+  });
+
+  // Only阿禾 remains as non-synced NPC contact; legacy duplicate protagonist is also pruned.
+  const npcs = res.nextView.contacts.filter(c => !c.syncedOwnerId);
+  assert.deepEqual(npcs.map(c => c.name), ["阿禾"]);
+  // Group excludes protagonist member and message.
+  assert.deepEqual(res.nextView.groups[0].members.map(m => m.name), ["阿禾"]);
+  assert.equal(res.nextView.groups[0].messages.some(m => m.content.includes("绝不该进群")), false);
+  // Proactive messages are unilateral assistant turns and preserve the pending user message anchor.
+  assert.equal(res.proactiveMessages.length, 2);
+  assert.ok(res.proactiveMessages.every(m => m.role === "assistant" && m.generated === true));
+  assert.deepEqual(res.proactiveMessages.map(m => m.content), ["刚忙完花束，歇口气", "你下午别太累啦"]);
+  assert.ok(res.proactiveMessages.every(m => m.replyContextMessageId === "u-old"));
+  const mergedOwner = { ...owner, messages: [...owner.messages, ...res.proactiveMessages] };
+  assert.deepEqual(getPocketPendingMessages(mergedOwner).map(m => m.id), ["u-pending"]);
+  // Trace points to the real synced owner chat ID.
+  assert.ok(res.traces.some(t => t.kind === "chat" && t.targetId === owner.id && t.count === 2));
+
+  // Fallback salvage: if proactiveToUser is absent and a blocked protagonist contact starts with unilateral "ta" messages, salvage only those leading "ta" lines.
+  const salvaged = applyPocketCharacterLifeGeneration(viewBase, JSON.stringify(sampleLifePayload({
+    proactiveToUser: null,
+    phone: {
+      contacts: [
+        {
+          name: "小月（女朋友）",
+          personality: "主角",
+          time: "13:45",
+          messages: [
+            { from: "ta", text: "我刚剪完玫瑰" },
+            { from: "ta", text: "给你留了一支" },
+            { from: "them", text: "绝不该挽救的代回" },
+            { from: "ta", text: "代回之后也不挽救" },
+          ],
+        },
+      ],
+      groups: [],
+      notes: [],
+      searches: [],
+      moment: null,
+    },
+  })), {
+    owner,
+    userNames: ["小月"],
+    fromIso: localIso(2026, 5, 1, 12, 0),
+    nowIso: localIso(2026, 5, 1, 14, 0),
+    userProfile: user,
+    rootOwner: owner,
+    rootForMomentActors: root,
+  });
+  assert.equal(salvaged.nextView.contacts.filter(c => !c.syncedOwnerId).length, 0);
+  assert.deepEqual(salvaged.proactiveMessages.map(m => m.content), ["我刚剪完玫瑰", "给你留了一支"]);
 });
