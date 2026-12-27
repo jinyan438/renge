@@ -85,8 +85,8 @@ function makeLifeJson(run) {
     },
     phone: {
       contacts: [{
-        name: "小月（女朋友）",
-        personality: "主角",
+        name: "小月（user）",
+        personality: "真实用户",
         messages: [{ from: "them", text: "绝不该出现的代回" }],
       }],
       groups: [],
